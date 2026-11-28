@@ -58,14 +58,38 @@ def metric(size: str) -> Metric:
     return METRIC[key]
 
 
+@dataclass(frozen=True)
+class Inch:
+    d: float              # nominal thread diameter, mm
+    clear_fine: float     # close-fit clearance hole — ASME B18.2.8 (close)
+    nut_s: float          # hex nut across flats — ASME B18.2.2 (max)
+    nut_m: float          # hex nut height — ASME B18.2.2 (max)
+
+
+# Inch sizes, only where a bought part needs them. 1/4"-20 UNC is the camera and tripod screw:
+# close-fit clearance 17/64" (ASME B18.2.8), nut 7/16" across flats and 0.226" high (ASME B18.2.2).
+INCH: dict[str, Inch] = {
+    "1/4-20": Inch(6.35, 6.747, 11.1125, 5.740),
+}
+
+
+def thread(size: str) -> Metric | Inch:
+    """A metric size (M4) or an inch one (1/4-20): what clearance holes and nut pockets need."""
+    if size in INCH:
+        return INCH[size]
+    if size.upper() in METRIC:
+        return METRIC[size.upper()]
+    raise ValueError(f"fastener {size} isn't described, there are: {', '.join([*METRIC, *INCH])}")
+
+
 def _down_cylinder(d: float, depth: float) -> Part:
     """A cylinder from Z=+EPS down to Z=−depth."""
     return Pos(0, 0, (EPS - depth) / 2) * Cylinder(d / 2, depth + EPS)
 
 
 def clearance_hole(size: str, depth: float, p: Profile) -> Part:
-    """Through or blind hole for a screw: ISO 273 fine + the printer's clearance."""
-    m = metric(size)
+    """Through or blind hole for a screw: ISO 273 fine (ASME close fit for inch) + the printer's clearance."""
+    m = thread(size)
     return _down_cylinder(m.clear_fine + p.hole_clearance_mm, depth)
 
 
@@ -115,7 +139,7 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
 
     slot > 0 extends the pocket sideways along +X by that length: a slot to slide the nut in from the side.
     """
-    m = metric(size)
+    m = thread(size)
     s = m.nut_s + p.slide_fit_mm                       # across flats with clearance
     depth = m.nut_m + p.layer_mm if depth is None else depth
     # RegularPolygon takes the circumscribed circle, s = 2·R·cos30°. Vertices at 0° and 180°, so the flats run along X.
