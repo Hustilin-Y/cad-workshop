@@ -47,6 +47,8 @@ class Coupon:
     bodies: int        # separate bodies on the bed
     key: str           # the printer.toml key the result goes to
     how_to: str        # how to try the samples and read the result
+    whole: bool = False                  # the values are counts, no plastic correction applies
+    goal: object = ("fit", "cheap")      # PRINT_HINTS goal for printing it
 
 
 @dataclass(frozen=True)
@@ -239,12 +241,49 @@ def _thread(cs: list[float], p: Profile, size: str = "M8", **_) -> Coupon:
                   "little play goes into thread_clearance_mm.")
 
 
+LEAK_PROFILE = [(15.0, 0.0), (15.0, 25.0)]   # a leak cup: Ø30, 25 high
+
+
+def leak_labels(cs: list[float]) -> list[str]:
+    return [f"{c:g}" for c in cs]
+
+
+def _leak(cs: list[float], p: Profile, **_) -> Coupon:
+    from .vessel import MIN_LINES, vessel
+
+    for c in cs:
+        if c != int(c):
+            raise ValueError(f"leak coupon: {c:g} lines, wall lines are whole numbers (use --step 1)")
+        if c < MIN_LINES:
+            raise ValueError(f"leak coupon: {c:g} lines, a wall that holds water needs at least {MIN_LINES}")
+    outer = 2 * LEAK_PROFILE[0][0]
+    cell_w = outer + BODY_GAP
+    cell_d = outer + TAB_L + BODY_GAP
+    xy = _grid(len(cs), cell_w, cell_d, p)
+    cups = []
+    for c, text, (x, y) in zip(cs, leak_labels(cs), xy):
+        cup = Pos(x, y, 0) * vessel(LEAK_PROFILE, p, lines=int(c)).body
+        tab_y = y - outer / 2 - TAB_L / 2 + 1
+        cup += Pos(x, tab_y, TAB_T / 2) * Box(3 * LABEL_SIZE, TAB_L + 2, TAB_T)
+        cup += extrude(Pos(x, tab_y - 0.5, TAB_T) * label(text, LABEL_SIZE), amount=_relief(p))
+        cups.append(cup)
+    body = cups[0]
+    for cup in cups[1:]:
+        body += cup
+    return Coupon("coupon-leak", body, len(cs), "watertight_lines",
+                  "Fill each cup with water to the rim and leave them on a dry paper towel for 24 hours. "
+                  "The smallest number of wall lines whose cup and towel stayed dry goes into "
+                  "watertight_lines. If even the largest wept, tell me: the plastic or the temperature "
+                  "needs a look, not more lines.", whole=True, goal="watertight")
+
+
 FEATURES: dict[str, Feature] = {
     "hole": Feature((0.0, 0.5, 0.1), "hole_clearance_mm", _hole, ("d",)),
     "press": Feature((0.0, 0.25, 0.05), "press_fit_mm", _pin_hole("press"), ("d",)),
     "slide": Feature((0.15, 0.5, 0.05), "slide_fit_mm", _pin_hole("slide"), ("d",)),
     "magnet": Feature((0.0, 0.3, 0.05), "magnet_fit_mm", _magnet, ("d", "h", "size")),
     "thread": Feature((0.2, 0.5, 0.05), "thread_clearance_mm", _thread, ("size",)),
+    "leak": Feature((3.0, 5.0, 1.0), "watertight_lines", _leak),
 }
 
 
