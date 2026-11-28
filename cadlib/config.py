@@ -32,6 +32,7 @@ class Profile:
     gridfinity_joint_mm: float = 0.1  # per joint between Gridfinity plate pieces in a drawer
     clearance_add_mm: float = 0.0    # the plastic's addition, already inside the fits above
     max_bridge_mm: float = 10.0      # longest bridge the style tools rely on
+    watertight_lines: int = 3        # wall lines a vessel needs to hold water (leak coupon)
 
     @property
     def usable_volume_mm(self) -> tuple[float, float, float]:
@@ -90,4 +91,5 @@ def load_profile(
         gridfinity_joint_mm=float(tol.get("gridfinity_joint_mm", 0.1)) + add,
         clearance_add_mm=add,
         max_bridge_mm=float(printer.get("max_bridge_mm", 10)),
+        watertight_lines=int(tol.get("watertight_lines", 3)),
     )

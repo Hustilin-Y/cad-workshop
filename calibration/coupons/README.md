@@ -12,6 +12,7 @@ into the `printer.toml` key the build names at the end.
 | `slide` | the printed key | 0.15 to 0.5 by 0.05 | `slide_fit_mm` |
 | `magnet` | your magnets: one strip per `--size` (nominal DxH, default 5x4, 6x2, 10x3), or one measured `--d`/`--h` | 0.0 to 0.3 by 0.05 | `magnet_fit_mm` |
 | `thread` | a real bolt of `--size`: M6, M8 (default), M10, M12 | 0.2 to 0.5 by 0.05 | `thread_clearance_mm` |
+| `leak` | water, 24 hours on a paper towel (cups with walls of 3, 4, 5 lines; values are line counts) | 3 to 5 by 1 | `watertight_lines` |
 
 Options: `--from`, `--to`, `--step` change the range, `--nozzle`, `--material` the profile,
 `--print-ready` writes the print manifest for bambu-mcp. A coupon printed in another plastic than

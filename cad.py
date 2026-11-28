@@ -9,7 +9,7 @@
   orient <path>     best sides to print on, with PNGs and a PRINT_DOWN line
   build --all       build every part, remix and the calibration; one line each
   kit <folder>      every part of a set in one 3MF, a plate each, as <folder>/kit.py lists them
-  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread (calibration/coupons/out/)
+  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak (calibration/coupons/out/)
 """
 
 from __future__ import annotations
@@ -683,7 +683,8 @@ def cmd_coupon(args) -> int:
     module.__file__ = coupon.__file__
     module.NAME = made.name
     module.EXPECTED_BODIES = made.bodies
-    module.PRINT_HINTS = {"goal": ["fit", "cheap"], "goal_reason": f"calibration coupon for {made.key}"}
+    goal = made.goal if isinstance(made.goal, str) else list(made.goal)
+    module.PRINT_HINTS = {"goal": goal, "goal_reason": f"calibration coupon for {made.key}"}
     module.build = lambda p: made.body
     recorded = [f"FEATURE={args.feature}"] + [f"{k.upper()}={v}" for k, v in
                                               {**opts, "from": args.start, "to": args.stop, "step": args.step}.items()
@@ -697,7 +698,7 @@ def cmd_coupon(args) -> int:
     if code == 0:
         print(f"Reading it: {made.how_to}")
         print(f"The value goes into [tolerances] {made.key} in printer.toml (tell me what fit, I'll write it).")
-        add = profile.clearance_add_mm
+        add = 0.0 if made.whole else profile.clearance_add_mm
         if add:
             print(f"Printed in {profile.material}: the build adds its clearance_add_mm ({add:g}) to "
                   f"[tolerances], so [tolerances] takes the value that fit minus {add:g}, or the difference "

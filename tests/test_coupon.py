@@ -272,3 +272,37 @@ def test_cli_names_the_material_correction(workshop, capsys):
     assert main(["coupon", "hole", "--from", "0.1", "--to", "0.2", "--material", "petg"]) == 0
     out = capsys.readouterr().out
     assert "clearance_add_mm" in out and "0.05" in out
+
+
+# --- leak ----------------------------------------------------------------------------------------
+
+
+def test_leak_coupon_cups():
+    from cadlib import vessel as vs
+
+    c = cp.make("leak", P)
+    assert c.name == "coupon-leak" and c.key == "watertight_lines" and c.bodies == 3
+    assert c.whole and c.goal == "watertight"
+    assert len(c.body.solids()) == 3
+    bb = c.body.bounding_box()
+    assert bb.size.X <= P.usable_volume_mm[0] and bb.size.Y <= P.usable_volume_mm[1]
+    walls = sorted(round(vs.vessel(cp.LEAK_PROFILE, P, lines=n).wall, 2) for n in (3, 4, 5))
+    assert walls == [1.2, 1.6, 2.0]
+    assert cp.leak_labels([3.0, 4.0, 5.0]) == ["3", "4", "5"]
+
+
+def test_leak_counts_must_be_whole_and_two_or_more():
+    with pytest.raises(ValueError, match="whole"):
+        cp.make("leak", P, start=3, stop=4, step=0.5)
+    with pytest.raises(ValueError, match="2"):
+        cp.make("leak", P, start=1, stop=3, step=1)
+
+
+def test_cli_builds_leak(workshop, capsys):
+    from cad import main
+
+    assert main(["coupon", "leak", "--material", "petg"]) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" not in out and "watertight_lines" in out
+    assert "clearance_add_mm" not in out                     # a line count has no plastic correction
+    assert (workshop / "calibration" / "coupons" / "out" / "coupon-leak.3mf").stat().st_size > 0
