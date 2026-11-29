@@ -146,6 +146,7 @@ currency = "UAH"            # for price_per_kg in [materials.*]
 edge_fac = [0.07, 0.05]
 percentile = 99.5
 spread_warn = 0.15
+envelope = 0.001            # the tets follow the surface within this share of the diagonal (fTetWild epsilon)
 
 # The shell a load check assumes per print goal (cadlib/shell.py): the weakest variant bambu-mcp may
 # choose for that goal (bambu-mcp src/bambu_mcp/evaluation.py GOALS, read 2026-11-29; the P2S 0.20 mm

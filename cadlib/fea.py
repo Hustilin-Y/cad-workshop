@@ -54,7 +54,8 @@ def settings(path: Path = PRINTER_TOML) -> dict:
         data = tomllib.load(f).get("fea", {})
     return {"edge_fac": [float(x) for x in data.get("edge_fac", [0.07, 0.05])],
             "percentile": float(data.get("percentile", 99.5)),
-            "spread_warn": float(data.get("spread_warn", 0.15))}
+            "spread_warn": float(data.get("spread_warn", 0.15)),
+            "envelope": float(data.get("envelope", 1e-3))}
 
 
 # --- the solver ---------------------------------------------------------------------------------
@@ -67,8 +68,9 @@ class Field:
     displacement: np.ndarray    # (n, 3) mm
 
 
-def tet_mesh(mesh: trimesh.Trimesh, edge: float) -> tuple[np.ndarray, np.ndarray]:
-    """(points (n, 3), tets (m, 4)) filling the surface mesh, edges about `edge` mm long."""
+def tet_mesh(mesh: trimesh.Trimesh, edge: float, envelope: float = 1e-3) -> tuple[np.ndarray, np.ndarray]:
+    """(points (n, 3), tets (m, 4)) filling the surface mesh, edges about `edge` mm long, the surface
+    followed within `envelope` of the part's diagonal (fTetWild's epsilon)."""
     import contextlib
     import tempfile
 
@@ -76,7 +78,7 @@ def tet_mesh(mesh: trimesh.Trimesh, edge: float) -> tuple[np.ndarray, np.ndarray
 
     with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):   # fTetWild leaves a file in the cwd
         v, t = pytetwild.tetrahedralize(np.asarray(mesh.vertices, float), np.asarray(mesh.faces, np.int32),
-                                        edge_length_abs=edge, quiet=True)
+                                        edge_length_abs=edge, epsilon=envelope, quiet=True)
     return np.asarray(v, float), np.asarray(t, np.int64)
 
 
@@ -271,7 +273,7 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
         t0 = time.perf_counter()
         runs = []
         for edge in edges:
-            pts, tets = tet_mesh(mesh, edge)
+            pts, tets = tet_mesh(mesh, edge, cfg["envelope"])
             field = analyse(pts, tets, weighted, support, young, poisson, load_radius=max(2.0, 0.5 * edge))
             band = max(held_band(layer), 1.5 * edge)
             keep = _kept(field.points, weighted, support, band, max(3.0, 1.5 * edge), exclude)

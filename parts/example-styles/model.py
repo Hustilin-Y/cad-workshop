@@ -5,9 +5,10 @@ The plate's back (x = -PLATE_T) goes against the wall, the arm's top is at z = H
 runs along Y. Try the dialects with --set:
 
 Build: uv run cad.py build parts/example-styles --set STYLE='gaudi'
+Load-driven (gaudi, hitech): uv run cad.py build parts/example-styles --set STYLE='hitech' --set DRIVEN=True
 """
 
-from cadlib.style.archetypes import CantileverSpec, cantilever
+from cadlib.style.archetypes import CantileverSpec, cantilever, cantilever_for_load
 
 # --- parameters, mm ---
 STYLE = "gothic"        # gothic, gaudi, hitech, parametric or biomech
@@ -16,6 +17,8 @@ HEIGHT = 90.0           # plate height; the arm's top is at this height
 DEPTH = 20.0            # thickness of the bracket along Y (the extrusion)
 ROOT_T = 10.0           # arm thickness at the plate
 PLATE_T = 6.0           # wall plate thickness
+DRIVEN = False          # gaudi and hitech: bracing laid out for LOAD_N at the tip (cadlib.structure)
+LOAD_N = 30.0           # the tip load the load-driven layout is sized for, N
 
 NAME = "example-styles"
 EXPECTED_BODIES = 1
@@ -23,5 +26,7 @@ PRINT_DOWN = "-y"       # lying on its side: every opening is a vertical through
 
 
 def build(p):
-    spec = CantileverSpec(reach=REACH, height=HEIGHT, depth=DEPTH, root_t=ROOT_T, plate_t=PLATE_T)
+    spec = CantileverSpec(reach=REACH, height=HEIGHT, depth=DEPTH, root_t=ROOT_T, plate_t=PLATE_T, load_n=LOAD_N)
+    if DRIVEN:
+        return cantilever_for_load(STYLE, spec, p, PRINT_DOWN).solid
     return cantilever(STYLE, spec, p, PRINT_DOWN).solid
