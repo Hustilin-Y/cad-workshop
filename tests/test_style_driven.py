@@ -192,3 +192,90 @@ def test_driven_brackets_build_across_sizes(style, cfg):
     run = subprocess.run([sys.executable, "-c", BUILD_ONE, style, *map(str, cfg)], cwd=root,
                          capture_output=True, text=True, timeout=600, env={**__import__("os").environ, "PYTHONPATH": str(root)})
     assert run.returncode == 0, run.stderr[-2000:]
+
+
+# --- shelf layouts ----------------------------------------------------------------------------------
+
+
+def _shelf_bars(kind, load_n=60):
+    return lay.bracket(kind, reach=120, height=90, foot=6.0, tip=(114.4, 85.0), load_n=load_n, mat=MAT, along="shelf")
+
+
+@pytest.mark.parametrize("pattern, cells", [("triangles", 1), ("isogrid", 2)])
+def test_the_shelf_truss_is_a_whole_triangle_lattice(pattern, cells):
+    bars = [b for b in lay.bracket("truss", reach=120, height=90, foot=6.0, tip=(114.4, 85.0), load_n=60, mat=MAT,
+                                   along="shelf", pattern=pattern) if not b.along_top]
+    cell = 114.4 / (3 * cells)
+    chord = lambda x: 6.0 + (85.0 - 6.0) * x / 114.4                       # noqa: E731
+    for b in bars:
+        (xa, za), (xb, zb) = b.centre[0], b.centre[-1]
+        angle = math.degrees(math.atan2(zb - za, xb - xa)) % 180
+        on_chord = all(abs(z - chord(x)) < 1e-6 for x, z in b.centre)
+        edge = any(x < 1e-6 or abs(z - chord(x)) < 1e-6 for x, z in b.centre)   # clipped: ends merge onto nodes
+        assert on_chord or edge or min(abs(angle - a) for a in (0, 60, 120, 180)) < 1e-6   # the lattice's directions
+        for x, z in b.centre:
+            assert z >= chord(x) - 1e-6 and 0 <= x <= 114.4 + 1e-6 and z <= 85.0 + 1e-6   # inside the triangle
+        assert math.dist(b.centre[0], b.centre[-1]) <= (1 + lay.LATTICE_MERGE) * cell or on_chord
+    # the whole pattern is drawn: lattice members the LP leaves unloaded stay, at the minimum width
+    assert any(b.force == 0 and b.widths[0] == MAT.min_width for b in bars)
+    assert any(b.force > 0 for b in bars) and any(b.force < 0 for b in bars)
+
+
+def test_an_unknown_shelf_pattern_is_refused():
+    with pytest.raises(ValueError, match="triangles or isogrid"):
+        cantilever("hitech", replace(SPEC, driven=True, load_along="shelf", shelf_pattern="hex"), P)
+
+
+def test_the_shelf_fan_only_pushes_from_one_heel():
+    bars = [b for b in _shelf_bars("arch") if not b.along_top]
+    assert len(bars) >= 2
+    assert all(b.force < 0 for b in bars)
+    wall = {min(b.centre, key=lambda c: c[0]) for b in bars if min(c[0] for c in b.centre) < 1e-9}
+    assert len({z for _, z in wall}) <= 2                                     # the heel (and the arm's root)
+
+
+def test_an_unknown_load_along_is_refused():
+    with pytest.raises(ValueError, match="tip or shelf"):
+        cantilever("hitech", replace(SPEC, driven=True, load_along="middle"), P)
+
+
+@pytest.mark.parametrize("style, pattern", [("hitech", "triangles"), ("hitech", "isogrid"), ("gaudi", "triangles")])
+def test_a_shelf_bracket_builds_and_prints(style, pattern):
+    from cadlib.export import shape_to_mesh
+
+    a = cantilever(style, replace(SPEC, driven=True, load_along="shelf", load_n=60, shelf_pattern=pattern), P)
+    assert a.solid.is_valid and len(a.solid.solids()) == 1
+    assert_printable(shape_to_mesh(a.solid), "-y", P)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("style, pattern", [("hitech", "triangles"), ("hitech", "isogrid"), ("gaudi", "triangles")])
+@pytest.mark.parametrize("cfg", [
+    ("PETG", "-y", 120, 90, 20, 10, 10), ("PETG", "-x", 120, 90, 20, 10, 300), ("PLA", "-y", 80, 60, 15, 8, 20),
+    ("PLA", "-x", 150, 120, 25, 12, 60), ("PETG", "-y", 100, 50, 20, 10, 40), ("PLA", "-y", 60, 90, 20, 8, 10),
+])
+def test_shelf_brackets_build_across_sizes(style, pattern, cfg):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    code = BUILD_ONE.replace("driven=True)", f"driven=True, load_along='shelf', shelf_pattern={pattern!r})")
+    run = subprocess.run([sys.executable, "-c", code, style, *map(str, cfg)], cwd=root,
+                         capture_output=True, text=True, timeout=600, env={**__import__("os").environ, "PYTHONPATH": str(root)})
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
+def test_members_meeting_at_an_acute_angle_get_the_corner_filled():
+    import importlib
+
+    cl = importlib.import_module("cadlib.style.archetypes.cantilever")
+    g = cl._frame(replace(SPEC, driven=True), P, cl.get_dialect("hitech"), "-y")
+    node = (50.0, 50.0)
+    narrow = [((50 + 40 * math.cos(math.radians(a)), 50 + 40 * math.sin(math.radians(a))), 2.4) for a in (30, 38)]
+    (fill,) = cl._acute_fills(g, node, narrow)
+    # out to where the air between the bars' sides is ACUTE_GAP walls wide, or the bars' ends
+    reach = min((2.4 + cl.ACUTE_GAP * P.min_wall_mm) / (2 * math.sin(math.radians(4))), 40)
+    assert fill.area == pytest.approx(0.5 * reach * reach * math.sin(math.radians(8)), rel=1e-3)
+    wide = [((90.0, 50.0), 2.4), ((50.0, 90.0), 2.4)]
+    assert cl._acute_fills(g, node, wide) == []
