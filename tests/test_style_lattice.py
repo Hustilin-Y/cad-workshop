@@ -184,3 +184,115 @@ def test_organic_upright_prints():
     body = Box(100, 20, 70) - extrude(cut.tool, amount=11, both=True)
     assert len(body.solids()) == 1
     assert_printable(shape_to_mesh(body), None, P)
+
+
+# --- phase 7b: organic cells along a direction ----------------------------------------------------
+
+
+def _extents(cut):
+    """(extent along X, extent along Y) of every hole."""
+    out = []
+    for f in cut.tool.faces():
+        bb = f.bounding_box()
+        out.append((bb.size.X, bb.size.Y))
+    return np.array(out)
+
+
+def test_organic_holes_narrow_across_the_direction():
+    plain = lattice(Rectangle(100, 70), P, kind="organic", cell=9.6, field=lambda x, y, z: 0.5)
+    along_x = lattice(Rectangle(100, 70), P, kind="organic", cell=9.6, field=lambda x, y, z: 0.5,
+                      direction=lambda x, y, z: (1.0, 0.0, 0.0), stretch=1.6)
+    e0, e1 = _extents(plain), _extents(along_x)
+    assert np.median(e0[:, 0] / e0[:, 1]) == pytest.approx(1.0, abs=0.25)
+    assert np.median(e1[:, 0] / e1[:, 1]) > 1.4                  # long along X: bars run along X
+    assert along_x.kept == plain.kept                           # the same cells, only narrowed
+    assert along_x.tool.area < plain.tool.area
+
+
+def test_without_a_direction_nothing_changes():
+    a = lattice(Rectangle(100, 70), P, kind="organic", cell=7.2, field=_corner_field)
+    b = lattice(Rectangle(100, 70), P, kind="organic", cell=7.2, field=_corner_field, direction=None, stretch=2.0)
+    assert a.kept == b.kept and abs(a.tool.area - b.tool.area) < 1e-9
+
+
+def test_a_direction_follows_the_panel_plane():
+    # a panel in XZ: a world direction along Z narrows the holes across Z
+    panel = Plane.XZ * Rectangle(100, 70)
+    cut = lattice(panel, P, kind="organic", cell=9.6, field=lambda x, y, z: 0.5,
+                  direction=lambda x, y, z: (0.0, 0.0, 1.0), stretch=1.6)
+    sizes = []
+    for f in cut.tool.faces():
+        bb = f.bounding_box()
+        sizes.append(bb.size.Z / bb.size.X)
+    assert np.median(sizes) > 1.4
+
+
+def test_stretch_below_one_is_refused():
+    with pytest.raises(ValueError, match="stretch"):
+        lattice(Rectangle(100, 70), P, kind="organic", direction=lambda x, y, z: (1, 0, 0), stretch=0.8)
+
+
+# --- phase 7b: organic cells over a triangulated base ----------------------------------------------
+
+
+def test_delaunay_holes_are_rounded_triangles():
+    cut = lattice(Rectangle(100, 70), P, kind="organic", topology="delaunay", cell=9.6, field=_corner_field)
+    voronoi = lattice(Rectangle(100, 70), P, kind="organic", cell=9.6, field=_corner_field)
+    assert cut.kept >= voronoi.kept                             # about two triangles per seed, less the rim
+    from scipy.spatial import ConvexHull
+
+    for f in cut.tool.faces():
+        pts = np.array([(v.X, v.Y) for v in f.vertices()])
+        hull = pts[ConvexHull(pts).vertices]
+        # three long sides: the rounding only takes the corners off
+        sides = np.linalg.norm(np.roll(hull, -1, axis=0) - hull, axis=1)
+        assert (sides > 0.25 * sides.max()).sum() == 3
+
+
+def test_delaunay_bars_stay_above_bar_min():
+    cut = lattice(Rectangle(100, 70), P, kind="organic", topology="delaunay", cell=9.6, field=_corner_field)
+    faces = cut.tool.faces()
+    pts = [np.array([(v.X, v.Y) for v in f.vertices()]) for f in faces]
+    from scipy.spatial import cKDTree
+
+    for i, a in enumerate(pts):
+        tree = cKDTree(np.vstack([b for j, b in enumerate(pts) if j != i]))
+        assert tree.query(a)[0].min() >= P.min_wall_mm - 0.05
+
+
+def test_the_default_topology_is_voronoi_and_unchanged():
+    a = lattice(Rectangle(100, 70), P, kind="organic", cell=7.2, field=_corner_field)
+    b = lattice(Rectangle(100, 70), P, kind="organic", cell=7.2, field=_corner_field, topology="voronoi")
+    assert a.kept == b.kept and abs(a.tool.area - b.tool.area) < 1e-9
+    with pytest.raises(ValueError, match="topology"):
+        lattice(Rectangle(100, 70), P, kind="organic", topology="hex")
+
+
+def test_delaunay_holes_narrow_along_a_direction_too():
+    cut = lattice(Rectangle(100, 70), P, kind="organic", topology="delaunay", cell=9.6, field=lambda x, y, z: 0.5,
+                  direction=lambda x, y, z: (1.0, 0.0, 0.0), stretch=1.6)
+    e = _extents(cut)
+    assert np.median(e[:, 0] / e[:, 1]) > 1.3
+
+
+def test_a_narrowed_hole_stays_inside_the_hole():
+    from matplotlib.path import Path as MPath
+
+    from cadlib.style import lattice as lt
+
+    tri = lt._ccw(np.array([(0.0, 0.0), (20.0, 0.0), (17.0, 6.0)]))
+    hole = lt._pebble(lt._ccw(lt._shrink(lt._shrink(tri, 0.6), 1.0)), 1.0)
+    outline = MPath(hole)
+    ra, rb = hole, np.roll(hole, -1, axis=0)
+    for ang in np.radians(np.arange(0, 180, 10)):
+        d = np.array([np.cos(ang), np.sin(ang)])
+        narrowed = lt._narrowed(hole, d, 2.0)
+        on_edge = lt._point_seg_dist(narrowed, ra, rb).min(axis=1) < 1e-6
+        assert (outline.contains_points(narrowed) | on_edge).all(), np.degrees(ang)
+
+
+def test_direction_or_topology_on_a_grid_lattice_is_refused():
+    with pytest.raises(ValueError, match="organic"):
+        lattice(Rectangle(80, 50), P, kind="hex", direction=lambda x, y, z: (1, 0, 0), stretch=1.5)
+    with pytest.raises(ValueError, match="organic"):
+        lattice(Rectangle(80, 50), P, kind="tri", topology="delaunay")

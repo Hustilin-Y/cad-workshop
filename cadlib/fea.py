@@ -35,7 +35,7 @@ import trimesh
 from .checks import Report, down_vector
 from .config import PRINTER_TOML
 
-VERSION = 2                     # bump when the method changes, so old caches are not reused
+VERSION = 3                     # bump when the method changes, so old caches are not reused
 CLAMP_TOL = 0.3                 # nodes this close to the held end's plane are clamped, mm
 
 
@@ -116,8 +116,14 @@ def _comp_of(ib) -> np.ndarray:
 def analyse(points: np.ndarray, tets: np.ndarray, loads, support, young: float, poisson: float,
             *, load_radius: float) -> Field:
     """Solves the part held by `support` under `loads` (cadlib.loads Load/Support, forces as given)."""
+    return analyse_cases(points, tets, [loads], support, young, poisson, load_radius=load_radius)[0]
+
+
+def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: float, poisson: float,
+                  *, load_radius: float) -> list[Field]:
+    """One Field per load case (a list of loads each), on one assembled matrix and one multigrid."""
     from pyamg import smoothed_aggregation_solver
-    from skfem import Basis, ElementTetP1, ElementTetP2, ElementVector, MeshTet, asm, condense, solve, solver_iter_pcg
+    from skfem import Basis, ElementTetP1, ElementTetP2, ElementVector, MeshTet, asm, solve, solver_iter_pcg
     from skfem.helpers import eye, sym_grad, trace
     from skfem.models.elasticity import lame_parameters, linear_elasticity
 
@@ -144,30 +150,35 @@ def analyse(points: np.ndarray, tets: np.ndarray, loads, support, young: float, 
         along = np.flatnonzero(np.all(np.isclose(locs.T, locs[:, pin]), axis=1) & ~cross)
         clamped = np.union1d(np.flatnonzero(held), along)
 
-    f = np.zeros(ib.N)
-    for load in loads:
-        dist = np.linalg.norm(locs.T - load.at, axis=1)
-        near = np.flatnonzero(dist < load_radius)
-        if len(near) < 3:
-            near = np.argsort(dist)[:30]
-        for c in range(3):
-            pick = near[comp[near] == c]
-            f[pick] += load.force_n * load.dir[c] / len(pick)
+    def rhs(loads) -> np.ndarray:
+        f = np.zeros(ib.N)
+        for load in loads:
+            dist = np.linalg.norm(locs.T - load.at, axis=1)
+            near = np.flatnonzero(dist < load_radius)
+            if len(near) < 3:
+                near = np.argsort(dist)[:30]
+            for c in range(3):
+                pick = near[comp[near] == c]
+                f[pick] += load.force_n * load.dir[c] / len(pick)
+        return f
 
-    kk, ff, _, free = condense(k, f, D=clamped)
-    ml = smoothed_aggregation_solver(kk.tocsr(), B=_rigid_modes(locs, comp)[free])
-    u = np.zeros(ib.N)
-    u[free] = solve(kk, ff, solver=solver_iter_pcg(M=ml.aspreconditioner(), rtol=1e-8))
-
+    free = np.setdiff1d(np.arange(ib.N), clamped)
+    kk = k[free][:, free].tocsr()
+    ml = smoothed_aggregation_solver(kk, B=_rigid_modes(locs, comp)[free])
     pb = ib.with_element(ElementTetP1())
-    strain = sym_grad(ib.interpolate(u))
-    sig = 2 * mu * strain + lam * eye(trace(strain), 3)
-    stress = np.empty((m.nvertices, 3, 3))
-    for i in range(3):
-        for j in range(i, 3):
-            stress[:, i, j] = stress[:, j, i] = pb.project(sig[i, j])
-    disp = np.column_stack([u[ib.nodal_dofs[c]] for c in range(3)])
-    return Field(m.p.T.copy(), stress, disp)
+    out = []
+    for loads in cases:
+        u = np.zeros(ib.N)
+        u[free] = solve(kk, rhs(loads)[free], solver=solver_iter_pcg(M=ml.aspreconditioner(), rtol=1e-8))
+        strain = sym_grad(ib.interpolate(u))
+        sig = 2 * mu * strain + lam * eye(trace(strain), 3)
+        stress = np.empty((m.nvertices, 3, 3))
+        for i in range(3):
+            for j in range(i, 3):
+                stress[:, i, j] = stress[:, j, i] = pb.project(sig[i, j])
+        disp = np.column_stack([u[ib.nodal_dofs[c]] for c in range(3)])
+        out.append(Field(m.p.T.copy(), stress, disp))
+    return out
 
 
 # --- the check -----------------------------------------------------------------------------------
@@ -183,6 +194,7 @@ class Result:
     edge: float                 # tet edge of the checked (fine) mesh, mm
     spread: float               # the governing stress, fine against coarse mesh, as a share
     seconds: float
+    case: str | None = None     # the worst load case (LOADS "case"), None without cases
 
 
 def _layer_stresses(stress: np.ndarray, up: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -224,7 +236,7 @@ def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer) -> st
     h.update(np.ascontiguousarray(mesh.faces).tobytes())
     h.update(json.dumps({
         "v": VERSION, "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir)] for l in weighted],
-        "support": list(support.sides), "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
+        "cases": [l.case for l in weighted], "support": list(support.sides), "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
         "exclude": [[*map(float, p), float(r)] for p, r in exclude], "layer": layer,
     }, sort_keys=True).encode())
     return h.hexdigest()
@@ -237,7 +249,7 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
     for a solid part). `shell_factor`: how much the printed shell raises the stress over a solid
     part, from the beam estimate's shell model (a tet mesh fine enough for a 1 mm shell would take
     50-100 times the tets); the check multiplies the stresses by it."""
-    from .loads import duration_factor, held_band, plastic, safety_target
+    from .loads import cases_of, duration_factor, held_band, plastic, safety_target
 
     if declared is None:
         return None
@@ -271,27 +283,40 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
             result = None
     if result is None:
         t0 = time.perf_counter()
-        runs = []
+        groups = cases_of(weighted)
+        runs = []                                         # per mesh size: {case: run}
         for edge in edges:
             pts, tets = tet_mesh(mesh, edge, cfg["envelope"])
-            field = analyse(pts, tets, weighted, support, young, poisson, load_radius=max(2.0, 0.5 * edge))
+            fields = analyse_cases(pts, tets, [g for _, g in groups], support, young, poisson,
+                                   load_radius=max(2.0, 0.5 * edge))
             band = max(held_band(layer), 1.5 * edge)
-            keep = _kept(field.points, weighted, support, band, max(3.0, 1.5 * edge), exclude)
-            if keep.sum() < 10:
-                keep = np.ones(len(field.points), bool)
-            ip, nn, vm = _layer_stresses(field.stress, up)
-            q = cfg["percentile"]
-            runs.append((float(np.percentile(ip[keep], q)), float(np.percentile(nn[keep], q)),
-                         float(np.percentile(vm[keep], q)),
-                         float(np.linalg.norm(field.displacement, axis=1).max()), len(tets), edge))
-        fine, coarse = runs[-1], runs[0]
+            per = {}
+            for (name, group), field in zip(groups, fields):
+                keep = _kept(field.points, group, support, band, max(3.0, 1.5 * edge), exclude)
+                if keep.sum() < 10:
+                    keep = np.ones(len(field.points), bool)
+                ip, nn, vm = _layer_stresses(field.stress, up)
+                q = cfg["percentile"]
+                per[name] = (float(np.percentile(ip[keep], q)), float(np.percentile(nn[keep], q)),
+                             float(np.percentile(vm[keep], q)),
+                             float(np.linalg.norm(field.displacement, axis=1).max()), len(tets), edge)
+            runs.append(per)
+
+        def safety(run):
+            return min(pl.xy / max(run[0], 1e-12), pl.z_printed / max(run[1], 1e-12))
+
+        worst = min(runs[-1], key=lambda name: safety(runs[-1][name]))
+        fine, coarse = runs[-1][worst], runs[0][worst]
         gov = 0 if pl.xy / max(fine[0], 1e-12) <= pl.z_printed / max(fine[1], 1e-12) else 1
         spread = abs(fine[gov] - coarse[gov]) / max(fine[gov], 1e-12) if len(runs) > 1 else 0.0
-        result = Result(*fine[:4], fine[4], round(fine[5], 3), spread, time.perf_counter() - t0)
+        result = Result(*fine[:4], fine[4], round(fine[5], 3), spread, time.perf_counter() - t0,
+                        worst if len(groups) > 1 else None)
         if cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps({"key": key, "result": asdict(result)}, indent=1), encoding="utf-8")
 
+    # the shell factor comes from the beam estimate's worst case; with load cases the FEA's worst case
+    # may be another one, which the factor then fits only roughly
     in_plane, normal = result.in_plane * shell_factor, result.normal * shell_factor
     f_xy = pl.xy / max(in_plane, 1e-12)
     f_z = pl.z_printed / max(normal, 1e-12)
@@ -302,8 +327,9 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
     lasting = "" if all(l.cls == "short" for l in loads) else ", loads weighted by class"
     if shell_factor > 1.0 + 1e-6:
         lasting += f", ×{shell_factor:.2f} for the printed shell"
+    named = f'case "{result.case}", the worst: ' if result.case is not None else ""
     report.add("FEA", level,
-               f"{q} {in_plane:.1f} MPa in the layer plane (×{f_xy:.1f} of {pl.xy:g}), "
+               f"{named}{q} {in_plane:.1f} MPa in the layer plane (×{f_xy:.1f} of {pl.xy:g}), "
                f"{normal:.1f} MPa across the layers (×{f_z:.1f} of {pl.z_printed:.0f}): safety "
                f"×{factor:.1f} (target ×{target:g}){lasting}; sag {result.deflection:.2f} mm; "
                f"{result.tets} tets, 2 meshes within {100 * result.spread:.0f}%"
@@ -312,3 +338,108 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
         report.add("FEA mesh", "warn", f"the two mesh sizes disagree by {100 * result.spread:.0f}%: "
                                        "the peak is not converged, a fillet at the sharp corner helps")
     return result
+
+
+# --- the stress field (roadmap 7b): what a lattice is graded by ----------------------------------
+
+FIELD_NEIGHBOURS = 8            # nodes a sample is averaged over (inverse distance)
+
+
+@dataclass(frozen=True)
+class StressField:
+    """The solved stress of a part at its tet nodes, read per layer direction (see the module doc)."""
+
+    points: np.ndarray          # (n, 3)
+    in_plane: np.ndarray        # the larger principal |σ| in the layer plane, MPa
+    normal: np.ndarray          # |σ| normal to the layers, MPa
+    von_mises: np.ndarray
+    direction: np.ndarray       # (n, 3) unit: that principal stress's direction (sign free)
+
+    def sample(self, pts) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(in_plane, normal, direction (k, 3)) at points (k, 3): inverse-distance weights of the
+        nearest nodes; directions are lined up with the nearest one first (d and -d are one)."""
+        from scipy.spatial import cKDTree
+
+        pts = np.atleast_2d(np.asarray(pts, float))
+        tree = getattr(self, "_tree", None)
+        if tree is None:
+            tree = cKDTree(self.points)
+            object.__setattr__(self, "_tree", tree)
+        k = min(FIELD_NEIGHBOURS, len(self.points))
+        dist, idx = tree.query(pts, k=k)
+        dist, idx = dist.reshape(len(pts), k), idx.reshape(len(pts), k)
+        w = 1.0 / np.maximum(dist, 1e-6) ** 2
+        w /= w.sum(axis=1, keepdims=True)
+        d = self.direction[idx]                                  # (k_pts, k, 3)
+        sign = np.sign(np.einsum("pkc,pc->pk", d, d[:, 0, :]))
+        sign[sign == 0] = 1.0
+        mean = np.einsum("pk,pkc->pc", w * sign, d)
+        mean /= np.maximum(np.linalg.norm(mean, axis=1, keepdims=True), 1e-12)
+        return (w * self.in_plane[idx]).sum(axis=1), (w * self.normal[idx]).sum(axis=1), mean
+
+
+def _principal_in_plane(stress: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """(n, 3) unit direction of the larger-magnitude principal stress in the layer plane."""
+    helper = np.array([1.0, 0.0, 0.0]) if abs(up[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(up, helper)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(up, e1)
+    a = np.einsum("i,nij,j->n", e1, stress, e1)
+    b = np.einsum("i,nij,j->n", e2, stress, e2)
+    c = np.einsum("i,nij,j->n", e1, stress, e2)
+    theta = 0.5 * np.arctan2(2 * c, a - b)                       # the principal with the larger value
+    r = np.hypot((a - b) / 2, c)
+    larger_is_max = np.abs((a + b) / 2 + r) >= np.abs((a + b) / 2 - r)
+    theta = np.where(larger_is_max, theta, theta + np.pi / 2)
+    return np.cos(theta)[:, None] * e1 + np.sin(theta)[:, None] * e2
+
+
+def envelope(fields: list[Field], up: np.ndarray) -> StressField:
+    """The stress field over load cases solved on one mesh: per node the largest in-plane stress of
+    any case with that case's direction, the largest normal stress and von Mises."""
+    per = [(_layer_stresses(f.stress, up), _principal_in_plane(f.stress, up)) for f in fields]
+    in_planes = np.array([ls[0] for ls, _ in per])
+    pick = np.argmax(in_planes, axis=0)
+    nodes = np.arange(len(pick))
+    return StressField(fields[0].points, in_planes[pick, nodes],
+                       np.array([ls[1] for ls, _ in per]).max(axis=0),
+                       np.array([ls[2] for ls, _ in per]).max(axis=0),
+                       np.array([d for _, d in per])[pick, nodes])
+
+
+def stress_field(mesh: trimesh.Trimesh, declared, material: str, print_down=None, *,
+                 cache_dir: Path | None, path: Path = PRINTER_TOML) -> StressField:
+    """The FEA stress of `mesh` under its LOADS and SUPPORT (weighted by load class like the check;
+    with load cases the envelope: per node the largest stress of any case and that case's direction),
+    solved once on the fine mesh of [fea] and cached as out-of-repo .npz by the check's key.
+    RuntimeError without the `fea` group or the plastic's modulus."""
+    from .loads import cases_of, duration_factor, plastic
+
+    if not available():
+        raise RuntimeError("a stress field needs the optional FEA packages: uv sync --group fea")
+    loads, support = declared
+    material = material.upper()
+    pl = plastic(material, path)
+    moduli = [] if pl is None else [e for e in (pl.young_xy, pl.young_z) if e is not None]
+    if pl is None or not moduli:
+        raise RuntimeError(f"a stress field needs young_*_mpa of {material} in printer.toml")
+    young, poisson = min(moduli), pl.poisson if pl.poisson is not None else 0.35
+    weighted = [replace(l, force_n=l.force_n / duration_factor(l, material, path)) for l in loads]
+    up = -down_vector(print_down) if print_down is not None else np.array([0.0, 0.0, 1.0])
+    cfg = settings(path)
+    key = _key(mesh, weighted, support, young, poisson, up, cfg, [], "field")
+    file = None if cache_dir is None else Path(cache_dir) / f"{key}.npz"
+    if file is not None and file.is_file():
+        with np.load(file) as data:                    # closed at once: Windows keeps an open file locked
+            return StressField(data["points"], data["in_plane"], data["normal"], data["von_mises"],
+                               data["direction"])
+    edge = cfg["edge_fac"][-1] * float(np.linalg.norm(mesh.extents))
+    pts, tets = tet_mesh(mesh, edge, cfg["envelope"])
+    fields = analyse_cases(pts, tets, [g for _, g in cases_of(weighted)], support, young, poisson,
+                           load_radius=max(2.0, 0.5 * edge))
+    out = envelope(fields, up)
+    if file is not None:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(file, points=out.points, in_plane=out.in_plane, normal=out.normal, von_mises=out.von_mises,
+                 direction=out.direction)
+    return out

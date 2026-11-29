@@ -488,3 +488,51 @@ def test_shell_from_the_goal():
 def test_an_unknown_goal_is_named():
     s = sh.shell_of({"goal": "mystery"}, P)
     assert s.source.startswith("balanced") and "mystery" in s.source
+
+
+# --- phase 7b: load cases ---------------------------------------------------------------------------
+
+SHELF = [{"kg": 2, "at": (33, 0, 10), "dir": "-z", "class": "short", "case": "third"},
+         {"kg": 2, "at": (66, 0, 10), "dir": "-z", "class": "short", "case": "two-thirds"},
+         {"kg": 2, "at": (100, 0, 10), "dir": "-z", "class": "short", "case": "tip"}]
+
+
+def test_cases_are_parsed_and_grouped():
+    loads, _ = ld.loads_of(_mod(LOADS=SHELF + [{"kg": 0.5, "at": (50, 0, 10), "dir": "-z", "class": "held"}],
+                                SUPPORT="-x"))
+    groups = dict(ld.cases_of(loads))
+    assert sorted(groups) == ["third", "tip", "two-thirds"]
+    assert all(len(g) == 2 for g in groups.values())                 # the shared load joins every case
+    plain = ld.loads_of(_mod(**CANTI))[0]
+    ((name, group),) = ld.cases_of(plain)
+    assert name is None and len(group) == len(plain)
+
+
+def test_the_worst_case_decides_and_is_named():
+    lines = _lines(_bar(), _mod(LOADS=SHELF, SUPPORT="-x"), "PETG")
+    tip_alone = _lines(_bar(), _mod(LOADS=[{k: v for k, v in SHELF[2].items() if k != "case"}], SUPPORT="-x"), "PETG")
+    lvl, msg = lines["Load"]
+    assert 'case "tip"' in msg and "worst of 3" in msg
+    assert msg.split("σ ")[1].split(" MPa")[0] == tip_alone["Load"][1].split("σ ")[1].split(" MPa")[0]
+    assert lvl == tip_alone["Load"][0]
+
+
+def test_cases_do_not_add_up():
+    together = _lines(_bar(), _mod(LOADS=[{k: v for k, v in l.items() if k != "case"} for l in SHELF],
+                                   SUPPORT="-x"), "PETG")
+    apart = _lines(_bar(), _mod(LOADS=SHELF, SUPPORT="-x"), "PETG")
+    s = lambda lines: float(lines["Load"][1].split("σ ")[1].split(" MPa")[0])
+    assert s(together) > 1.5 * s(apart)
+
+
+@pytest.mark.parametrize("case", ["", 3, None])
+def test_a_bad_case_name_is_refused(case):
+    with pytest.raises(ValueError, match="case"):
+        ld.loads_of(_mod(LOADS=[{"kg": 1, "at": (100, 0, 10), "dir": "-z", "case": case}], SUPPORT="-x"))
+
+
+def test_a_load_outside_the_part_is_named_by_its_place_in_loads():
+    mod = _mod(LOADS=[{"kg": 1, "at": (50, 0, 10), "dir": "-z", "case": "a"},
+                      {"kg": 1, "at": (150, 0, 10), "dir": "-z", "case": "b"}], SUPPORT="-x")
+    with pytest.raises(ValueError, match=r"LOADS\[1\]"):
+        _lines(_bar(), mod)

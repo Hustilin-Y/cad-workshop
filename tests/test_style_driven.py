@@ -64,8 +64,8 @@ def test_gaudi_strut_follows_the_line_of_thrust():
 def test_other_styles_are_not_load_driven():
     with pytest.raises(ValueError, match="gaudi and hitech"):
         cantilever("gothic", replace(SPEC, driven=True), P)
-    with pytest.raises(ValueError, match="gaudi and hitech"):
-        cantilever_for_load("biomech", SPEC, P)
+    with pytest.raises(ValueError, match="not gothic"):
+        cantilever_for_load("gothic", SPEC, P)          # parametric and biomech are, by their lattice (7b)
 
 
 def test_a_weak_bracket_thickens_the_arm(monkeypatch):

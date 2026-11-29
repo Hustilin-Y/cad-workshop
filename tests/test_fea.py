@@ -73,7 +73,7 @@ def test_the_cache_is_hit_the_second_time(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("solved again")
 
-    monkeypatch.setattr(fea, "analyse", boom)
+    monkeypatch.setattr(fea, "analyse_cases", boom)
     r = Report()
     second = fea.check_fea(r, declared, _bar(60), "PETG", cache=cache)
     assert second == first and "cached" in _lines(r)["FEA"][1]
@@ -171,6 +171,84 @@ def test_a_layer_change_is_another_key(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("solved again")
 
-    monkeypatch.setattr(fea, "analyse", boom)
+    monkeypatch.setattr(fea, "analyse_cases", boom)
     with pytest.raises(AssertionError, match="solved again"):
         fea.check_fea(Report(), declared, _bar(60), "PETG", cache=cache, layer=0.28)
+
+
+# --- phase 7b: the stress field ----------------------------------------------------------------------
+
+
+@needs_fea
+def test_a_clamped_bar_field_peaks_at_the_root_fibres_along_the_bar(tmp_path):
+    declared = _declared(LOADS=[{"kg": 2, "at": (100, 0, 5), "dir": "-z", "class": "short"}], SUPPORT="-x")
+    sf = fea.stress_field(_bar(), declared, "PETG", cache_dir=tmp_path)
+    pts = np.array([[15, 0, 10], [15, 0, 0], [15, 0, 5], [85, 0, 10]], float)
+    in_plane, normal, direction = sf.sample(pts)
+    assert in_plane[0] > 2 * in_plane[2] and in_plane[1] > 2 * in_plane[2]     # fibres against the middle
+    assert in_plane[0] > 3 * in_plane[3]                                          # root against tip
+    assert in_plane[0] == pytest.approx(2 * G * 85 * 5 / (10 * 10**3 / 12), rel=0.2)
+    assert abs(direction[0] @ [1, 0, 0]) > 0.95                                  # along the bar
+    assert np.allclose(np.linalg.norm(direction, axis=1), 1)
+    assert (normal < 0.3 * in_plane[0]).all()
+
+
+@needs_fea
+def test_the_field_is_cached(tmp_path, monkeypatch):
+    declared = _declared(LOADS=[{"kg": 1, "at": (60, 0, 5), "dir": "-z"}], SUPPORT="-x")
+    first = fea.stress_field(_bar(60), declared, "PETG", cache_dir=tmp_path)
+    assert list(tmp_path.glob("*.npz"))
+    monkeypatch.setattr(fea, "analyse_cases", lambda *a, **k: (_ for _ in ()).throw(AssertionError("solved again")))
+    again = fea.stress_field(_bar(60), declared, "PETG", cache_dir=tmp_path)
+    assert np.allclose(again.in_plane, first.in_plane)
+
+
+def test_the_field_needs_the_group(monkeypatch):
+    monkeypatch.setattr(fea, "available", lambda: False)
+    with pytest.raises(RuntimeError, match="--group fea"):
+        fea.stress_field(_bar(60), _declared(LOADS=[{"kg": 1, "at": (60, 0, 5), "dir": "-z"}], SUPPORT="-x"),
+                         "PETG", cache_dir=None)
+
+
+# --- phase 7b: load cases ---------------------------------------------------------------------------
+
+CASES = [{"kg": 1, "at": (30, 0, 5), "dir": "-z", "class": "short", "case": "near"},
+         {"kg": 1, "at": (100, 0, 5), "dir": "-z", "class": "short", "case": "tip"}]
+
+
+@needs_fea
+def test_several_cases_solve_on_one_matrix():
+    from skfem import MeshTet
+
+    m = MeshTet.init_tensor(np.linspace(0, 100, 21), np.linspace(-5, 5, 3), np.linspace(0, 10, 3))
+    loads, support = _declared(LOADS=CASES, SUPPORT="-x")
+    both = fea.analyse_cases(m.p.T, m.t.T, [[loads[0]], [loads[1]]], support, 3500, 0.35, load_radius=6.0)
+    alone = fea.analyse(m.p.T, m.t.T, [loads[1]], support, 3500, 0.35, load_radius=6.0)
+    assert np.allclose(both[1].displacement, alone.displacement, atol=1e-6)
+    assert np.abs(both[1].displacement).max() > 3 * np.abs(both[0].displacement).max()
+
+
+@needs_fea
+def test_the_fea_check_names_the_worst_case():
+    r = Report()
+    res = fea.check_fea(r, _declared(LOADS=CASES, SUPPORT="-x"), _bar(), "PETG", cache=None)
+    tip = fea.check_fea(Report(), _declared(LOADS=[{k: v for k, v in CASES[1].items() if k != "case"}],
+                                            SUPPORT="-x"), _bar(), "PETG", cache=None)
+    # two runs mesh alike but not identically (fTetWild): a couple of percent
+    assert res.case == "tip" and res.in_plane == pytest.approx(tip.in_plane, rel=0.03)
+    assert 'case "tip"' in _lines(r)["FEA"][1]
+
+
+@needs_fea
+def test_the_field_is_the_envelope_of_the_cases():
+    from skfem import MeshTet
+
+    m = MeshTet.init_tensor(np.linspace(0, 100, 21), np.linspace(-5, 5, 3), np.linspace(0, 10, 3))
+    loads, support = _declared(LOADS=CASES, SUPPORT="-x")
+    fields = fea.analyse_cases(m.p.T, m.t.T, [[loads[0]], [loads[1]]], support, 3500, 0.35, load_radius=6.0)
+    up = np.array([0.0, 0.0, 1.0])
+    env = fea.envelope(fields, up)
+    one = [fea.envelope([f], up) for f in fields]
+    assert np.allclose(env.in_plane, np.maximum(one[0].in_plane, one[1].in_plane))
+    near_wins = one[0].in_plane > one[1].in_plane
+    assert np.allclose(np.abs(np.einsum("nc,nc->n", env.direction[near_wins], one[0].direction[near_wins])), 1)
