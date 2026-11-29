@@ -15,6 +15,10 @@ behind), and a straight chain of bars through free unloaded nodes becomes one me
 turns the forces into printed bar widths: strength, Euler buckling for struts (K = 1, pinned ends),
 at least the minimum width.
 
+`ground_structure_cases` carries several load cases, one at a time, with one set of areas (the
+multiple-load-case LP, Hemp 1973), optionally with bars that may only push and a minimum printed
+area priced in by reweighting.
+
 Two checks hold exactly: a load P at L from a supported line takes two bars at ±45° and volume
 2PL/σ (Michell 1904), with unequal strengths 2PL/√(σt σc).
 """
@@ -38,12 +42,20 @@ KEEP = 1e-6                  # bars thinner than this share of the thickest are 
 class Member:
     a: tuple[float, float]
     b: tuple[float, float]
-    force: float             # tension positive, in the load's units
-    area: float              # force / strength
+    force: float             # tension positive, in the load's units (several load cases: the largest)
+    area: float              # force / strength (several load cases: the largest)
+    envelope: tuple[float, float] | None = None   # several load cases: (most tension, most compression), both ≥ 0
 
     @property
     def length(self) -> float:
         return math.dist(self.a, self.b)
+
+    @property
+    def peaks(self) -> tuple[float, float]:
+        """(most tension, most compression), both ≥ 0."""
+        if self.envelope is not None:
+            return self.envelope
+        return (self.force, 0.0) if self.force > 0 else (0.0, -self.force)
 
 
 @dataclass(frozen=True)
@@ -193,9 +205,91 @@ def ground_structure(nodes, fixed, loads: dict[int, tuple[float, float]], sigma_
     return Layout(members, float(sum(m.length * m.area for m in members)))
 
 
+def ground_structure_cases(nodes, fixed, cases: list[dict[int, tuple[float, float]]], sigma_t: float,
+                           sigma_c: float, *, pairs=None, joint_cost: float = 0.0, discount=None,
+                           compression_only=None, min_area: float = 0.0, rounds: int = 0) -> Layout:
+    """The least-volume truss that carries each of several load `cases` ({node: (fx, fy)}) on its own:
+    one set of areas a, a force vector q_k per case, B q_k = −f_k and −σc a ≤ q_k ≤ σt a. Every
+    candidate bar is in the LP (no member adding): keep the grid coarse or pass `pairs`.
+
+    `pairs` (m, 2) node indices: the candidates (default: every gcd-1 pair of the grid).
+    `compression_only(a, b) -> mask`: bars that may not pull (a masonry dialect).
+    `min_area` > 0 with `rounds`: a printed bar is never thinner than its minimum, so a barely loaded
+    bar costs as much as one at min_area. Reweighted ℓ1 (Candès, Wakin and Boyd 2008) prices each
+    bar at cost · max(1, min_area / its last area) for `rounds` solves, which drops those bars.
+
+    The layout's `volume` is that of the plain LP (the first solve), its members carry their
+    `envelope` over the cases."""
+    nodes = np.asarray(nodes, float)
+    fixed = np.unique(np.asarray(fixed, np.int64))
+    free = np.setdiff1d(np.arange(len(nodes)), fixed)
+    row_of = -np.ones(len(nodes), np.int64)
+    row_of[free] = np.arange(len(free))
+    if pairs is None:
+        pairs, lengths = _candidates(nodes, None)
+    else:
+        pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
+        lengths = np.linalg.norm(nodes[pairs[:, 1]] - nodes[pairs[:, 0]], axis=1)
+    if not len(pairs):
+        raise ValueError("no candidate bars")
+    m, k = len(pairs), len(cases)
+    b = _equilibrium(nodes, pairs, lengths, free)
+    cost = lengths + joint_cost
+    if discount is not None:
+        cost = cost * np.asarray(discount(nodes[pairs[:, 0]], nodes[pairs[:, 1]]), float)
+    pull = np.ones(m)
+    if compression_only is not None:
+        pull = np.where(compression_only(nodes[pairs[:, 0]], nodes[pairs[:, 1]]), 0.0, 1.0)
+
+    f_all = []
+    for case in cases:
+        f = np.zeros(2 * len(free))
+        for node, (fx, fy) in case.items():
+            if row_of[node] < 0:
+                raise ValueError(f"a load sits on a held node {tuple(nodes[node])}: it goes straight to the support")
+            f[2 * row_of[node]: 2 * row_of[node] + 2] = fx, fy
+        f_all.append(f)
+    # variables: a (m), then q_1 … q_k (m each)
+    zero = sparse.csr_matrix(b.shape)
+    a_eq = sparse.vstack([sparse.hstack([zero] + [b if j == i else zero for j in range(k)]) for i in range(k)]).tocsc()
+    b_eq = -np.concatenate(f_all)
+    eye, nil = sparse.identity(m, format="csr"), sparse.csr_matrix((m, m))
+    rows = []
+    for i in range(k):
+        rows.append(sparse.hstack([-sigma_t * sparse.diags(pull)] + [eye if j == i else nil for j in range(k)]))
+        rows.append(sparse.hstack([-sigma_c * eye] + [-eye if j == i else nil for j in range(k)]))
+    a_ub = sparse.vstack(rows).tocsc()
+    b_ub = np.zeros(a_ub.shape[0])
+    bounds = [(0, None)] * m + [(None, None)] * (k * m)
+
+    def solve(c):
+        res = linprog(np.concatenate([c, np.zeros(k * m)]), A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
+                      bounds=bounds, method="highs")
+        return res if res.status == 0 else None
+
+    res = solve(cost)
+    if res is None:
+        raise ValueError("no truss in the domain carries the loads to the supports")
+    plain = float(lengths @ res.x[:m])
+    for _ in range(rounds if min_area > 0 else 0):
+        last = res.x[:m]
+        again = solve(cost * np.maximum(1.0, min_area / np.maximum(last, 1e-6 * min_area)))
+        if again is None:
+            break
+        res = again
+    area = res.x[:m]
+    q = res.x[m:].reshape(k, m).T                          # (m, k)
+    keep = area > KEEP * area.max()
+    loaded = {n for case in cases for n in case}
+    members = _merge(nodes, pairs[keep], q[keep], area[keep], set(fixed.tolist()) | loaded)
+    return Layout(members, plain)
+
+
 def _merge(nodes, pairs, q, area, pinned: set[int]) -> list[Member]:
-    """Straight chains of bars through free, unloaded nodes with no other bar become one member."""
-    bars = [[int(a), int(b), float(f), float(ar)] for (a, b), f, ar in zip(pairs, q, area)]
+    """Straight chains of bars through free, unloaded nodes with no other bar become one member.
+    `q` (m,) forces, or (m, k) one per load case: the bars of a chain carry the same in every case."""
+    q = np.asarray(q, float)
+    bars = [[int(a), int(b), f if q.ndim > 1 else float(f), float(ar)] for (a, b), f, ar in zip(pairs, q, area)]
     changed = True
     while changed:
         changed = False
@@ -213,28 +307,37 @@ def _merge(nodes, pairs, q, area, pinned: set[int]) -> list[Member]:
             o2 = a2 if b2 == node else b2
             v1, v2 = nodes[o1] - nodes[node], nodes[o2] - nodes[node]
             cos = float(v1 @ v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
-            if cos > -1 + 1e-9 or abs(f1 - f2) > 1e-6 * max(abs(f1), abs(f2), 1e-12):
+            f1v, f2v = np.atleast_1d(f1), np.atleast_1d(f2)
+            if cos > -1 + 1e-9 or np.abs(f1v - f2v).max() > 1e-6 * max(np.abs(f1v).max(), np.abs(f2v).max(), 1e-12):
                 continue
             bars[k1] = [o1, o2, f1, max(r1, r2)]
             bars.pop(k2)
             changed = True
             break
-    return [Member(tuple(map(float, nodes[a])), tuple(map(float, nodes[b])), f, ar) for a, b, f, ar in bars]
+    if q.ndim == 1:
+        return [Member(tuple(map(float, nodes[a])), tuple(map(float, nodes[b])), f, ar) for a, b, f, ar in bars]
+    out = []
+    for a, b, f, ar in bars:
+        peaks = (float(max(f.max(), 0.0)), float(max(-f.min(), 0.0)))
+        out.append(Member(tuple(map(float, nodes[a])), tuple(map(float, nodes[b])),
+                          peaks[0] if peaks[0] >= peaks[1] else -peaks[1], ar, peaks))
+    return out
 
 
 def size_members(layout: Layout, *, depth: float, young: float, min_width: float, sigma_t: float,
                  sigma_c: float, scale: float = 1.0) -> list[SizedMember]:
     """Printed widths for bars `depth` deep: forces × `scale` in N, strengths in MPa, lengths in mm.
 
-    Width = the largest of the strength's, a strut's Euler width (K = 1) and `min_width`."""
+    Width = the largest of the strength's (tension and compression, over every load case), a strut's
+    Euler width (K = 1) and `min_width`."""
     out = []
     for m in layout.members:
         force = m.force * scale
-        sigma = sigma_t if force > 0 else sigma_c
-        w = max(min_width, abs(force) / (sigma * depth))
-        if force < 0:
+        tension, compression = (v * scale for v in m.peaks)
+        w = max(min_width, tension / (sigma_t * depth), compression / (sigma_c * depth))
+        if compression > 0:
             # buckling about the weaker axis: across the bar when it is thinner than the depth
-            need = 12 * abs(force) * m.length ** 2 / (math.pi ** 2 * young)       # = I_needed · 12
+            need = 12 * compression * m.length ** 2 / (math.pi ** 2 * young)      # = I_needed · 12
             w_thin = (need / depth) ** (1 / 3)
             if w_thin <= depth:
                 w = max(w, w_thin)

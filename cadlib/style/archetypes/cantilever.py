@@ -86,6 +86,8 @@ class CantileverSpec:
     tip_hole: str | None = "M4"
     load_n: float = 20.0   # load hung at the tip hole, N (straight down)
     driven: bool = False   # gaudi and hitech: bracing laid out for load_n (cadlib.structure), see cantilever_for_load
+    load_along: str = "tip"  # driven: "tip" (hung at the tip hole) or "shelf" (anywhere on the arm: a triangle lattice, a fan)
+    shelf_pattern: str = "triangles"  # hitech shelf lattice: "triangles" (a cell per third of the reach) or "isogrid" (two)
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,10 @@ def _validate(spec: CantileverSpec, p: Profile) -> None:
         raise ValueError(f"reach {spec.reach:g} x height {spec.height:g} mm is too small for root_t {spec.root_t:g} mm")
     if spec.screw_count < 1:
         raise ValueError("the cantilever needs at least one screw")
+    if spec.load_along not in ("tip", "shelf"):
+        raise ValueError(f"load_along {spec.load_along!r}: tip or shelf")
+    if spec.shelf_pattern not in ("triangles", "isogrid"):
+        raise ValueError(f"shelf_pattern {spec.shelf_pattern!r}: triangles or isogrid")
     head = fasteners.metric(spec.screw).head_d + 2 * p.slide_fit_mm
     if spec.depth < head + 4 * p.min_wall_mm:
         raise ValueError(f"depth {spec.depth:g} mm leaves no wall round a {head:g} mm keyhole for the {spec.screw} head")
@@ -522,6 +528,9 @@ TUNE_ROUNDS = 2
 STRAIGHT_BOW = 0.1         # a line of thrust bowing less than this share of the strut's width is drawn straight
 FOOT_CLEAR = 4            # a member's lower edge at the wall stays this many min_walls above the bed
 SAFETY_MARGIN = 0.05       # the safety is read off a one-decimal report line: 2.96 shows as 3.0
+ACUTE_DEG = 40.0           # two members leaving a node closer than this get the corner between them filled
+ACUTE_GAP = 4              # ... out to where the air between them is this many min_walls wide
+CRUMB = 6                  # a void smaller than a square of this many min_walls is filled
 
 
 def _layout_material(g: _Frame):
@@ -575,11 +584,14 @@ def _driven_bars(g: _Frame) -> list:
     mat = _layout_material(g)
     clear = FOOT_CLEAR * g.p.min_wall_mm
     foot = mat.min_width / 2 + clear
+    shelf = g.spec.load_along == "shelf"
     bars = []
     for _ in range(2):
-        if g.d.name == "hitech":
-            bars = [b for b in bracket("truss", reach=g.R, height=g.H, foot=foot, tip=g.tip_at,
-                                       load_n=g.spec.load_n, mat=mat, top_free=True) if not b.along_top]
+        if g.d.name == "hitech" or shelf:
+            bars = [b for b in bracket("truss" if g.d.name == "hitech" else "arch", reach=g.R, height=g.H, foot=foot,
+                                       tip=g.tip_at, load_n=g.spec.load_n, mat=mat, top_free=True,
+                                       along=g.spec.load_along, pattern=g.spec.shelf_pattern)
+                    if not b.along_top]
         else:
             # gaudi's strut stands on the bed at the wall, the way the proportional gaudi does: no
             # strip of plate face left under it for the corner rounding to whittle down
@@ -593,6 +605,11 @@ def _driven_bars(g: _Frame) -> list:
         if need <= foot + 1e-9:
             break
         foot = need
+    if shelf and g.d.name == "gaudi":
+        # the fan's top ends onto the drooping arm's centre line: the grid's top row is level
+        z1 = g.tip_at[1]
+        onto = lambda c: (c[0], _gaudi_arm_centre(g, c[0])) if math.isclose(c[1], z1) else c   # noqa: E731
+        bars = [replace(b, centre=[onto(c) for c in b.centre]) for b in bars]
     return bars
 
 
@@ -607,6 +624,9 @@ def _wedge(g: _Frame, centre: list[Point], widths: list[float], under, mid) -> F
         return None
     # three corners: a polygon through many samples of a curved arm gives OCCT short edges to round
     pts = [centre[k], centre[-1], (centre[k][0], mid(centre[k][0]))]
+    (ax, az), (bx, bz), (cx, cz) = pts
+    if abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) / 2 < g.p.min_wall_mm ** 2:
+        return None          # a steep member leaves no wedge: a sliver face breaks the fuse
     return poly(pts)
 
 
@@ -637,6 +657,41 @@ def _gusset(g: _Frame, node: Point, arms: list[tuple[Point, float]]) -> Face | N
     return poly([tuple(map(float, q)) for q in hull])
 
 
+def _acute_fills(g: _Frame, node: Point, arms: list[tuple[Point, float]]) -> list[Face]:
+    """Fill the corner between two members that leave `node` at an acute angle, out to where the air
+    between their sides is ACUTE_GAP walls wide (or to the nearer member's end). A needle of air
+    between them leaves walls and roundings OCCT cannot make: it crashed on a shelf truss whose web
+    met the bottom chord at 8 degrees."""
+    gap = ACUTE_GAP * g.p.min_wall_mm
+    rays = []
+    for other, w in arms:
+        u = np.subtract(other, node)
+        length = float(np.linalg.norm(u))
+        if length > 1e-9:
+            rays.append((math.atan2(u[1], u[0]), u / length, length, w))
+    rays.sort(key=lambda r: r[0])
+    fills = []
+    for (a1, u1, l1, w1), (a2, u2, l2, w2) in zip(rays, rays[1:]):
+        theta = a2 - a1
+        if theta < 1e-6 or theta >= math.radians(ACUTE_DEG):
+            continue
+        reach = min((w1 / 2 + w2 / 2 + gap) / (2 * math.sin(theta / 2)), l1, l2)
+        tri = [node, tuple(np.asarray(node) + reach * u1), tuple(np.asarray(node) + reach * u2)]
+        fills.append(poly([tuple(map(float, q)) for q in tri]))
+    return fills
+
+
+def _fill_crumbs(g: _Frame, face: Face) -> Face:
+    """Fill the voids too small to read as a cell or to round (under CRUMB walls across, as a square):
+    a lattice clipped by the chord and the wall leaves such crumbs at its edges. It only adds material
+    to the designed members."""
+    crumb = (CRUMB * g.p.min_wall_mm) ** 2
+    small = [Face(w) for w in face.inner_wires() if Face(w).area < crumb]
+    for hole in small:
+        face = face + hole
+    return _trim(face, g) if small else face
+
+
 def _hitech_driven(g: _Frame) -> _Elevation:
     """hitech with the least-volume truss for the tip load: straight bars sized by their forces,
     a disc at every node, the arm as the top chord."""
@@ -660,15 +715,48 @@ def _hitech_driven(g: _Frame) -> _Elevation:
             key = (round(pt[0], 6), round(pt[1], 6))
             ends.setdefault(key, []).append((other, w))
     plates = [gusset for node, arms in ends.items() if (gusset := _gusset(g, node, arms)) is not None]
-    solid = _trim(fuse([_plate(g), _arm(g), *parts, *plates, *_eye(g)]), g)
-    note("cantilever", f"hitech: {len(bars)} bar{'' if len(bars) == 1 else 's'} from the load layout, widths "
+    plates += [f for node, arms in ends.items() for f in _acute_fills(g, node, arms)]
+    solid = _fill_crumbs(g, _trim(fuse([_plate(g), _arm(g), *parts, *plates, *_eye(g)]), g))
+    what = f"the shelf lattice ({g.spec.shelf_pattern})" if g.spec.load_along == "shelf" else "the load layout"
+    note("cantilever", f"hitech: {len(bars)} bar{'' if len(bars) == 1 else 's'} from {what}, widths "
                        f"{min(min(b.widths) for b in bars):.1f}-{max(max(b.widths) for b in bars):.1f} mm", "info")
     return _Elevation(solid, min(g.pt, g.tip_t, *(min(b.widths) for b in bars)))
 
 
+def _gaudi_fan(g: _Frame) -> _Elevation:
+    """gaudi for a shelf load: struts that only push, fanning from one heel on the wall to the arm,
+    each as wide as its largest force, a gusset where struts meet."""
+    bars = _driven_bars(g)
+    _check_widths(g, [w for b in bars for w in b.widths])
+    under = lambda x: _gaudi_top(g, x) - g.arm_t(x)          # noqa: E731
+    mid = lambda x: _gaudi_arm_centre(g, x)                   # noqa: E731
+    parts, ends = [], {}
+    for b in bars:
+        a, e = sorted([b.centre[0], b.centre[-1]], key=lambda c: c[1])      # low end first
+        w = b.widths[0]
+        line = [(a[0] + (e[0] - a[0]) * t, a[1] + (e[1] - a[1]) * t) for t in np.linspace(0, 1, 17)]
+        start = _into_plate(g, line)
+        parts.append(taper_beam(start[0], start[-1], w, w, p=g.p))
+        web = _wedge(g, line, [w] * len(line), under, mid)
+        if web is not None:
+            parts.append(web)
+        for pt, other in ((a, e), (e, a)):
+            ends.setdefault((round(pt[0], 6), round(pt[1], 6)), []).append((other, w))
+    plates = [gusset for node, arms in ends.items() if (gusset := _gusset(g, node, arms)) is not None]
+    plates += [f for node, arms in ends.items() for f in _acute_fills(g, node, arms)]
+    plate = poly([(-g.pt, 0), (0, 0), (0, g.H - g.t0 / 2), (-g.pt, g.H - g.t0 / 2)])
+    solid = _trim(fuse([plate, _gaudi_arm(g), *parts, *plates, *_eye(g)]), g)
+    note("cantilever", f"gaudi: a fan of {len(bars)} strut{'' if len(bars) == 1 else 's'} for a shelf load, "
+                       f"{max(-b.force for b in bars):.0f} N at most, "
+                       f"{min(b.widths[0] for b in bars):.1f}-{max(b.widths[0] for b in bars):.1f} mm wide", "info")
+    return _Elevation(solid, min(g.pt, g.tip_t, *(b.widths[0] for b in bars)))
+
+
 def _gaudi_driven(g: _Frame) -> _Elevation:
     """gaudi with the strut on the line of thrust from the wall's foot to the tip, as wide as its
-    force needs at each point."""
+    force needs at each point; for a shelf load a fan of struts (_gaudi_fan)."""
+    if g.spec.load_along == "shelf":
+        return _gaudi_fan(g)
     (bar,) = _driven_bars(g)
     _check_widths(g, bar.widths)
     centre = [(float(x), float(z)) for x, z in bar.centre]

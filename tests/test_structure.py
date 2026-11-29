@@ -149,3 +149,59 @@ def test_a_discount_is_seen_by_the_member_adding():
     cost = lambda lay: sum(m.length * m.area * (0.01 if abs(m.a[1] - m.b[1]) < 1e-9 and abs(m.a[0] - m.b[0]) > 0.5
                                                 else 1.0) for m in lay.members)
     assert cost(adds) == pytest.approx(cost(full), rel=1e-6)
+
+
+# --- several load cases (shelf layouts) ------------------------------------------------------------
+
+
+def _michell_nodes(n=8):
+    nodes = tr.grid((0.0, 1.0), (-1.0, 1.0), n)
+    fixed = np.flatnonzero(np.isclose(nodes[:, 0], 0.0))
+    tip = int(np.argmin(np.linalg.norm(nodes - [1.0, 0.0], axis=1)))
+    return nodes, fixed, tip
+
+
+def test_one_load_case_matches_the_single_case_solver():
+    nodes, fixed, tip = _michell_nodes()
+    one = tr.ground_structure_cases(nodes, fixed, [{tip: (0.0, -1.0)}], 1.0, 1.0)
+    assert one.volume == pytest.approx(2.0, rel=1e-4)
+
+
+def test_a_reversing_load_keeps_the_two_bars_with_both_signs():
+    # down and up, one at a time: the same ±45° bars, each a tie in one case and a strut in the other
+    nodes, fixed, tip = _michell_nodes()
+    lay = tr.ground_structure_cases(nodes, fixed, [{tip: (0.0, -1.0)}, {tip: (0.0, 1.0)}], 1.0, 1.0)
+    assert lay.volume == pytest.approx(2.0, rel=1e-4)
+    kept = [m for m in lay.members if m.area > 1e-6]
+    assert len(kept) == 2
+    for m in kept:
+        assert m.peaks == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)), rel=1e-4)
+
+
+def test_compression_only_bars_never_pull():
+    nodes, fixed, tip = _michell_nodes()
+    push = lambda a, b: np.ones(len(a), bool)                                  # noqa: E731
+    lay = tr.ground_structure_cases(nodes, fixed, [{tip: (-1.0, -0.2)}], 1.0, 1.0, compression_only=push)
+    assert all(m.peaks[0] < 1e-9 for m in lay.members)
+    with pytest.raises(ValueError, match="carries the loads"):              # a tip load away from the wall pulls
+        tr.ground_structure_cases(nodes, fixed, [{tip: (1.0, 0.0)}], 1.0, 1.0, compression_only=push)
+
+
+def test_a_minimum_area_drops_barely_loaded_bars():
+    nodes, fixed, _ = _michell_nodes(n=6)
+    tops = np.flatnonzero(np.isclose(nodes[:, 1], 1.0) & (nodes[:, 0] > 1e-9))
+    cases = [{int(i): (0.0, -1.0)} for i in tops]
+    plain = tr.ground_structure_cases(nodes, fixed, cases, 1.0, 1.0)
+    printed = tr.ground_structure_cases(nodes, fixed, cases, 1.0, 1.0, min_area=0.5, rounds=4)
+    count = lambda lay: len([m for m in lay.members if m.area > 1e-6])        # noqa: E731
+    assert count(printed) < count(plain)
+    printed_volume = lambda lay: sum(m.length * max(m.area, 0.5) for m in lay.members)   # noqa: E731
+    assert printed_volume(printed) < printed_volume(plain)
+
+
+def test_a_member_carrying_both_ways_is_sized_for_both():
+    m = tr.Member((0.0, 0.0), (100.0, 0.0), 500.0, 0.0, envelope=(500.0, 300.0))
+    (s,) = tr.size_members(tr.Layout([m], 0.0), depth=10.0, young=2000.0, min_width=0.8, sigma_t=40.0, sigma_c=40.0)
+    i_need = 300 * 100**2 / (math.pi**2 * 2000)
+    assert s.width == pytest.approx(max(500 / 400, (12 * i_need / 10) ** (1 / 3)))
+    assert s.force == 500.0

@@ -6,6 +6,8 @@ runs along Y. Try the dialects with --set:
 
 Build: uv run cad.py build parts/example-styles --set STYLE='gaudi'
 Load-driven (gaudi, hitech): uv run cad.py build parts/example-styles --set STYLE='hitech' --set DRIVEN=True
+A shelf load anywhere on the arm: add --set LOAD_ALONG='shelf' (a triangle lattice, a gaudi fan),
+hitech's finer lattice with --set SHELF_PATTERN='isogrid'
 """
 
 from cadlib.style.archetypes import CantileverSpec, cantilever, cantilever_for_load
@@ -19,6 +21,8 @@ ROOT_T = 10.0           # arm thickness at the plate
 PLATE_T = 6.0           # wall plate thickness
 DRIVEN = False          # gaudi and hitech: bracing laid out for LOAD_N at the tip (cadlib.structure)
 LOAD_N = 30.0           # the tip load the load-driven layout is sized for, N
+LOAD_ALONG = "tip"      # load-driven: "tip" (hung at the tip hole) or "shelf" (anywhere on the arm)
+SHELF_PATTERN = "triangles"  # hitech shelf lattice: "triangles" or "isogrid"
 
 NAME = "example-styles"
 EXPECTED_BODIES = 1
@@ -26,7 +30,8 @@ PRINT_DOWN = "-y"       # lying on its side: every opening is a vertical through
 
 
 def build(p):
-    spec = CantileverSpec(reach=REACH, height=HEIGHT, depth=DEPTH, root_t=ROOT_T, plate_t=PLATE_T, load_n=LOAD_N)
+    spec = CantileverSpec(reach=REACH, height=HEIGHT, depth=DEPTH, root_t=ROOT_T, plate_t=PLATE_T, load_n=LOAD_N,
+                          load_along=LOAD_ALONG, shelf_pattern=SHELF_PATTERN)
     if DRIVEN:
         return cantilever_for_load(STYLE, spec, p, PRINT_DOWN).solid
     return cantilever(STYLE, spec, p, PRINT_DOWN).solid
