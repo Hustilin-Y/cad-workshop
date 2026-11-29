@@ -274,6 +274,9 @@ built later from these modules on request).
   `cadlib.magnets` (nominal disc sizes, pocket tool) and a multi-size `magnet` coupon.
 - Phase 4 (materials and environment) is merged (PR Hustilin-Y/cad-workshop#6). HDT from Bambu data
   sheets, presets and the 10 °C margin approved by the owner (2026-11-28).
+- Phase 7 (beam estimate from LOADS) is built and verified in code on branch `claude/phase-7-loads`,
+  uncommitted until the owner asks. Plan `plans/2026-11-29-loads.md`. Owner's calls (2026-11-29):
+  safety factor 3, loads in kg, a creep warning for PLA under held loads.
 - Phase 6 (mounts and joints) is merged (PR Hustilin-Y/cad-workshop#9). Plan `plans/2026-11-29-mounts-joints.md`. Owner's calls
   (2026-11-29): both ball sizes, the most used pad patterns, clamps both screwed and press-on/snap.
 - Phase 5 (vessel) is merged (PR Hustilin-Y/cad-workshop#8). Plan `plans/2026-11-28-vessel.md`. Owner's calls (2026-11-28): pots and

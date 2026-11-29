@@ -16,6 +16,8 @@ NAME = "{{name}}"
 EXPECTED_BODIES = 1
 SECTION = None      # "x" / "y" / "z" or ("y", 12.5): a section in the preview
 PRINT_DOWN = None   # the side on the bed when printed, if not the model's bottom: "-y", "+z"… (support and overhang checks)
+# LOADS = [{"kg": 5, "at": (120, 0, 10), "dir": "-z"}]   # what it carries ("n": 50 for newtons, "held": True for months)
+# SUPPORT = "-x"            # where it is held: one side (a cantilever) or ("-x", "+x") (a beam on two supports)
 # ENVIRONMENT = "car-dash"   # where it lives (printer.toml [environments]): the build checks the plastic's heat limit; or SERVICE_TEMP_C = 65
 
 # Hints for the slicing step (written into out/<name>.print.json by `build --print-ready`); all optional.
