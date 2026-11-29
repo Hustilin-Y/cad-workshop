@@ -26,6 +26,12 @@ dev = [
     "pytest>=9.2.0",
     "rtree>=1.4.1",
 ]
+fea = [
+    "pyamg>=5.4.1",
+    "pytetwild>=0.4.2",
+    "pyvista>=0.49.3",
+    "scikit-fem>=12.0.2",
+]
 
 [tool.uv]
 link-mode = "copy"   # the uv cache and the project are on different drives, hardlinks are impossible

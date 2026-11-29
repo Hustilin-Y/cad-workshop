@@ -309,3 +309,73 @@ def test_cli_builds_leak(workshop, capsys):
     assert "FAIL" not in out and "watertight_lines" in out
     assert "clearance_add_mm" not in out                     # a line count has no plastic correction
     assert (workshop / "calibration" / "coupons" / "out" / "coupon-leak.3mf").stat().st_size > 0
+
+
+# --- bend (phase 7a) -----------------------------------------------------------------------------
+
+PETG = load_profile(material="PETG")
+
+
+def test_bend_predictions_from_the_data():
+    z = 10 * 4**2 / 6                                          # section modulus of a 10 x 4 bar
+    assert cp.bend_prediction(PETG, "A") == pytest.approx(4 * 51 * z / 64)
+    assert cp.bend_prediction(PETG, "C") == pytest.approx(4 * 51 * z / 64)
+    assert cp.bend_prediction(PETG, "B") == pytest.approx(4 * 35 * 0.75 * z / 64)
+
+
+@pytest.mark.parametrize("series,size", [("A", (80, 10, 4)), ("C", (80, 10, 4)), ("B", (4, 10, 80))])
+def test_bend_bars_lie_or_stand(series, size):
+    c = cp.make("bend", PETG, series=series)
+    assert c.name == f"coupon-bend-{series.lower()}" and c.bodies == cp.BEND_BARS + 2
+    bars = [s for s in c.body.solids() if s.bounding_box().size.X > 3.5 and s.bounding_box().size.Z > 3.5
+            and max(s.bounding_box().size.X, s.bounding_box().size.Z) > 70]
+    assert len(bars) == cp.BEND_BARS
+    for s in bars:
+        bb = s.bounding_box().size
+        assert (round(bb.X, 1), round(bb.Y, 1), round(bb.Z, 1)) == pytest.approx(size, abs=0.6)
+        assert s.bounding_box().min.Z == pytest.approx(0, abs=1e-6)
+
+
+def test_bend_marks_stay_off_the_outer_fibres():
+    # the span marks cut the side faces only around mid-depth: the bar's full depth survives at the marks
+    c = cp.make("bend", PETG, series="A")
+    mesh = shape_to_mesh(c.body)
+    bar = max(c.body.solids(), key=lambda s: s.bounding_box().size.X)
+    x0 = bar.bounding_box().center().X
+    for dx in (-cp.BEND_SPAN / 2, 0.0, cp.BEND_SPAN / 2):
+        cut = mesh.section(plane_normal=(1, 0, 0), plane_origin=(x0 + dx, 0, 0))
+        zs = cut.vertices[:, 2]
+        assert zs.min() == pytest.approx(0, abs=1e-3) and zs.max() == pytest.approx(4, abs=1e-3)
+
+
+def test_bend_hints_and_reading():
+    a = cp.make("bend", PETG, series="A")
+    assert a.goal == "strength" and not a.hints
+    c = cp.make("bend", PETG, series="C")
+    assert c.goal is None and c.hints == {"infill_pct": 100}
+    assert cp.make("bend", PETG, series="B").hints == {"brim": "outer"}
+    assert "85 N" in a.how_to and "minimum" in a.how_to and "mean − 2" in a.how_to
+
+
+@pytest.mark.parametrize("kw,match", [
+    ({"series": "Q"}, "series"),
+    ({"series": "A", "start": 1}, "--from"),
+])
+def test_bend_refuses(kw, match):
+    with pytest.raises(ValueError, match=match):
+        cp.make("bend", PETG, **kw)
+
+
+def test_bend_needs_strength_data():
+    with pytest.raises(ValueError, match="TPU"):
+        cp.make("bend", load_profile(material="TPU"), series="A")
+
+
+def test_cli_builds_bend(workshop, capsys):
+    from cad import main
+
+    assert main(["coupon", "bend", "--material", "petg", "--series", "B"]) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" not in out and "k_z_asprinted" in out
+    assert "[tolerances]" not in out
+    assert (workshop / "calibration" / "coupons" / "out" / "coupon-bend-b.3mf").stat().st_size > 0

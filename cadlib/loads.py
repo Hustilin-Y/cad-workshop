@@ -2,27 +2,35 @@
 
 A model declares what it carries and where it is held:
 
-    LOADS = [{"kg": 5, "at": (120, 0, 10), "dir": "-z"}]     # or "n": 50; "held": True for months
+    LOADS = [{"kg": 5, "at": (120, 0, 10), "dir": "-z", "class": "held"}]     # or "n": 50
     SUPPORT = "-x"              # a cantilever held at the part's -X end
     SUPPORT = ("-x", "+x")      # a beam resting on both ends
 
-The beam axis is the support axis. For a cantilever the bending moment is checked one layer in from
-the held end, for a beam on two supports under each load. The section there is cut from the mesh:
-area, centroid and second moments (holes count), and the largest bending stress M c / I over its
-outline (biaxial bending included, torsion and shear left out). It is compared with the plastic's
-tensile strength from printer.toml: along the layers (X-Y) when the beam axis lies in the layer
-plane, across them (Z) when it stands along the print's up, in between by angle. The print's up is
-the opposite of PRINT_DOWN (the model's +Z without one).
+A load's "class" says how long it acts: "short" (the default, said in an INFO line), "repeated",
+"held" (for months; "held": True is the same) or "cyclic" with "cycles": N. Each class may use a
+share k_duration of the short-term strength ([loads.duration] in printer.toml): every load counts
+as its force over its k, so mixed classes add up honestly.
 
-This is an estimate for a plain beam: no deflection, buckling, fatigue or stress raisers at holes
-and corners. The safety factor in printer.toml covers those and the data sheets' ideal specimens.
+The beam axis is the support axis. Sections are cut along the whole beam, from a band of layers
+past the held end: area, centroid and second moments (holes count), and the largest stress
+M c / I + N / A over the outline (biaxial bending included, torsion and shear left out). The worst
+is compared with the plastic's tensile strength from printer.toml: along the layers (X-Y) when the
+beam axis lies in the layer plane, across them (Z, times k_z_asprinted: a real print keeps less
+than the data sheet's annealed specimen) when it stands along the print's up, in between by angle.
+The print's up is the opposite of PRINT_DOWN (the model's +Z without one).
+
+With a `shell` (cadlib.shell, from the print goal) the worst sections are taken as printed: walls
+and skins of full strength around an infill core that counts by its stiffness only. A compressed
+slender beam is checked for Euler buckling. This is still an estimate for a plain beam: no
+deflection or stress raisers at holes and corners (cadlib.corners names the corners, `build --fea`
+reads the real shape). The safety factor in printer.toml covers the rest.
 """
 
 from __future__ import annotations
 
 import math
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -32,9 +40,12 @@ from .checks import Report, down_vector
 from .config import PRINTER_TOML
 
 G = 9.81
+CLASSES = ("short", "repeated", "held", "cyclic")
+MILLION = 10**6
 SIDES = ("-z", "-y", "+y", "-x", "+x", "+z")     # the order a better PRINT_DOWN is looked for in
 CREEPS = ("PLA",)                                # plastics that creep under a load held for months
 STATIONS = 400                                   # the most sections cut along a beam
+SLENDER = 25                                     # λ above which a compressed beam is checked for buckling
 HELD_LAYERS = 12                                 # sections this many layers from a support are not cut:
                                                  # a held end is clamped there, its chamfers don't bend
 
@@ -48,7 +59,13 @@ class Load:
     force_n: float
     at: np.ndarray
     dir: np.ndarray
-    held: bool = False
+    cls: str = "short"
+    cycles: int = 0
+    stated: bool = True        # the model gave the class (or "held")
+
+    @property
+    def held(self) -> bool:
+        return self.cls == "held"
 
 
 @dataclass(frozen=True)
@@ -62,12 +79,53 @@ def _data(path: Path = PRINTER_TOML) -> dict:
         return tomllib.load(f)
 
 
-def strength(material: str, path: Path = PRINTER_TOML) -> tuple[float, float] | None:
-    """(along the layers, across them) tensile strength in MPa, or None without data."""
+@dataclass(frozen=True)
+class Plastic:
+    """A plastic's data sheet strengths (MPa) and what the checks add to them."""
+    name: str
+    xy: float                  # tensile strength along the layers
+    z: float                   # across them, the data sheet's annealed specimen
+    k_z: float | None          # share of z a real print keeps (None: not in printer.toml)
+    young_xy: float | None
+    young_z: float | None
+    poisson: float | None
+    tds: str
+
+    @property
+    def z_printed(self) -> float:
+        return self.z * (self.k_z if self.k_z is not None else 1.0)
+
+
+def plastic(material: str, path: Path = PRINTER_TOML) -> Plastic | None:
+    """The plastic's strength data, None when printer.toml has no tensile strengths for it."""
     mat = _data(path).get("materials", {}).get(material.upper(), {})
     if "tensile_xy_mpa" not in mat or "tensile_z_mpa" not in mat:
         return None
-    return float(mat["tensile_xy_mpa"]), float(mat["tensile_z_mpa"])
+
+    def opt(key):
+        return float(mat[key]) if key in mat else None
+
+    return Plastic(material.upper(), float(mat["tensile_xy_mpa"]), float(mat["tensile_z_mpa"]),
+                   opt("k_z_asprinted"), opt("young_xy_mpa"), opt("young_z_mpa"), opt("poisson"),
+                   str(mat.get("tds_edition", "data sheet edition not recorded")))
+
+
+def strength(material: str, path: Path = PRINTER_TOML) -> tuple[float, float] | None:
+    """(along the layers, across them) data sheet tensile strength in MPa, or None without data."""
+    pl = plastic(material, path)
+    return None if pl is None else (pl.xy, pl.z)
+
+
+def duration_factor(load: Load, material: str, path: Path = PRINTER_TOML) -> float:
+    """k_duration: the share of the short-term strength this load's class may use."""
+    data = _data(path)
+    table = data.get("loads", {}).get("duration", {})
+    if load.cls != "cyclic":
+        return float(table.get(load.cls, 1.0))
+    mat = data.get("materials", {}).get(material.upper(), {})
+    k6 = float(mat.get("k_cyclic_1e6", table.get("cyclic_1e6", 0.2)))
+    n = min(max(load.cycles, 1), MILLION)                  # past 10^6 the 10^6 factor (no data beyond)
+    return k6 ** (math.log10(n) / 6)
 
 
 def safety_target(path: Path = PRINTER_TOML) -> float:
@@ -85,7 +143,7 @@ def _load(i: int, raw) -> Load:
     where = f"LOADS[{i}]"
     if not isinstance(raw, dict):
         raise ValueError(f"{where}: a dict like {{'kg': 5, 'at': (x, y, z), 'dir': '-z'}}")
-    unknown = set(raw) - {"kg", "n", "at", "dir", "held"}
+    unknown = set(raw) - {"kg", "n", "at", "dir", "held", "class", "cycles"}
     if unknown:
         raise ValueError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
     if ("kg" in raw) == ("n" in raw):
@@ -99,7 +157,26 @@ def _load(i: int, raw) -> Load:
     at = np.asarray(raw["at"], float)
     if at.shape != (3,) or not np.all(np.isfinite(at)):
         raise ValueError(f"{where}: 'at' {raw['at']!r} must be (x, y, z) in mm")
-    return Load(force, at, _vec(raw.get("dir"), f"{where} dir"), bool(raw.get("held", False)))
+    cls, cycles, stated = _class(where, raw)
+    return Load(force, at, _vec(raw.get("dir"), f"{where} dir"), cls, cycles, stated)
+
+
+def _class(where: str, raw: dict) -> tuple[str, int, bool]:
+    held = bool(raw.get("held", False))
+    cls = raw.get("class")
+    if cls is not None and cls not in CLASSES:
+        raise ValueError(f"{where}: class {cls!r} is not one of {', '.join(CLASSES)}")
+    if held and cls not in (None, "held"):
+        raise ValueError(f"{where}: \"held\": True and class {cls!r} disagree")
+    if held:
+        cls = "held"
+    cycles = raw.get("cycles")
+    if cls == "cyclic":
+        if isinstance(cycles, bool) or not isinstance(cycles, int) or cycles < 1:
+            raise ValueError(f"{where}: a cyclic load needs \"cycles\": a whole number from 1 (how often over its life)")
+    elif cycles is not None:
+        raise ValueError(f"{where}: \"cycles\" goes with \"class\": \"cyclic\" only")
+    return cls or "short", int(cycles or 0), cls is not None
 
 
 def _support(raw) -> Support:
@@ -156,6 +233,7 @@ class Section:
     ivv: float                 # ∫ u² dA
     iuv: float                 # ∫ u v dA
     outline: np.ndarray        # (n, 2) outline points about the centroid
+    loops: tuple = ()          # the outline's closed loops (k, 2) about the centroid, holes included
 
     def stress_of(self, moment: np.ndarray) -> float:
         """The largest |σ| in MPa (N, mm) for a bending moment vector (its part along the axis drops)."""
@@ -164,6 +242,12 @@ class Section:
         uu, vv = self.outline[:, 0], self.outline[:, 1]
         sigma = ((mu * self.ivv + mv * self.iuv) * vv - (mv * self.iuu + mu * self.iuv) * uu) / d
         return float(np.max(np.abs(sigma)))
+
+    @property
+    def i_min(self) -> float:
+        """The smaller principal second moment, mm⁴: the axis a strut buckles about."""
+        mean = (self.iuu + self.ivv) / 2
+        return mean - math.hypot((self.iuu - self.ivv) / 2, self.iuv)
 
     def stress(self, force_dir, moment: float) -> float:
         """|σ| max for a moment of that size from a force along force_dir across the beam."""
@@ -200,7 +284,8 @@ def section(mesh: trimesh.Trimesh, point, axis) -> Section:
     cu, cv = su / a_sum, sv / a_sum
     outline = np.vstack(loops) - [cu, cv]
     return Section(a_sum, o + cu * u + cv * v, a, u, v,
-                   suu - a_sum * cv * cv, svv - a_sum * cu * cu, suv - a_sum * cu * cv, outline)
+                   suu - a_sum * cv * cv, svv - a_sum * cu * cu, suv - a_sum * cu * cv, outline,
+                   tuple(lp - [cu, cv] for lp in loops))
 
 
 # --- the check -------------------------------------------------------------------------
@@ -244,19 +329,34 @@ def _share_across(axis: np.ndarray, print_down) -> float:
 
 
 def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, print_down=None,
-                layer: float = 0.2, path: Path = PRINTER_TOML) -> None:
-    """Adds "Load" (ok, warn, fail), "Layers" (warn: stress across the layers) and "Creep" (warn)."""
+                layer: float = 0.2, path: Path = PRINTER_TOML, shell=None) -> float:
+    """Adds "Load" (ok, warn, fail), "Load class" (info: a class assumed), "Layers" (warn: stress
+    across the layers), "Creep" (warn), "Plastic data" (warn: a factor missing in printer.toml) and
+    "Shell" (info: the printed shell assumed). `shell` (cadlib.shell) None: a solid part.
+
+    Returns how much the printed shell raises the worst stress over a solid part (1 when solid), for
+    the FEA, whose mesh is too coarse to resolve a 1 mm shell."""
     if declared is None:
-        return
+        return 1.0
     loads, support = declared
     material = material.upper()
+    unstated = [i for i, l in enumerate(loads) if not l.stated]
+    if unstated:
+        which = ", ".join(f"LOADS[{i}]" for i in unstated)
+        report.add("Load class", "info", f"{which} without \"class\": short assumed (a load for seconds to "
+                                         "hours). Say \"repeated\", \"held\" or \"cyclic\" when it lasts")
     if any(l.held for l in loads) and material in CREEPS:
         report.add("Creep", "warn", f"{material} creeps under a load held for months: the part sags over time. "
                                     "PETG or ASA hold a constant load better")
-    st = strength(material, path)
-    if st is None:
+    pl = plastic(material, path)
+    if pl is None:
         report.add("Load", "warn", f"{material} has no strength data in printer.toml, the loads are not checked")
-        return
+        return 1.0
+    if pl.k_z is None:
+        report.add("Plastic data", "warn", f"{material} has no k_z_asprinted in printer.toml: the data sheet's "
+                                           f"{pl.z:g} MPa across the layers is used, real prints keep less")
+    ks = [duration_factor(l, material, path) for l in loads]
+    weighted = [replace(l, force_n=l.force_n / k) for l, k in zip(loads, ks)]
     a = support.axis
     proj = mesh.vertices @ a
     s0, s1 = float(proj.min()), float(proj.max())
@@ -268,8 +368,10 @@ def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, 
     band = held_band(layer)
     hi = s1 - (band if len(support.sides) == 2 else layer)     # a cantilever's free end is not held
     centre = mesh.bounds.mean(axis=0)
-    worst = (0.0, None)
+    worst = (0.0, 0.0, None)                                   # (weighted σ, real σ, station)
     bent = False
+    cut = []                                                   # (weighted σ, section, s) for the shell model
+    push, weakest = 0.0, None                                  # the largest weighted compression, the weakest section
     for s in _stations(s0 + band, hi):
         point = centre + (s - centre @ a) * a
         try:
@@ -279,23 +381,143 @@ def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, 
         m, n = _resultants(loads, support, s0, s1, s, sec.centroid)
         if np.linalg.norm(m - (m @ a) * a) > 1e-9 or abs(n) > 1e-9:
             bent = True
-        sigma = sec.stress_of(m) + abs(n) / sec.area
-        if sigma > worst[0]:
-            worst = (sigma, s)
-    if not bent or worst[1] is None:
+        mw, nw = _resultants(weighted, support, s0, s1, s, sec.centroid)
+        push = max(push, -nw)
+        if weakest is None or sec.i_min < weakest.i_min:
+            weakest = sec
+        sigma_w = sec.stress_of(mw) + abs(nw) / sec.area
+        if sigma_w > worst[0]:
+            worst = (sigma_w, sec.stress_of(m) + abs(n) / sec.area, s)
+        cut.append((sigma_w, sec, s))
+    if push > 1e-9 and weakest is not None:
+        _check_buckling(report, pl, push, weakest, s1 - s0, len(support.sides) == 1, path)
+    if not bent or worst[2] is None:
         report.add("Load", "ok", "no bending: the loads act along the beam or at its support")
-        return
-    xy, z = st
+        return 1.0
     across = _share_across(support.axis, print_down)
-    allowed = xy + (z - xy) * across
-    sigma = worst[0]
-    factor = allowed / sigma
+    strength_now = pl.xy + (pl.z_printed - pl.xy) * across
+    sigma_w, sigma = worst[0], worst[1]
+    raised = 1.0
+    if shell is not None and not shell.solid:
+        report.add("Shell", "info", f"printed as {shell.describe()}: the infill core counts by its stiffness only")
+        up = -down_vector(print_down) if print_down is not None else np.array([0.0, 0.0, 1.0])
+        best = (0.0, 0.0)
+        for _, sec, s in sorted(cut, key=lambda c: -c[0])[:LAYERED_STATIONS]:
+            m, n = _resultants(loads, support, s0, s1, s, sec.centroid)
+            mw, nw = _resultants(weighted, support, s0, s1, s, sec.centroid)
+            sw = layered_stress(sec, mw, nw, shell, up)
+            if sw > best[0]:
+                best = (sw, layered_stress(sec, m, n, shell, up))
+        if best[0] > 0:
+            raised = best[0] / sigma_w
+            sigma_w, sigma = best
+    factor = strength_now / sigma_w
+    allowed = factor * sigma                     # the strength left for this mix of load classes
     target = safety_target(path)
     way = "across the layers" if across > 0.5 else "along the layers"
     level = "fail" if factor < 1 else "warn" if factor < target else "ok"
-    report.add("Load", level, f"σ {sigma:.1f} MPa, {material} {allowed:.0f} MPa {way}: safety ×{factor:.1f} "
-                              f"(target ×{target:g}); a beam estimate, no stress raisers")
+    classes = sorted({l.cls for l in loads}, key=CLASSES.index)
+    lasting = "" if classes == ["short"] else f" for {'/'.join(classes)} loads (k_duration)"
+    report.add("Load", level, f"σ {sigma:.1f} MPa, {material} {allowed:.0f} MPa {way}{lasting}: "
+                              f"safety ×{factor:.1f} (target ×{target:g}); a beam estimate, no stress raisers")
     if across > 0.5:
         better = next(sd for sd in SIDES if _share_across(support.axis, sd) < 1e-6)
         report.add("Layers", "warn", f"the bending pulls the layers apart; printed with PRINT_DOWN = \"{better}\" "
-                                     f"the beam lies flat and takes {xy:.0f} MPa instead of {allowed:.0f}")
+                                     f"the beam lies flat and takes {pl.xy:.0f} MPa instead of {pl.z_printed:.0f}")
+    return raised
+
+
+# --- the printed shell --------------------------------------------------------------------------
+
+
+RASTER = 300                                    # pixels across a section's longer side
+LAYERED_STATIONS = 8                            # the worst sections by the solid estimate get the shell model
+
+
+def _runs(inside: np.ndarray, axis: int) -> tuple[np.ndarray, np.ndarray]:
+    """Pixels from each inside pixel to the nearest outside one, backwards and forwards along an axis."""
+    a = np.moveaxis(inside, axis, 0)
+    back = np.zeros(a.shape, int)
+    fwd = np.zeros(a.shape, int)
+    for i in range(a.shape[0]):
+        back[i] = np.where(a[i], (back[i - 1] if i else 0) + 1, 0)
+    for i in range(a.shape[0] - 1, -1, -1):
+        fwd[i] = np.where(a[i], (fwd[i + 1] if i < a.shape[0] - 1 else 0) + 1, 0)
+    return np.moveaxis(back, 0, axis), np.moveaxis(fwd, 0, axis)
+
+
+def _layered(sec: Section, shell, up: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """The section as pixels: (points (k, 2) in u, v about the section's centroid, modulus share, shell?,
+    pixel size).
+
+    Along the layers the walls reach `wall_mm` in from the outline, along the print's up the skins
+    `top_mm` from above and `bottom_mm` from below; the rest is the infill core."""
+    from matplotlib.path import Path as MPath
+
+    w = np.array([up @ sec.u, up @ sec.v])
+    standing = np.linalg.norm(w) < 0.3                  # the beam stands along the up: all sides are walls
+    w = np.array([0.0, 1.0]) if standing else w / np.linalg.norm(w)
+    h = np.array([w[1], -w[0]])
+    loops = [np.column_stack([lp @ h, lp @ w]) for lp in sec.loops]
+    pts = np.vstack(loops)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    px = max(float((hi - lo).max()) / RASTER, 0.02)
+    xs = np.arange(lo[0] + px / 2, hi[0], px)
+    ys = np.arange(lo[1] + px / 2, hi[1], px)
+    gx, gy = np.meshgrid(xs, ys)                        # rows along w (up), columns along h
+    flat = np.column_stack([gx.ravel(), gy.ravel()])
+    inside = np.zeros(len(flat), bool)
+    for lp in loops:
+        inside ^= MPath(lp).contains_points(flat)
+    inside = inside.reshape(gx.shape)
+    left, right = _runs(inside, 1)
+    below, above = _runs(inside, 0)
+    wall = (np.minimum(left, right) - 0.5) * px < shell.wall_mm
+    if standing:
+        skin = (np.minimum(below, above) - 0.5) * px < shell.wall_mm
+    else:
+        skin = ((above - 0.5) * px < shell.top_mm) | ((below - 0.5) * px < shell.bottom_mm)
+    is_shell = (wall | skin)[inside]
+    hw = flat[inside.ravel()]
+    uv = np.outer(hw[:, 0], h) + np.outer(hw[:, 1], w)
+    share = np.where(is_shell, 1.0, shell.core_e)
+    return uv, share, is_shell, px
+
+
+def layered_stress(sec: Section, moment: np.ndarray, axial: float, shell, up: np.ndarray) -> float:
+    """The largest |σ| in the printed shell of the section (MPa): the infill core carries by its
+    stiffness share, the shell's outer fibres decide."""
+    uv, n, is_shell, px = _layered(sec, shell, up)
+    area = n.sum()
+    c = (uv * n[:, None]).sum(axis=0) / area
+    uu, vv = uv[:, 0] - c[0], uv[:, 1] - c[1]
+    iuu, ivv, iuv = (n * vv * vv).sum(), (n * uu * uu).sum(), (n * uu * vv).sum()
+    px2 = px * px
+    mu, mv = float(moment @ sec.u), float(moment @ sec.v)
+    d = iuu * ivv - iuv ** 2
+    bend = ((mu * ivv + mv * iuv) * vv - (mv * iuu + mu * iuv) * uu) / d / px2
+    sigma = n * (np.abs(bend) + abs(axial) / (area * px2))
+    return float(sigma[is_shell].max()) if is_shell.any() else float(sigma.max())
+
+
+def _check_buckling(report: Report, pl: Plastic, push: float, sec: Section, length: float,
+                    cantilever: bool, path: Path) -> None:
+    """Euler: N_cr = π² E I / (K L)², K = 2 for a cantilever, 1 between two supports. Checked when the
+    slenderness K L / r is above SLENDER; the weakest section along the beam and the lower modulus."""
+    k = 2.0 if cantilever else 1.0
+    r = math.sqrt(sec.i_min / sec.area)
+    slender = k * length / r
+    if slender <= SLENDER:
+        return
+    moduli = [e for e in (pl.young_xy, pl.young_z) if e is not None]
+    if not moduli:
+        report.add("Buckling", "warn", f"a slender strut (λ {slender:.0f}) under compression, but {pl.name} has "
+                                       "no young_*_mpa in printer.toml: buckling not checked")
+        return
+    n_cr = math.pi ** 2 * min(moduli) * sec.i_min / (k * length) ** 2
+    factor = n_cr / push
+    target = safety_target(path)
+    level = "fail" if factor < 1 else "warn" if factor < target else "ok"
+    report.add("Buckling", level, f"compressed {push:.0f} N (weighted by load class), slenderness {slender:.0f}: "
+                                  f"N_cr {n_cr:.1f} N, safety ×{factor:.1f} (target ×{target:g}); "
+                                  "a thicker or shorter strut, or a brace, raises it")

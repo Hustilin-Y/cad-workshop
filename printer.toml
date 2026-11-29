@@ -49,29 +49,48 @@ clearance_add_mm = 0.0
 density_g_cm3 = 1.24
 # price_per_kg = 0          # spool price in [estimate] currency; set it to see the cost in the build report
 hdt_c = 57                  # HDT ISO 75 at 0.45 MPa, Bambu PLA Basic TDS V3.0
-tensile_xy_mpa = 39         # tensile strength ISO 527, along / across the layers, Bambu PLA Basic TDS V2.0
+tds_edition = "Bambu PLA Basic TDS V2.0"     # the sheet the strengths and moduli below come from
+tensile_xy_mpa = 39         # tensile strength ISO 527, along / across the layers
 tensile_z_mpa = 35          # (annealed, dried specimens: real prints are weaker, the safety factor covers it)
+k_z_asprinted = 0.75        # share of tensile_z a real print keeps across the layers: UNVERIFIED until the bend coupon's series B
+young_xy_mpa = 2680         # Young's modulus ISO 527, same sheet
+young_z_mpa = 2160
+poisson = 0.35              # not on the sheet: the usual value for printed PLA and PETG (literature)
+k_cyclic_1e6 = 0.1          # k_duration at 10^6 load cycles: UNVERIFIED, PLA fatigues worse than [loads.duration]
 note = "stiff, precise; softens from 55 °C: not for a car interior or boiling water"
 [materials.PETG]
 clearance_add_mm = 0.05
 density_g_cm3 = 1.27
 hdt_c = 71                  # HDT ISO 75 at 0.45 MPa, Bambu PETG Basic TDS V3.0
-tensile_xy_mpa = 51         # tensile strength ISO 527, Bambu PETG Basic TDS V3.0
+tds_edition = "Bambu PETG Basic TDS V3.0"    # checked 2026-11-29: V2.0 gave 48/39 MPa and E 1460/1120, V3.0 is the current filament
+tensile_xy_mpa = 51         # tensile strength ISO 527
 tensile_z_mpa = 35          # across the layers, same sheet
+k_z_asprinted = 0.75        # UNVERIFIED until the bend coupon's series B
+young_xy_mpa = 2780         # Young's modulus ISO 527, same sheet
+young_z_mpa = 2550
+poisson = 0.35              # not on the sheet (literature)
 note = "tough, impact-resistant, up to ~75 °C; slightly larger clearances, strings"
 [materials.ABS]
 clearance_add_mm = 0.1
 density_g_cm3 = 1.04
 hdt_c = 87                  # HDT at 0.45 MPa, Bambu ABS (retailer listing; Bambu TDS V2.0: 84 °C at 1.8 MPa)
-tensile_xy_mpa = 33         # tensile strength ISO 527, Bambu ABS TDS V3.0
+tds_edition = "Bambu ABS TDS V3.0"
+tensile_xy_mpa = 33         # tensile strength ISO 527
 tensile_z_mpa = 28          # across the layers, same sheet
+k_z_asprinted = 0.75        # UNVERIFIED; the P2S prints with a closed chamber, with the lid open take a further 0.5-0.8
+young_xy_mpa = 2200         # Young's modulus ISO 527, same sheet
+young_z_mpa = 1960
+poisson = 0.35              # not on the sheet (literature)
 note = "up to ~95 °C, shrinks ~0.5–0.7 %; print with the lid closed"
 [materials.ASA]
 clearance_add_mm = 0.1
 density_g_cm3 = 1.07
 hdt_c = 100                 # HDT ISO 75 at 0.45 MPa, Bambu ASA TDS V3.0
-tensile_xy_mpa = 37         # tensile strength ISO 527, Bambu ASA TDS V3.0
+tds_edition = "Bambu ASA TDS V3.0"
+tensile_xy_mpa = 37         # tensile strength ISO 527
 tensile_z_mpa = 31          # across the layers, same sheet
+k_z_asprinted = 0.75        # UNVERIFIED; closed chamber assumed, as for ABS
+# no young_*_mpa yet: the moduli were not read off the ASA sheet, the FEA check says so
 uv_resistant = true
 note = "like ABS but UV-resistant, for outdoors; enclosed chamber"
 
@@ -92,6 +111,16 @@ margin_c = 10
 [loads]
 safety_factor = 3
 
+# k_duration per load class ("class" in a LOADS entry): the share of the short-term strength a load
+# may use. A cyclic load goes from 1 at one cycle to cyclic_1e6 at 10^6 (Basquin, a straight line on
+# log-log), a plastic's own k_cyclic_1e6 wins. held and cyclic are UNVERIFIED: the bend coupon's
+# series G (creep) replaces them.
+[loads.duration]
+short = 1.0
+repeated = 1.0
+held = 0.3
+cyclic_1e6 = 0.2
+
 [environments.room]
 temp_c = 30
 [environments.outdoor-sun]
@@ -109,3 +138,63 @@ temp_c = 90                  # on the dashboard under the windscreen
 [estimate]
 infill_share = 0.15         # slicer's sparse infill density
 currency = "UAH"            # for price_per_kg in [materials.*]
+
+# build --fea (cadlib/fea.py, the optional uv group fea): tet edge as a share of the part's diagonal
+# for a coarse and the checked fine mesh, the percentile of the nodes read outside the clamp, load
+# and corner bands, and how far the two meshes may disagree before a warning.
+[fea]
+edge_fac = [0.07, 0.05]
+percentile = 99.5
+spread_warn = 0.15
+
+# The shell a load check assumes per print goal (cadlib/shell.py): the weakest variant bambu-mcp may
+# choose for that goal (bambu-mcp src/bambu_mcp/evaluation.py GOALS, read 2026-11-29; the P2S 0.20 mm
+# process gives 2 walls, 15% infill, top 5 / bottom 3 where a goal sets nothing). Several goals: the
+# weakest of them. Update this table when bambu-mcp's goals change.
+[shell]
+default_goal = "balanced"   # bambu-mcp's DEFAULT_GOAL, for a part without a goal or walls/infill hints
+[shell.balanced]
+walls = 2
+infill_pct = 10
+top_layers = 5
+bottom_layers = 3
+[shell.speed]
+walls = 2
+infill_pct = 5
+top_layers = 5
+bottom_layers = 3
+[shell.strength]
+walls = 3
+infill_pct = 25
+top_layers = 7
+bottom_layers = 5
+[shell.quality]
+walls = 2
+infill_pct = 15
+top_layers = 5
+bottom_layers = 3
+[shell.cheap]
+walls = 2
+infill_pct = 0
+top_layers = 3
+bottom_layers = 2
+[shell.light]
+walls = 2
+infill_pct = 0
+top_layers = 3
+bottom_layers = 2
+[shell.fit]
+walls = 3
+infill_pct = 15
+top_layers = 5
+bottom_layers = 3
+[shell.watertight]
+walls = 4
+infill_pct = 15
+top_layers = 5
+bottom_layers = 5
+
+# Sparse infill as a softer core: modulus share = density ^ modulus_exp (Gibson-Ashby, bending-
+# dominated cells). UNVERIFIED for a printed gyroid until the bend coupon's series C.
+[infill]
+modulus_exp = 2.0

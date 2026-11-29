@@ -296,3 +296,195 @@ def test_an_eccentric_pull_bends_and_stretches():
     f = 20 * G
     expected = f * 30 * 5 / (10 * 10**3 / 12) + f / 100
     assert _sigma(_bar(), mod) == pytest.approx(expected, rel=0.05)
+
+
+# --- phase 7a: load classes -------------------------------------------------------------
+
+
+def _load(**kw):
+    (l,), _ = ld.loads_of(_mod(LOADS=[{"kg": 1, "at": (100, 0, 10), "dir": "-z", **kw}], SUPPORT="-x"))
+    return l
+
+
+def test_class_factors():
+    assert ld.duration_factor(_load(), "PETG") == 1.0
+    assert ld.duration_factor(_load(**{"class": "repeated"}), "PETG") == 1.0
+    assert ld.duration_factor(_load(**{"class": "held"}), "PETG") == pytest.approx(0.3)
+    assert ld.duration_factor(_load(**{"class": "cyclic", "cycles": 10**6}), "PETG") == pytest.approx(0.2)
+    assert ld.duration_factor(_load(**{"class": "cyclic", "cycles": 10**6}), "PLA") == pytest.approx(0.1)
+
+
+def test_basquin_between_one_and_a_million_cycles():
+    k = ld.duration_factor(_load(**{"class": "cyclic", "cycles": 1000}), "PETG")
+    assert k == pytest.approx(0.2 ** 0.5)               # half way on the log scale
+    assert ld.duration_factor(_load(**{"class": "cyclic", "cycles": 1}), "PETG") == pytest.approx(1.0)
+    assert ld.duration_factor(_load(**{"class": "cyclic", "cycles": 10**8}), "PETG") == pytest.approx(0.2)
+
+
+def test_held_is_a_synonym():
+    l = _load(held=True)
+    assert l.cls == "held" and l.held
+    assert not _load().held and _load().cls == "short" and not _load().stated
+
+
+@pytest.mark.parametrize("extra,match", [
+    ({"class": "forever"}, "class"),
+    ({"class": "cyclic"}, "cycles"),
+    ({"class": "cyclic", "cycles": 0}, "cycles"),
+    ({"class": "short", "cycles": 100}, "cycles"),
+    ({"class": "short", "held": True}, "held"),
+])
+def test_bad_classes(extra, match):
+    with pytest.raises(ValueError, match=match):
+        _load(**extra)
+
+
+def test_a_held_load_lowers_the_allowable():
+    short = _sigma_factor(_mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z"}], SUPPORT="-x"))
+    held = _sigma_factor(_mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z", "class": "held"}], SUPPORT="-x"))
+    assert held == pytest.approx(short * 0.3, rel=0.01)
+
+
+def test_mixed_classes_weigh_each_load():
+    # 0.1 kg short plus 0.1 kg held at the same place: demand 1 + 1/0.3 of short load
+    one = _sigma_factor(_mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z"}], SUPPORT="-x"))
+    mixed = _sigma_factor(_mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z"},
+                                      {"kg": 0.1, "at": (100, 0, 10), "dir": "-z", "class": "held"}], SUPPORT="-x"))
+    assert mixed == pytest.approx(one / (1 + 1 / 0.3), rel=0.01)
+
+
+def test_unstated_class_says_short_assumed():
+    lines = _lines(_bar(), _mod(**CANTI))
+    assert lines["Load class"][0] == "info" and "short" in lines["Load class"][1]
+    stated = _mod(LOADS=[{"kg": 1, "at": (100, 0, 10), "dir": "-z", "class": "repeated"}], SUPPORT="-x")
+    assert "Load class" not in _lines(_bar(), stated)
+
+
+def test_creep_line_stays_for_pla_held():
+    mod = _mod(LOADS=[{"kg": 0.2, "at": (100, 0, 10), "dir": "-z", "class": "held"}], SUPPORT="-x")
+    assert _lines(_bar(), mod, "PLA")["Creep"][0] == "warn"
+
+
+def _sigma_factor(module, material="PETG", mesh=None, print_down=None):
+    msg = _lines(mesh if mesh is not None else _bar(), module, material, print_down)["Load"][1]
+    return float(msg.split("safety ×")[1].split(" ")[0])
+
+
+# --- phase 7a: plastic data -------------------------------------------------------------
+
+
+def test_plastic_data():
+    pe = ld.plastic("PETG")
+    assert (pe.xy, pe.z) == (51, 35) and pe.tds == "Bambu PETG Basic TDS V3.0"
+    assert pe.k_z == pytest.approx(0.75) and pe.young_z == 2550 and pe.poisson == pytest.approx(0.35)
+    pla = ld.plastic("PLA")
+    assert (pla.young_xy, pla.young_z) == (2680, 2160)
+    assert ld.plastic("TPU") is None
+
+
+def test_z_allowable_uses_the_as_printed_factor():
+    standing = shape_to_mesh(Pos(0, 0, 50) * Box(10, 10, 100))
+    mod = _mod(LOADS=[{"kg": 0.2, "at": (0, 0, 100), "dir": "+x"}], SUPPORT="-z")
+    msg = _lines(standing, mod, "PETG")["Load"][1]
+    assert f"{35 * 0.75:.0f} MPa across the layers" in msg
+
+
+def test_missing_as_printed_factor_is_reported(tmp_path):
+    import tomllib
+    from pathlib import Path
+    src = Path(ld.PRINTER_TOML).read_text(encoding="utf-8")
+    cut = "\n".join(l for l in src.splitlines() if not l.startswith("k_z_asprinted"))
+    toml = tmp_path / "printer.toml"
+    toml.write_text(cut, encoding="utf-8")
+    tomllib.loads(cut)
+    r = Report()
+    ld.check_loads(r, ld.loads_of(_mod(**CANTI)), _bar(), "PETG", path=toml)
+    lines = {c.name: (c.level, c.message) for c in r.checks}
+    assert lines["Plastic data"][0] == "warn" and "k_z_asprinted" in lines["Plastic data"][1]
+
+
+# --- phase 7a: buckling -----------------------------------------------------------------
+
+
+def test_a_slender_strut_buckles_before_it_breaks():
+    strut = _mod(LOADS=[{"kg": 2, "at": (200, 0, 2.5), "dir": "-x", "class": "short"}], SUPPORT="-x")
+    lines = _lines(_bar(length=200, b=5, h=5), strut, "PETG")
+    assert lines["Load"][0] == "ok"                      # 0.8 MPa of compression is nothing
+    lvl, msg = lines["Buckling"]
+    i = 5**4 / 12
+    n_cr = math.pi**2 * 2550 * i / (2 * 200) ** 2        # cantilever: K = 2
+    assert lvl == "fail"
+    assert float(msg.split("N_cr ")[1].split(" N")[0]) == pytest.approx(n_cr, rel=0.05)
+
+
+def test_a_stocky_strut_does_not_buckle():
+    stub = _mod(LOADS=[{"kg": 2, "at": (30, 0, 5), "dir": "-x", "class": "short"}], SUPPORT="-x")
+    assert "Buckling" not in _lines(_bar(length=30), stub, "PETG")
+
+
+def test_a_pull_does_not_buckle():
+    tie = _mod(LOADS=[{"kg": 2, "at": (200, 0, 2.5), "dir": "+x", "class": "short"}], SUPPORT="-x")
+    assert "Buckling" not in _lines(_bar(length=200, b=5, h=5), tie, "PETG")
+
+
+def test_two_supports_use_k_one():
+    beam = _mod(LOADS=[{"kg": 0.5, "at": (100, 0, 2.5), "dir": "-x", "class": "short"}], SUPPORT=("-x", "+x"))
+    lvl, msg = _lines(_bar(length=200, b=5, h=5), beam, "PETG")["Buckling"]
+    n_cr = math.pi**2 * 2550 * (5**4 / 12) / 200 ** 2
+    assert float(msg.split("N_cr ")[1].split(" N")[0]) == pytest.approx(n_cr, rel=0.05)
+
+
+# --- phase 7a: shell + infill -----------------------------------------------------------
+
+from cadlib import shell as sh  # noqa: E402
+
+
+def _shell(infill, wall=1.0, top=1.0, bottom=1.0):
+    return sh.Shell(2, wall, top, bottom, infill, 1.0 if infill >= 1 else infill ** 2, "test")
+
+
+def _factor_with(shell, mod=None, mesh=None, print_down=None):
+    r = Report()
+    ld.check_loads(r, ld.loads_of(mod or _mod(**CANTI)), mesh if mesh is not None else _bar(), "PETG",
+                   print_down, shell=shell)
+    lines = {c.name: (c.level, c.message) for c in r.checks}
+    return float(lines["Load"][1].split("safety ×")[1].split(" ")[0]), lines
+
+
+def test_a_solid_shell_equals_the_old_result():
+    light = _mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z"}], SUPPORT="-x")
+    old, _ = _factor_with(None, light)
+    solid, _ = _factor_with(_shell(1.0), light)
+    assert solid == pytest.approx(old, rel=0.02)
+
+
+def test_a_sparse_bar_is_weaker_by_its_hollow_section():
+    light = _mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z"}], SUPPORT="-x")
+    solid, _ = _factor_with(None, light)
+    sparse, lines = _factor_with(_shell(0.15), light)
+    n = 0.15 ** 2
+    i_tr = 10**4 / 12 - (1 - n) * 8**4 / 12            # 1 mm walls and skins round an 8 x 8 core
+    assert sparse == pytest.approx(solid * i_tr / (10**4 / 12), rel=0.03)
+    assert "infill" in lines["Shell"][1] and lines["Shell"][0] == "info"
+
+
+def test_thin_skins_matter_more_than_thin_walls_for_a_lying_bar():
+    light = _mod(LOADS=[{"kg": 0.1, "at": (100, 0, 10), "dir": "-z"}], SUPPORT="-x")
+    thin_skins, _ = _factor_with(_shell(0.15, wall=2.0, top=0.6, bottom=0.6), light)
+    thin_walls, _ = _factor_with(_shell(0.15, wall=0.6, top=2.0, bottom=2.0), light)
+    assert thin_skins < thin_walls                      # the load bends it about Y: the skins carry it
+
+
+def test_shell_from_the_goal():
+    s = sh.shell_of({"goal": "strength"}, P)
+    assert (s.walls, s.infill) == (3, 0.25)
+    assert s.top_mm == pytest.approx(7 * P.layer_mm) and s.bottom_mm == pytest.approx(5 * P.layer_mm)
+    assert sh.shell_of({"goal": ["speed", "strength"]}, P).infill == pytest.approx(0.05)   # the weakest
+    assert sh.shell_of({"walls": 5, "infill_pct": 60}, P).walls == 5
+    assert sh.shell_of({}, P).source.startswith("balanced")
+    assert sh.side_depth(2, P) == pytest.approx(1.611 / 2, abs=0.01)   # half the sliced 4-line wall
+
+
+def test_an_unknown_goal_is_named():
+    s = sh.shell_of({"goal": "mystery"}, P)
+    assert s.source.startswith("balanced") and "mystery" in s.source

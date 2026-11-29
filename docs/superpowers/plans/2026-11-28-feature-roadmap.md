@@ -162,7 +162,7 @@ Changes made here:
 
 | # | Phase | Size | Depends on |
 |---|---|---|---|
-| 7a | **Load-driven structure, part 1: FEA core, gaudi, hitech** (owner's request 2026-11-28). See below. | L (about 4 days) | phase 7, `cadlib.style` merged (PR Hustilin-Y/cad-workshop#3), scikit-fem |
+| 7a | **Load-driven structure, part 1: strength inputs, FEA core, gaudi, hitech** (owner's request 2026-11-28). See below. | L (about 5 days) | phase 7, `cadlib.style` merged (PR Hustilin-Y/cad-workshop#3), scikit-fem |
 | 7b | **Load-driven structure, part 2: parametric, biomech.** See below. | M to L (about 3 days) | 7a |
 | 8 | `cadlib.shafts` (D-shaft, knurled spline, square) with a coupon | 1 day | phase 2 |
 | 9 | Snap-fit cantilever generator with a strain check per plastic | 1 day | phases 2, 4 |
@@ -204,15 +204,29 @@ Changes made here:
   - **biomech (7b):** organic cells graded by stress magnitude and stretched along the principal
     stress directions, so the tendon-like bars follow the load path.
 - **Keeps:** each dialect's silhouette, the 45° overhang rules, B-rep and STEP output.
-- **Notes:** printed plastic is anisotropic (interlayer strength 30 to 50% lower), so absolute safety
-  factors need coefficients from tensile coupons (a `tensile` feature in the coupon generator, part
-  of 7a). FEA runs on the PC only, not on the workshop server. Free topology optimisation stays a
-  separate, later option.
-- **Effort:** about 7 days in total, split in two: 7a (FEA core, translator interface, gaudi,
-  hitech, tensile coupon) about 4 days, 7b (parametric, biomech) about 3 days. 7a ends green on its
-  own: two dialects load-driven, the other two unchanged.
-- **Depends on:** phase 7 (loads), `cadlib.style` merged (PR Hustilin-Y/cad-workshop#3), scikit-fem
-  added with `uv add` (network only for that).
+- **Notes:** printed plastic is anisotropic (interlayer strength 30 to 70% lower as printed), so
+  absolute safety factors need coefficients from home break tests: three-point bending coupons
+  with a bucket of water (a `bend` feature in the coupon generator, series A to E, part of 7a),
+  not a `tensile` coupon. FEA runs on the PC only, not on the workshop server, in an optional uv
+  group `fea` (scikit-fem, pyamg, pytetwild), with P2 tets only, on request (`build --fea`) and
+  cached. Free topology optimisation stays a separate, later option.
+- **Strength inputs (7a, before the dialects):**
+  - a load class per `LOADS` entry (`short`, `repeated`, `held`, `cyclic`) with `k_duration`;
+  - `k_z_asprinted` per plastic and the data sheet edition in `printer.toml`;
+  - no node peaks at sharp edges, plus a concave-edge fillet check;
+  - the shell + infill model from the print goal;
+  - `k_T`/`k_E` against the service temperature;
+  - Euler buckling for compression members.
+
+  The process requirements in `PRINT_HINTS`, the joint checks and the deflection and UV rules are
+  follow-ups. Details, sources and the calibration series are in
+  `docs/superpowers/specs/2026-11-29-load-driven-structure-research.md`.
+- **Effort:** about 8 days in total, split in two: 7a (strength inputs, FEA core, translator
+  interface, gaudi, hitech, bending coupons) about 5 days, 7b (parametric, biomech) about 3 days.
+  7a ends green on its own: two dialects load-driven, the other two unchanged.
+- **Depends on:** phase 7 (loads), `cadlib.style` merged (PR Hustilin-Y/cad-workshop#3), scikit-fem,
+  pyamg and pytetwild added with `uv add --group fea` (network only for that). For the
+  calibration to stay valid, the `strength` goal in bambu-mcp becomes a fixed, versioned profile.
 
 ### 18. Site and terrain models seen from above
 

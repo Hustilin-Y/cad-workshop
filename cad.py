@@ -9,7 +9,7 @@
   orient <path>     best sides to print on, with PNGs and a PRINT_DOWN line
   build --all       build every part, remix and the calibration; one line each
   kit <folder>      every part of a set in one 3MF, a plate each, as <folder>/kit.py lists them
-  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak (calibration/coupons/out/)
+  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend (calibration/coupons/out/)
 """
 
 from __future__ import annotations
@@ -78,6 +78,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--section", choices=("x", "y", "z"), help="add a section to the preview (through the centre)")
     p.add_argument("--print-ready", action="store_true",
                    help="export STL/3MF turned for printing (PRINT_DOWN on the bed); STEP keeps the design orientation")
+    p.add_argument("--fea", action="store_true",
+                   help="also check a part with LOADS by FEA (minutes, cached; needs uv sync --group fea)")
     set_flag(p)
     profile_flags(p)
     p.set_defaults(func=cmd_build)
@@ -116,13 +118,14 @@ def _parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("coupon", help="a calibration coupon: a labelled step series of one fit")
-    p.add_argument("feature", help="hole, press, slide, magnet, thread")
+    p.add_argument("feature", help="hole, press, slide, magnet, thread, leak, bend")
     p.add_argument("--from", dest="start", type=float, help="first value on the diameter, mm")
     p.add_argument("--to", dest="stop", type=float, help="last value on the diameter, mm")
     p.add_argument("--step", type=float, help="step, mm")
     p.add_argument("--d", type=float, help="nominal diameter, mm (magnet: a measured magnet, with --h)")
     p.add_argument("--h", type=float, help="a measured magnet's height, mm (with --d)")
     p.add_argument("--size", help="thread: M6…M12; magnet: nominal DxH sizes, comma-separated (default 5x4,6x2,10x3)")
+    p.add_argument("--series", help="bend: A (lying), B (standing), C (solid lying); default A")
     p.add_argument("--print-ready", action="store_true", help="also write the print manifest")
     profile_flags(p)
     p.set_defaults(func=cmd_coupon)
@@ -338,7 +341,9 @@ def _build(args, module) -> int:
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down)
     _add_service(report, service, hints, profile)
-    _add_loads(report, declared, mesh, hints, profile, print_down)
+    corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
+    if getattr(args, "fea", False):
+        _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
     if source:
         _check_source(folder, source, source_hash, mesh, module, report)
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
@@ -508,20 +513,42 @@ def _loads(module, where: str = ""):
         raise UserError(f"{where}{e}") from e
 
 
-def _add_loads(report, declared, mesh, hints, profile, print_down) -> None:
-    """The beam estimate on the part as designed, for the plastic of PRINT_HINTS or the build's."""
+def _add_loads(report, declared, mesh, hints, profile, print_down) -> tuple[list, float]:
+    """The beam estimate (with the shell the print goal gives) and the inside corners on the part as
+    designed, for the plastic of PRINT_HINTS or the build's. Returns the corners (cadlib.corners) for
+    the FEA to leave out and the shell's stress factor."""
     if declared is None:
-        return
+        return [], 1.0
+    from cadlib.corners import check_corners
     from cadlib.loads import check_loads
+    from cadlib.shell import shell_of
 
     material = (hints.get("material") or profile.material).upper()
     if material != profile.material.upper() and not any(c.name == "Plastic" for c in report.checks):
         report.add("Plastic", "warn", f"loads checked for {material} (PRINT_HINTS), but the fits were computed "
                                       f"for {profile.material}: build with --material {material.lower()}")
     try:
-        check_loads(report, declared, mesh, material, print_down, layer=profile.layer_mm)
+        raised = check_loads(report, declared, mesh, material, print_down, layer=profile.layer_mm,
+                             shell=shell_of(hints, profile))
     except ValueError as e:
         raise UserError(f"LOADS: {e}") from e
+    return check_corners(report, mesh), raised
+
+
+def _add_fea(report, declared, mesh, hints, profile, print_down, cache, corners, raised) -> None:
+    """build --fea: the FEA check (cadlib.fea), cached next to the part's files."""
+    if declared is None:
+        report.add("FEA", "info", "not run: the part declares no LOADS")
+        return
+    from cadlib.fea import check_fea
+
+    material = (hints.get("material") or profile.material).upper()
+    spots = [(c.point, max(1.0, c.wall / 2)) for c in corners if c.radius == 0]   # a fillet's peak is real
+    try:
+        check_fea(report, declared, mesh, material, print_down, cache=cache, layer=profile.layer_mm,
+                  exclude=spots, shell_factor=raised)
+    except (ValueError, RuntimeError) as e:
+        report.add("FEA", "warn", f"did not run: {e}")
 
 
 def _overrides(args) -> dict[str, str]:
@@ -705,7 +732,7 @@ def cmd_coupon(args) -> int:
     from cadlib import coupon
 
     profile = _profile(args)
-    opts = {"d": args.d, "h": args.h, "size": args.size}
+    opts = {"d": args.d, "h": args.h, "size": args.size, "series": args.series}
     try:
         made = coupon.make(args.feature, profile, start=args.start, stop=args.stop, step=args.step, **opts)
     except ValueError as e:
@@ -714,8 +741,11 @@ def cmd_coupon(args) -> int:
     module.__file__ = coupon.__file__
     module.NAME = made.name
     module.EXPECTED_BODIES = made.bodies
-    goal = made.goal if isinstance(made.goal, str) else list(made.goal)
-    module.PRINT_HINTS = {"goal": goal, "goal_reason": f"calibration coupon for {made.key}"}
+    hints = dict(made.hints or {})
+    if made.goal is not None:
+        hints["goal"] = made.goal if isinstance(made.goal, str) else list(made.goal)
+        hints["goal_reason"] = f"calibration coupon for {made.key or made.goes_into}"
+    module.PRINT_HINTS = hints
     module.build = lambda p: made.body
     recorded = [f"FEATURE={args.feature}"] + [f"{k.upper()}={v}" for k, v in
                                               {**opts, "from": args.start, "to": args.stop, "step": args.step}.items()
@@ -728,7 +758,10 @@ def cmd_coupon(args) -> int:
         raise UserError(f"the coupon did not build: {e}") from e
     if code == 0:
         print(f"Reading it: {made.how_to}")
-        print(f"The value goes into [tolerances] {made.key} in printer.toml (tell me what fit, I'll write it).")
+        if made.goes_into:
+            print(f"The result goes into {made.goes_into}.")
+        else:
+            print(f"The value goes into [tolerances] {made.key} in printer.toml (tell me what fit, I'll write it).")
         add = 0.0 if made.whole else profile.clearance_add_mm
         if add:
             print(f"Printed in {profile.material}: the build adds its clearance_add_mm ({add:g}) to "
