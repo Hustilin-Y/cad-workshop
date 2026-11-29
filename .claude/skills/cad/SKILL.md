@@ -106,6 +106,7 @@ from cadlib import opengrid as og   # multiconnect_slot, snap, grid_positions, r
 - Nozzle or plastic for one build: `--nozzle 0.6 --material petg`.
 - A variant without editing the model: `--set WIDTH=45` (repeatable; `--set hanger.ROUND_R=2` for a shared module).
 - Orientation: `uv run cad.py orient <folder or file>` ranks the sides and writes a PNG for each; `build --print-ready` exports STL/3MF already turned with `PRINT_DOWN` on the bed.
+- A part that carries something gets `LOADS = [{"kg": 5, "at": (x, y, z), "dir": "-z"}]` and `SUPPORT = "-x"` (or `("-x", "+x")`); the build adds a `Load` line with the safety factor (WARN under 3, FAIL under 1) and a `Layers` warning naming a better `PRINT_DOWN` when the bending pulls the layers apart. `"held": True` for a load carried for months (PLA creeps). Ask the owner for the weight; it is a beam estimate, not FEA.
 - A part for heat or sun gets `ENVIRONMENT = "car-dash"` (room, outdoor-sun, boat-sun, car-cabin, car-dash) or `SERVICE_TEMP_C = 65`; on an `Environment` FAIL pick a plastic it names, put it in `PRINT_HINTS["material"]` and build with `--material`. Refuse oarlocks and oar pins, motor mounts, lifting points, pressure parts and lead moulds (CLAUDE.md).
 - The report's last line is the weight (and cost, if `price_per_kg` is set in `printer.toml`): mention it to the user.
 - After changes to `cadlib/`: `uv run cad.py build --all`.

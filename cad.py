@@ -323,17 +323,22 @@ def _build(args, module) -> int:
     except ValueError as e:
         raise UserError(str(e)) from e
     service = _service(module)
+    declared = _loads(module)
 
     from cadlib.style.log import drain
 
     drain()  # clears leftovers of an earlier build
     result = run_model(module, profile)
     if isinstance(result, list):
+        if declared is not None:
+            raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
+                            "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
                              section, hints, result, t0, service)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down)
     _add_service(report, service, hints, profile)
+    _add_loads(report, declared, mesh, hints, profile, print_down)
     if source:
         _check_source(folder, source, source_hash, mesh, module, report)
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
@@ -491,6 +496,32 @@ def _write_pieces_preview(path: Path) -> None:
         return
     meshes = loaded.dump() if isinstance(loaded, trimesh.Scene) else [loaded]
     _write_web_preview([(m, None, 0) for m in meshes if len(m.faces)], path.with_name(path.stem + ".preview.bin"))
+
+
+def _loads(module, where: str = ""):
+    """The model's LOADS and SUPPORT (cadlib.loads), checked before building."""
+    from cadlib.loads import loads_of
+
+    try:
+        return loads_of(module)
+    except ValueError as e:
+        raise UserError(f"{where}{e}") from e
+
+
+def _add_loads(report, declared, mesh, hints, profile, print_down) -> None:
+    """The beam estimate on the part as designed, for the plastic of PRINT_HINTS or the build's."""
+    if declared is None:
+        return
+    from cadlib.loads import check_loads
+
+    material = (hints.get("material") or profile.material).upper()
+    if material != profile.material.upper() and not any(c.name == "Plastic" for c in report.checks):
+        report.add("Plastic", "warn", f"loads checked for {material} (PRINT_HINTS), but the fits were computed "
+                                      f"for {profile.material}: build with --material {material.lower()}")
+    try:
+        check_loads(report, declared, mesh, material, print_down, layer=profile.layer_mm)
+    except ValueError as e:
+        raise UserError(f"LOADS: {e}") from e
 
 
 def _overrides(args) -> dict[str, str]:
@@ -903,6 +934,7 @@ def cmd_kit(args) -> int:
             except ValueError as e:
                 raise UserError(f"{_rel(path)}: {e}") from e
             service = _service(module, f"{_rel(path)}: ")
+            declared = _loads(module, f"{_rel(path)}: ")
             from cadlib.style.log import drain
 
             drain()
@@ -913,6 +945,7 @@ def cmd_kit(args) -> int:
             for n in drain():
                 report.add("Style", n.level, f"{n.tool}: {n.message}")
             _add_service(report, service, hints, profile)
+            _add_loads(report, declared, mesh, hints, profile, down)
             built[path] = {
                 "name": getattr(module, "NAME", path.name),
                 "folder": _rel(path),
