@@ -15,12 +15,13 @@ from typing import Callable, Literal
 
 import numpy as np
 from build123d import Compound, Face, Plane, Vector, Wire
-from scipy.spatial import ConvexHull, Voronoi
+from scipy.spatial import ConvexHull, Delaunay, Voronoi
 
 from cadlib.style.log import note
 
 LatticeKind = Literal["hex", "tri", "organic"]
 Field = Callable[[float, float, float], float]  # field(x, y, z) in world coordinates -> 0..1
+Direction = Callable[[float, float, float], tuple[float, float, float]]  # a world vector per point
 
 _SQRT3 = math.sqrt(3.0)
 _EDGE_STEP_MM = 0.25  # sampling step on curved edges: chord sag stays below 0.001 mm for r >= 8
@@ -31,6 +32,7 @@ ORGANIC_ROUND = 0.7  # organic: corner radius / the shrunk cell's inner radius
 ORGANIC_TRIES = 20  # organic: random seed candidates per cell² of the region
 ORGANIC_EDGE = 0.4  # organic: seeds keep this share of their spacing from the region's edge
 ORGANIC_ROOF_DEG = 46.0  # organic upright roofs: a degree steeper than 45, clear of rounding noise
+DELAUNAY_MIN_DEG = 20.0  # organic over triangles: a sliver triangle (an angle under this) stays solid
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,9 @@ def lattice(
     keepout: list[Face] = (),
     up: tuple[float, float] | None = None,
     seed: int = 0,
+    direction: Direction | None = None,
+    stretch: float = 1.0,
+    topology: Literal["voronoi", "delaunay"] = "voronoi",
 ) -> LatticeCut:
     """Hex, triangle or organic cutters filling `region`, in the region's own plane (u, v = its x_dir, y_dir).
 
@@ -159,6 +164,13 @@ def lattice(
     organic: seeds are spread `cell` apart where field is 1 and ORGANIC_SPREAD x `cell` where it is 0,
     from a random generator started at `seed` (the same seed gives the same lattice). With `up` every
     hole gets a 45 degree peak instead of a roof, so it needs no bridge at all.
+    With `direction` (organic: a world vector per point, the principal stress, say) each hole is
+    narrowed by `stretch` across that direction about its centre, so the bars between the holes run
+    along it. Holes only shrink: bars never thin and holes never meet.
+    organic `topology`: "voronoi" (default) cuts each seed's Voronoi cell, a web of bars in bending;
+    "delaunay" cuts the triangles between the seeds, so the bars form a triangulated, stretch-dominated
+    web that carries load as a truss (a clipped Voronoi or honeycomb is a mechanism). Sliver triangles
+    (an angle under DELAUNAY_MIN_DEG) stay solid.
     """
     if kind not in ("hex", "tri", "organic"):
         raise ValueError(f"unknown lattice kind {kind!r}")
@@ -172,10 +184,16 @@ def lattice(
         raise ValueError(f"bar_min {bar_min} mm is below min_wall_mm = {p.min_wall_mm:g} mm")
     if bar_max < bar_min - _EPS:
         raise ValueError(f"bar_max {bar_max} mm is below bar_min = {bar_min:g} mm")
+    if topology not in ("voronoi", "delaunay"):
+        raise ValueError(f"unknown organic topology {topology!r}: voronoi or delaunay")
+    if kind != "organic" and (topology != "voronoi" or (direction is not None and stretch > 1.0)):
+        raise ValueError(f"direction, stretch and topology shape organic cells, not a {kind} grid")
+    if stretch < 1.0:
+        raise ValueError(f"stretch {stretch} is below 1: it narrows holes across the direction")
     if kind == "organic":
         if cell - bar_max <= 0:
             raise ValueError(f"bar_max {bar_max} mm leaves no hole in a {cell} mm cell")
-        return _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed)
+        return _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direction, stretch, topology)
     # Hole size (across flats for hex, side for tri) is cell minus the bar scaled to the shape.
     shrink = 1.0 if kind == "hex" else _SQRT3
     if cell - shrink * bar_max <= 0:
@@ -393,8 +411,69 @@ def _seeds(lo, hi, ra, rb, spacing, cell: float, rng) -> np.ndarray:
     return cand[kept]
 
 
-def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed) -> LatticeCut:
+def _plane_direction(direction: Direction, plane: Plane) -> Callable[[float, float], np.ndarray | None]:
+    """The world direction at the plane's (u, v), as a unit vector in (u, v); None where it stands
+    out of the plane."""
+    org = np.array(tuple(plane.origin))
+    xd, yd = np.array(tuple(plane.x_dir)), np.array(tuple(plane.y_dir))
+
+    def d(u: float, v: float) -> np.ndarray | None:
+        x, y, z = org + u * xd + v * yd
+        w = np.asarray(direction(float(x), float(y), float(z)), float)
+        local = np.array([w @ xd, w @ yd])
+        n = float(np.linalg.norm(local))
+        return None if n < 1e-9 else local / n
+
+    return d
+
+
+def _narrow(hole: np.ndarray, centre: np.ndarray, d: np.ndarray, stretch: float) -> np.ndarray:
+    """The hole squeezed by 1/stretch across the unit direction d, about `centre`."""
+    n = np.array([-d[1], d[0]])
+    rel = hole - centre
+    return centre + np.outer(rel @ d, d) + np.outer((rel @ n) / stretch, n)
+
+
+def _rim_points(ra: np.ndarray, rb: np.ndarray, spacing) -> np.ndarray:
+    """Points along the region's outline about a seed spacing apart (the outline's own corners kept)."""
+    out = []
+    for a, b in zip(ra, rb):
+        length = float(np.linalg.norm(b - a))
+        step = spacing(*((a + b) / 2))
+        n = max(1, int(round(length / step)))
+        out.extend(a + (b - a) * t for t in np.arange(n) / n)
+    pts = np.array(out)
+    return pts[np.unique(np.round(pts, 6), axis=0, return_index=True)[1]]
+
+
+def _triangles(seeds: np.ndarray, ra, rb) -> list[np.ndarray]:
+    """The seeds' Delaunay triangles inside the region, slivers left out."""
+    if len(seeds) < 3:
+        return []
+    tri = Delaunay(seeds)
+    out = []
+    for ids in tri.simplices:
+        t = seeds[ids]
+        if not _inside(t.mean(axis=0)[None], ra, rb)[0]:
+            continue
+        sides = [np.roll(t, -1, axis=0) - t, np.roll(t, 1, axis=0) - t]
+        cos = (sides[0] * sides[1]).sum(axis=1) / (np.linalg.norm(sides[0], axis=1) * np.linalg.norm(sides[1], axis=1))
+        if np.degrees(np.arccos(np.clip(cos, -1, 1))).min() < DELAUNAY_MIN_DEG:
+            continue
+        out.append(_ccw(t))
+    return out
+
+
+def _narrowed(hole: np.ndarray, d: np.ndarray, stretch: float) -> np.ndarray:
+    """The convex hole squeezed across d and clipped to itself: a long hole tilted to d would
+    otherwise poke out of its own outline and thin the bar to its neighbour."""
+    return _clip_convex(_narrow(hole, hole.mean(axis=0), d, stretch), _ccw(hole))
+
+
+def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direction=None, stretch=1.0,
+             topology="voronoi") -> LatticeCut:
     plane = Plane(region.faces()[0])
+    dirs = _plane_direction(direction, plane) if direction is not None and stretch > 1.0 else None
     ra, rb = _segments(region, plane)
     pts = np.concatenate([ra, rb])
     lo, hi = pts.min(axis=0), pts.max(axis=0)
@@ -415,12 +494,20 @@ def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed) -> Lat
     hull_in = _shrink(_ccw(pts[ConvexHull(pts).vertices]), bar_min / 2)
 
     holes, centres, dropped = [], [], 0
-    for i, s in enumerate(seeds):
-        ids = vor.regions[vor.point_region[i]]
-        if not ids or -1 in ids:
+    if topology == "delaunay":
+        # the outline joins the triangulation (not as holes): the triangles reach the rim
+        rim = _rim_points(ra, rb, spacing)
+        cells = [(t.mean(axis=0), t) for t in _triangles(np.vstack([seeds, rim]), ra, rb)]
+    else:
+        cells = []
+        for i, s in enumerate(seeds):
+            ids = vor.regions[vor.point_region[i]]
+            cells.append((s, None if not ids or -1 in ids else _ccw(vor.vertices[ids])))
+    for s, poly in cells:
+        if poly is None:
             dropped += 1
             continue
-        clipped = _clip_convex(_ccw(vor.vertices[ids]), hull_in)
+        clipped = _clip_convex(poly, hull_in)
         bar = bar_min + (bar_max - bar_min) * f(*s)
         core = _shrink(clipped, bar / 2) if len(clipped) else clipped
         if len(core) < 3 or _inner_radius(core) < p.min_wall_mm:
@@ -432,6 +519,10 @@ def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed) -> Lat
             dropped += 1
             continue
         hole = _pebble(_ccw(inner), r)
+        if dirs is not None:
+            d = dirs(*s)
+            if d is not None:
+                hole = _narrowed(hole, d, stretch)
         if up is not None:
             hole = _tent(hole, np.array(up, dtype=float))
             if len(hole) < 3:

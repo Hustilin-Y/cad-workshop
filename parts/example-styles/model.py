@@ -6,6 +6,7 @@ runs along Y. Try the dialects with --set:
 
 Build: uv run cad.py build parts/example-styles --set STYLE='gaudi'
 Load-driven (gaudi, hitech): uv run cad.py build parts/example-styles --set STYLE='hitech' --set DRIVEN=True
+(parametric, biomech: the lattice graded by FEA, needs uv sync --group fea)
 A shelf load anywhere on the arm: add --set LOAD_ALONG='shelf' (a triangle lattice, a gaudi fan),
 hitech's finer lattice with --set SHELF_PATTERN='isogrid'
 """
@@ -19,7 +20,7 @@ HEIGHT = 90.0           # plate height; the arm's top is at this height
 DEPTH = 20.0            # thickness of the bracket along Y (the extrusion)
 ROOT_T = 10.0           # arm thickness at the plate
 PLATE_T = 6.0           # wall plate thickness
-DRIVEN = False          # gaudi and hitech: bracing laid out for LOAD_N at the tip (cadlib.structure)
+DRIVEN = False          # load-driven: gaudi/hitech bracing (cadlib.structure), parametric/biomech lattice by FEA
 LOAD_N = 30.0           # the tip load the load-driven layout is sized for, N
 LOAD_ALONG = "tip"      # load-driven: "tip" (hung at the tip hole) or "shelf" (anywhere on the arm)
 SHELF_PATTERN = "triangles"  # hitech shelf lattice: "triangles" or "isogrid"

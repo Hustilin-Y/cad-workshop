@@ -51,6 +51,7 @@ class Archetype:
     supports: list[Support] = field(default_factory=list)
     loads: list[Load] = field(default_factory=list)
     tunables: dict[str, Tunable] = field(default_factory=dict)
+    style: str = ""                                    # the dialect it was built in
 
 
 @dataclass

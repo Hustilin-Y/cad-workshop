@@ -6,7 +6,8 @@ A model declares what it carries and where it is held:
     SUPPORT = "-x"              # a cantilever held at the part's -X end
     SUPPORT = ("-x", "+x")      # a beam resting on both ends
 
-A load's "class" says how long it acts: "short" (the default, said in an INFO line), "repeated",
+Loads with a "case" name act only in that case (a shelf loaded at one place at a time), loads
+without one in every case; the worst case decides and is named. A load's "class" says how long it acts: "short" (the default, said in an INFO line), "repeated",
 "held" (for months; "held": True is the same) or "cyclic" with "cycles": N. Each class may use a
 share k_duration of the short-term strength ([loads.duration] in printer.toml): every load counts
 as its force over its k, so mixed classes add up honestly.
@@ -62,6 +63,7 @@ class Load:
     cls: str = "short"
     cycles: int = 0
     stated: bool = True        # the model gave the class (or "held")
+    case: str | None = None    # acts only in this load case; None: in every case
 
     @property
     def held(self) -> bool:
@@ -143,7 +145,7 @@ def _load(i: int, raw) -> Load:
     where = f"LOADS[{i}]"
     if not isinstance(raw, dict):
         raise ValueError(f"{where}: a dict like {{'kg': 5, 'at': (x, y, z), 'dir': '-z'}}")
-    unknown = set(raw) - {"kg", "n", "at", "dir", "held", "class", "cycles"}
+    unknown = set(raw) - {"kg", "n", "at", "dir", "held", "class", "cycles", "case"}
     if unknown:
         raise ValueError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
     if ("kg" in raw) == ("n" in raw):
@@ -158,7 +160,19 @@ def _load(i: int, raw) -> Load:
     if at.shape != (3,) or not np.all(np.isfinite(at)):
         raise ValueError(f"{where}: 'at' {raw['at']!r} must be (x, y, z) in mm")
     cls, cycles, stated = _class(where, raw)
-    return Load(force, at, _vec(raw.get("dir"), f"{where} dir"), cls, cycles, stated)
+    case = raw.get("case")
+    if "case" in raw and (not isinstance(case, str) or not case.strip()):
+        raise ValueError(f"{where}: case {case!r} must be a name like \"tip\" (loads with one case act together)")
+    return Load(force, at, _vec(raw.get("dir"), f"{where} dir"), cls, cycles, stated, case)
+
+
+def cases_of(loads: list[Load]) -> list[tuple[str | None, list[Load]]]:
+    """[(case, the loads acting in it)]: a named case takes its own loads and every load without a
+    case; with no names at all one case, None, of all the loads."""
+    names = sorted({l.case for l in loads if l.case is not None})
+    if not names:
+        return [(None, list(loads))]
+    return [(n, [l for l in loads if l.case in (None, n)]) for n in names]
 
 
 def _class(where: str, raw: dict) -> tuple[str, int, bool]:
@@ -355,6 +369,37 @@ def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, 
     if pl.k_z is None:
         report.add("Plastic data", "warn", f"{material} has no k_z_asprinted in printer.toml: the data sheet's "
                                            f"{pl.z:g} MPa across the layers is used, real prints keep less")
+    a = support.axis
+    proj = mesh.vertices @ a
+    s0, s1 = float(proj.min()), float(proj.max())
+    for i, l in enumerate(loads):                     # numbered as in LOADS, before the cases split them
+        q = float(l.at @ a)
+        if q < s0 - 1e-6 or q > s1 + 1e-6:
+            raise ValueError(f"LOADS[{i}] at {tuple(float(c) for c in l.at)} is outside the part along "
+                             f"the beam ({s0:g} to {s1:g} mm)")
+    groups = cases_of(loads)
+    if len(groups) == 1:
+        return _check_case(report, loads, support, mesh, material, pl, print_down, layer, path, shell)[0]
+    results = []
+    for name, group in groups:
+        scratch = Report()
+        raised, factor = _check_case(scratch, group, support, mesh, material, pl, print_down, layer, path, shell)
+        results.append((factor, name, scratch, raised))
+    factor, name, worst_report, raised = min(results, key=lambda t: t[0])
+    for c in worst_report.checks:
+        msg = f'case "{name}" (the worst of {len(groups)}): {c.message}' if c.name == "Load" else c.message
+        report.add(c.name, c.level, msg)
+    for _, other, scratch, _ in results:
+        if other != name:
+            for c in scratch.checks:
+                if c.name == "Buckling" and c.level != "ok":
+                    report.add("Buckling", c.level, f'case "{other}": {c.message}')
+    return raised
+
+
+def _check_case(report: Report, loads, support, mesh, material: str, pl, print_down, layer: float, path: Path,
+                shell) -> tuple[float, float]:
+    """The beam estimate for loads acting together: (the shell's stress factor, the safety factor)."""
     ks = [duration_factor(l, material, path) for l in loads]
     weighted = [replace(l, force_n=l.force_n / k) for l, k in zip(loads, ks)]
     a = support.axis
@@ -393,7 +438,7 @@ def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, 
         _check_buckling(report, pl, push, weakest, s1 - s0, len(support.sides) == 1, path)
     if not bent or worst[2] is None:
         report.add("Load", "ok", "no bending: the loads act along the beam or at its support")
-        return 1.0
+        return 1.0, math.inf
     across = _share_across(support.axis, print_down)
     strength_now = pl.xy + (pl.z_printed - pl.xy) * across
     sigma_w, sigma = worst[0], worst[1]
@@ -424,7 +469,7 @@ def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, 
         better = next(sd for sd in SIDES if _share_across(support.axis, sd) < 1e-6)
         report.add("Layers", "warn", f"the bending pulls the layers apart; printed with PRINT_DOWN = \"{better}\" "
                                      f"the beam lies flat and takes {pl.xy:.0f} MPa instead of {pl.z_printed:.0f}")
-    return raised
+    return raised, factor
 
 
 # --- the printed shell --------------------------------------------------------------------------

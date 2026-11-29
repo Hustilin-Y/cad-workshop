@@ -25,7 +25,9 @@ import numpy as np
 from build123d import Box, Compound, Cylinder, Edge, Face, Kind, Plane, Pos, Rot, Solid, Vector, Wire, extrude, offset
 
 from cadlib import fasteners
-from cadlib.config import Profile
+from pathlib import Path
+
+from cadlib.config import PRINTER_TOML, Profile
 from cadlib.style.archetypes.elevation import (
     RIB_HEIGHT_LAYERS, RIB_WIDTH_WALLS, ROOF_DEG, THIN_EDGE, band, cap_face, disc, extrude_y, fuse, offset_path, one,
     point_field, poly, round_corners, shift,
@@ -104,6 +106,8 @@ class _Frame:
     tip_at: Point          # tip hole centre (or the tip's middle)
     keep_r: float          # keep-out radius round a screw: (hole + 4 x min_wall) / 2
     edge: float            # dialect edge size used by finish_extrusion
+    stress: object = None  # load-driven parametric/biomech: points (k, 3) -> (stress MPa, direction (k, 3))
+    printer: Path = PRINTER_TOML   # the printer.toml the load-driven lattice reads strengths and safety from
 
     @property
     def H(self) -> float:
@@ -158,18 +162,24 @@ class _Keyhole:
         return self.z + self.head_r
 
 
-def cantilever(style: str, spec: CantileverSpec, p: Profile, print_down: str = "-y") -> Archetype:
-    """A cantilever bracket in the given dialect, see the module docstring for the frame."""
+def cantilever(style: str, spec: CantileverSpec, p: Profile, print_down: str = "-y", *, stress=None,
+               solid_web: bool = False, printer: Path = PRINTER_TOML) -> Archetype:
+    """A cantilever bracket in the given dialect, see the module docstring for the frame.
+
+    parametric and biomech: `stress` (points (k, 3) -> (stress in MPa, direction (k, 3))) grades the
+    lattice by strength instead of by the distance to the plate-arm corner (cantilever_for_load);
+    `solid_web` leaves the web uncut, the envelope that stress is solved on."""
     dialect = get_dialect(style)
     if print_down not in ALLOWED_PRINT_DOWN:
         raise ValueError(f"print_down {print_down!r}: the cantilever prints with {' or '.join(ALLOWED_PRINT_DOWN)} down")
     _validate(spec, p)
-    g = _frame(spec, p, dialect, print_down)
+    g = replace(_frame(spec, p, dialect, print_down), stress=stress, printer=printer)
 
     keys = _keyholes(g)
     keepouts = [poly(_keyhole_footprint(g, k, p.min_wall_mm)) for k in keys]
     if spec.driven and style not in DRIVEN_STYLES:
-        raise ValueError(f"load-driven layouts are {' and '.join(DRIVEN_STYLES)} (parametric and biomech come in 7b)")
+        raise ValueError(f"load-driven bracing is {' and '.join(DRIVEN_STYLES)}; parametric and biomech grade their "
+                         "lattice by load through cantilever_for_load")
     elev = (_DRIVEN if spec.driven else _BUILDERS)[style](g)
     edge = min(g.edge, THIN_EDGE * elev.thin)
     if edge < g.edge:
@@ -199,7 +209,7 @@ def cantilever(style: str, spec: CantileverSpec, p: Profile, print_down: str = "
         if voids:
             body = one(body - extrude_y(Compound(voids), spec.depth + 2))
 
-    cut = _lattice_cut(g, elev, keepouts, print_down, edge)
+    cut = None if solid_web else _lattice_cut(g, elev, keepouts, print_down, edge)
     if cut is not None and cut.tool is not None:
         body = one(body - _lattice_tool(g, cut))
     for k in keys:
@@ -213,6 +223,7 @@ def cantilever(style: str, spec: CantileverSpec, p: Profile, print_down: str = "
 
     return Archetype(
         solid=body,
+        style=style,
         print_down=print_down,
         allowed_print_down=ALLOWED_PRINT_DOWN,
         supports=[Support((-spec.plate_t, 0.0, spec.height / 2), (-1.0, 0.0, 0.0))],
@@ -780,31 +791,55 @@ def _gaudi_driven(g: _Frame) -> _Elevation:
     return _Elevation(solid, min(g.pt, g.tip_t, min(bar.widths)))
 
 
-def _tip_safety(a: Archetype, spec: CantileverSpec, p: Profile, print_down: str) -> float:
-    """The beam estimate's safety factor of the built bracket under its tip load."""
+SHELF_CASES = (("third", 1 / 3), ("two-thirds", 2 / 3), ("tip", 1.0))   # cadlib.structure.layout.SHELF_AT
+
+
+def _declared(g: _Frame):
+    """The bracket's LOADS and SUPPORT for the checks: the tip load, or for a shelf the same load at a
+    third, two thirds and the tip of the reach as three cases, on the arm's middle line."""
     from types import SimpleNamespace
 
+    from cadlib.loads import loads_of
+
+    x1, z1 = g.tip_at
+    if g.spec.load_along != "shelf":
+        raw = [{"n": g.spec.load_n, "at": (x1, 0.0, z1), "dir": "-z", "class": "short"}]
+    else:
+        def mid(x: float) -> float:
+            return _gaudi_arm_centre(g, x) if g.d.name == "gaudi" else g.H - g.arm_t(x) / 2
+
+        raw = [{"n": g.spec.load_n, "at": (share * x1, 0.0, z1 if share == 1.0 else mid(share * x1)), "dir": "-z",
+                "class": "short", "case": name} for name, share in SHELF_CASES]
+    return loads_of(SimpleNamespace(LOADS=raw, SUPPORT="-x"))
+
+
+def _tip_safety(a: Archetype, spec: CantileverSpec, p: Profile, print_down: str, path: Path = PRINTER_TOML) -> float:
+    """The beam estimate's safety factor of the built bracket under its load: the tip load, or the
+    worst of the shelf cases."""
     from cadlib.checks import Report
     from cadlib.export import shape_to_mesh
-    from cadlib.loads import check_loads, loads_of
+    from cadlib.loads import check_loads
 
-    (load,) = a.loads
-    declared = loads_of(SimpleNamespace(LOADS=[{"n": spec.load_n, "at": load.point, "dir": "-z", "class": "short"}],
-                                        SUPPORT="-x"))
+    declared = _declared(_frame(spec, p, get_dialect(a.style), print_down))
     r = Report()
-    check_loads(r, declared, shape_to_mesh(a.solid), p.material, print_down, layer=p.layer_mm)
+    check_loads(r, declared, shape_to_mesh(a.solid), p.material, print_down, layer=p.layer_mm, path=path)
     msg = next(c.message for c in r.checks if c.name == "Load")
     return float(msg.split("safety ×")[1].split(" ")[0]) if "safety ×" in msg else math.inf
 
 
-def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down: str = "-y") -> Archetype:
-    """A load-driven gaudi or hitech bracket for spec.load_n at the tip: the bracing from the layout,
-    then the arm's root_t raised (TUNE_ROUNDS times at most, within its Tunable) until the beam
-    estimate reaches the safety factor. The final safety goes into the style notes."""
+def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down: str = "-y", *,
+                        printer: Path = PRINTER_TOML) -> Archetype:
+    """A load-driven bracket for spec.load_n (at the tip, or anywhere on the arm with load_along
+    "shelf"). gaudi and hitech: the bracing from the layout, then the arm's root_t raised
+    (TUNE_ROUNDS times at most, within its Tunable) until the beam estimate reaches the safety
+    factor. parametric and biomech: the lattice graded by the FEA stress (_lattice_for_load). The
+    final safety goes into the style notes."""
     from cadlib.loads import safety_target
 
+    if style in LATTICE_STYLES:
+        return _lattice_for_load(style, spec, p, print_down, printer)
     if style not in DRIVEN_STYLES:
-        raise ValueError(f"load-driven layouts are {' and '.join(DRIVEN_STYLES)} (parametric and biomech come in 7b)")
+        raise ValueError(f"load-driven layouts are {', '.join(DRIVEN_STYLES + LATTICE_STYLES)}, not {style}")
     target = safety_target()
     spec = replace(spec, driven=True)
     hi = spec.height / 3                                  # root_t's Tunable range
@@ -836,6 +871,49 @@ def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down
     return a
 
 _DRIVEN = {"gaudi": _gaudi_driven, "hitech": _hitech_driven}
+LATTICE_STYLES = ("parametric", "biomech")
+BIO_STRETCH = 1.6           # load-driven biomech: holes this much longer along the principal stress than across
+
+
+def _lattice_for_load(style: str, spec: CantileverSpec, p: Profile, print_down: str, printer: Path) -> Archetype:
+    """parametric or biomech with the lattice graded by strength: the bracket with its web solid is
+    solved (cadlib.fea.stress_field, cached in out/fea-cache; the envelope of the shelf cases), then
+    the web is cut by the stress there. biomech's cells sit over a triangulated base and stretch
+    along the principal stress, so their bars run on the load path."""
+    from cadlib import fea
+    from cadlib.export import shape_to_mesh
+    from cadlib.loads import safety_target
+
+    spec = replace(spec, driven=False)                    # driven is the bracing layouts' switch
+    if not fea.available():
+        raise RuntimeError(f"a load-driven {style} lattice is graded by FEA: install it with uv sync --group fea")
+    from cadlib.style.log import drain
+
+    earlier = drain()
+    envelope = cantilever(style, spec, p, print_down, solid_web=True, printer=printer)
+    drain()                                               # the envelope's own notes would show twice
+    for n in earlier:
+        note(n.tool, n.message, n.level)
+    g = _frame(spec, p, get_dialect(style), print_down)
+    # solved for the elevation's plane (XZ) whatever the print orientation: the field's "in the layer
+    # plane" is then the bracket's own plane, where the arm bends and the web carries it
+    field = fea.stress_field(shape_to_mesh(envelope.solid), _declared(g), p.material, "-y",
+                             cache_dir=printer.parent / "out" / "fea-cache", path=printer)
+
+    def stress(pts):
+        in_plane, _, direction = field.sample(pts)
+        return in_plane, direction
+
+    a = cantilever(style, spec, p, print_down, stress=stress, printer=printer)
+    target = safety_target(printer)
+    final = _tip_safety(a, spec, p, print_down, printer)
+    short = final < target + SAFETY_MARGIN
+    peak = float(np.percentile(field.in_plane, 99.5))   # the max sits on the load points' singularities
+    note("cantilever", f"{style}: lattice graded by the FEA stress (p99.5 {peak:.1f} MPa"
+                       f"{', shelf cases' if spec.load_along == 'shelf' else ''}); beam estimate safety ×{final:.1f} "
+                       f"(target ×{target:g})" + (": not reached, raise depth or root_t" if short else ""),
+         "warn" if short else "info")
+    return a
 
 
 # --- mounting: keyhole slots ------------------------------------------------------------------------
@@ -932,15 +1010,21 @@ def _lattice_cut(g: _Frame, elev: _Elevation, keepouts: list[Face], print_down: 
         # The field follows the web's outline: the web inset by a solid border.
         region = max(offset(elev.web, -border, kind=Kind.ARC).faces(), key=lambda f: f.area)
         plane = Plane(region)
-        field = _corner_field(g, region, plane, cell)
+        bar_max = (BIO_BAR_MAX if organic else PARAM_BAR_MAX) * g.p.min_wall_mm
         up = in_plane_up(plane, print_down)
+        if g.stress is None:
+            field, shaped = _corner_field(g, region, plane, cell), {}
+        else:
+            field = _strength_field(g, cell, bar_max, "tri" if organic else "hex")
+            shaped = {"topology": "delaunay", "stretch": BIO_STRETCH,
+                      "direction": lambda x, y, z: tuple(g.stress(np.array([[x, y, z]]))[1][0])} if organic else {}
         if organic:
             return lattice(
-                region, g.p, kind="organic", cell=cell, bar_max=BIO_BAR_MAX * g.p.min_wall_mm,
-                field=field, keepout=keepouts, up=up, seed=BIO_SEED,
+                region, g.p, kind="organic", cell=cell, bar_max=bar_max,
+                field=field, keepout=keepouts, up=up, seed=BIO_SEED, **shaped,
             )
         return lattice(
-            region, g.p, kind="hex", cell=cell, bar_max=PARAM_BAR_MAX * g.p.min_wall_mm,
+            region, g.p, kind="hex", cell=cell, bar_max=bar_max,
             field=field, keepout=keepouts, up=up,
         )
     if g.d.name == "hitech":
@@ -960,6 +1044,20 @@ def _lattice_cut(g: _Frame, elev: _Elevation, keepouts: list[Face], print_down: 
             up=in_plane_up(Plane(face), print_down),
         )
     return None
+
+
+def _strength_field(g: _Frame, cell: float, bar_max: float, kind: str):
+    """field(x, y, z): the bar a cell needs for the FEA stress there (cadlib.lattice_field), the
+    plastic's strength over the safety factor, the weaker direction when the bracket stands."""
+    from cadlib.lattice_field import stress_field_for_lattice
+    from cadlib.loads import plastic, safety_target
+
+    pl = plastic(g.p.material, g.printer)
+    if pl is None:
+        raise ValueError(f"a load-driven {g.d.name} lattice needs the strength of {g.p.material}: printer.toml has none")
+    strength = pl.xy if g.up is None else min(pl.xy, pl.z_printed)
+    return stress_field_for_lattice(lambda pts: g.stress(pts)[0], strength, safety=safety_target(g.printer), cell=cell,
+                                    bar_min=g.p.min_wall_mm, bar_max=bar_max, kind=kind)
 
 
 def _corner_field(g: _Frame, region: Face, plane: Plane, cell: float):
