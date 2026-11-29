@@ -460,7 +460,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         return 1
     print(f"== {name}: {len(pieces)} pieces, {len(plates)} plates")
     print(f"  3MF  {_rel(path)}  {path.stat().st_size / 1024:.0f} KB")
-    _write_pieces_preview(path)
+    _write_pieces_preview(path, len(plates), tuple(profile.build_volume_mm[:2]))
     if failed:
         print(f"BUILD FAILED ({elapsed:.1f} s): {', '.join(failed)} fail their checks (FAIL lines above).")
         return 1
@@ -490,9 +490,14 @@ def _add_service(report, service, hints, profile) -> None:
     check_service(report, service, hints.get("material") or profile.material, profile.material)
 
 
-def _write_pieces_preview(path: Path) -> None:
-    """The 3D preview of a pieces 3MF, read back from it so the pieces lie as on its plates."""
+def _write_pieces_preview(path: Path, plates: int = 1, bed_xy: tuple[float, float] = (256.0, 256.0)) -> None:
+    """The 3D preview of a pieces 3MF, read back from it so the pieces lie as on its plates.
+
+    Each piece is tagged with the plate whose bed area holds its centre, so the Mini App shows one
+    plate at a time (Стол 1, 2, …) instead of every plate around a single bed outline."""
     import trimesh
+
+    from cadlib.export import plate_origin
 
     try:
         loaded = trimesh.load(path, process=False)
@@ -500,7 +505,16 @@ def _write_pieces_preview(path: Path) -> None:
         print(f"  PREV skipped: {e}")
         return
     meshes = loaded.dump() if isinstance(loaded, trimesh.Scene) else [loaded]
-    _write_web_preview([(m, None, 0) for m in meshes if len(m.faces)], path.with_name(path.stem + ".preview.bin"))
+    origins = [plate_origin(i, plates, bed_xy) for i in range(plates)]
+
+    def plate_of(m) -> int:
+        if plates < 2:
+            return 0
+        cx, cy = (m.bounds[0][:2] + m.bounds[1][:2]) / 2
+        near = min(range(plates), key=lambda i: (cx - origins[i][0] - bed_xy[0] / 2) ** 2 + (cy - origins[i][1] - bed_xy[1] / 2) ** 2)
+        return near + 1
+
+    _write_web_preview([(m, None, plate_of(m)) for m in meshes if len(m.faces)], path.with_name(path.stem + ".preview.bin"))
 
 
 def _loads(module, where: str = ""):

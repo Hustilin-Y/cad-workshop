@@ -89,3 +89,13 @@ def test_old_piece_files_are_removed(tmp_path):
     other.write_text("keep", encoding="utf-8")
     assert main(["build", str(folder)]) == 0
     assert not stale.exists() and other.exists()
+
+
+def test_pieces_preview_tags_each_piece_with_its_plate(tmp_path):
+    # The Mini App shows a kit's plates one at a time only when the preview names them.
+    from cadlib.webpreview import read_preview
+
+    folder = _model(tmp_path)
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    groups = read_preview(folder / "out" / "twopiece.preview.bin")["groups"]
+    assert sorted({g["plate"] for g in groups}) == [1, 2, 3]
