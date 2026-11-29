@@ -274,12 +274,14 @@ built later from these modules on request).
   `cadlib.magnets` (nominal disc sizes, pocket tool) and a multi-size `magnet` coupon.
 - Phase 4 (materials and environment) is merged (PR Hustilin-Y/cad-workshop#6). HDT from Bambu data
   sheets, presets and the 10 °C margin approved by the owner (2026-11-28).
-- Phase 6 (mounts and joints) is built and verified in code on branch `claude/phase-6-mounts`,
-  uncommitted until the owner asks. Plan `plans/2026-11-29-mounts-joints.md`. Owner's calls
+- Phase 6 (mounts and joints) is merged (PR Hustilin-Y/cad-workshop#9). Plan `plans/2026-11-29-mounts-joints.md`. Owner's calls
   (2026-11-29): both ball sizes, the most used pad patterns, clamps both screwed and press-on/snap.
 - Phase 5 (vessel) is merged (PR Hustilin-Y/cad-workshop#8). Plan `plans/2026-11-28-vessel.md`. Owner's calls (2026-11-28): pots and
   vases only, a loose saucer and a reservoir base on a thread or bayonet with vents, the leak coupon
-  at 3, 4 and 5 lines on the 0.4 nozzle. Waiting: the leak coupon in water for 24 hours.
+  at 3, 4 and 5 lines on the 0.4 nozzle. Fix after slicing (2026-11-29, branch
+  `claude/leak-line-width`): walls are sized to the slicer's perimeters, which come in pairs, so
+  the coupon is 2, 4 and 6 perimeters (0.80, 1.61, 2.43 mm) and `watertight_lines` starts at 4.
+  Waiting: the leak coupon in water for 24 hours.
 - Phase 3 (Gridfinity) is committed. Owner's
   calls (2026-11-28): no Gridfinity parts from others, the base fits their drawers (first one inside
   525 × 296 mm: 12 × 7 cells, 6 pieces), bins are not held down, so no magnets or screws, and no

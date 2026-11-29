@@ -286,14 +286,17 @@ def test_leak_coupon_cups():
     assert len(c.body.solids()) == 3
     bb = c.body.bounding_box()
     assert bb.size.X <= P.usable_volume_mm[0] and bb.size.Y <= P.usable_volume_mm[1]
-    walls = sorted(round(vs.vessel(cp.LEAK_PROFILE, P, lines=n).wall, 2) for n in (3, 4, 5))
-    assert walls == [1.2, 1.6, 2.0]
-    assert cp.leak_labels([3.0, 4.0, 5.0]) == ["3", "4", "5"]
+    walls = sorted(round(vs.vessel(cp.LEAK_PROFILE, P, lines=n).wall, 2) for n in (2, 4, 6))
+    assert walls == [0.8, 1.61, 2.43]
+    assert cp.leak_labels([2.0, 4.0, 6.0]) == ["2", "4", "6"]
+    assert cp.FEATURES["leak"].defaults == (2.0, 6.0, 2.0)
 
 
 def test_leak_counts_must_be_whole_and_two_or_more():
     with pytest.raises(ValueError, match="whole"):
-        cp.make("leak", P, start=3, stop=4, step=0.5)
+        cp.make("leak", P, start=4, stop=5, step=0.5)
+    with pytest.raises(ValueError, match="even"):
+        cp.make("leak", P, start=3, stop=5, step=1)
     with pytest.raises(ValueError, match="2"):
         cp.make("leak", P, start=1, stop=3, step=1)
 

@@ -11,18 +11,28 @@ material = "PLA"                    # default plastic; switch to one of [materia
 max_bridge_mm = 10                  # longest bridge the style tools rely on
 
 # Nozzle profiles. min_wall = 3 perimeters; follows nozzle_mm above.
+# outer/inner_wall_line_mm: the slicer's wall line widths (Bambu Studio 02.09.01.70 system process
+# profiles "Standard @BBL P2S" for each nozzle, classic wall generator); vessel walls are sized to them.
 [nozzles."0.2"]
 min_wall_mm = 0.6
 layer_mm = 0.1
+outer_wall_line_mm = 0.22    # 0.10mm Standard @BBL P2S 0.2 nozzle
+inner_wall_line_mm = 0.22
 [nozzles."0.4"]
 min_wall_mm = 1.2
 layer_mm = 0.2
+outer_wall_line_mm = 0.42    # 0.20mm Standard @BBL P2S
+inner_wall_line_mm = 0.45
 [nozzles."0.6"]
 min_wall_mm = 1.8
 layer_mm = 0.3
+outer_wall_line_mm = 0.62    # 0.30mm Standard @BBL P2S 0.6 nozzle
+inner_wall_line_mm = 0.62
 [nozzles."0.8"]
 min_wall_mm = 2.4
 layer_mm = 0.4
+outer_wall_line_mm = 0.82    # 0.40mm Standard @BBL P2S 0.8 nozzle
+inner_wall_line_mm = 0.82
 
 [tolerances]           # starting values for a 0.4 nozzle and PLA, refined by calibration
 hole_clearance_mm = 0.2      # added to the diameter of a hole for a shaft/screw
@@ -30,7 +40,7 @@ press_fit_mm = 0.05
 slide_fit_mm = 0.3
 magnet_fit_mm = 0.05         # on a disc magnet's nominal Ø for its pocket (cadlib.magnets); magnet coupon 2026-11-28: 6x2 in PETG tight at 0.05, ideal at 0.10, minus PETG's 0.05
 thread_clearance_mm = 0.35   # on the major Ø of a printed nut; fit-test M8 rings (ISO profile): 0.25 tight, 0.4 runs well
-watertight_lines = 3         # wall lines of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it
+watertight_lines = 4         # wall lines (perimeters, an even count) of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it
 gridfinity_joint_mm = 0.1    # per joint between Gridfinity plate pieces laid in a drawer (printed pieces come out a little over size)
 
 # Per-plastic additions to the tolerances (added to [tolerances]) and hints.
