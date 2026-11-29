@@ -249,13 +249,12 @@ def leak_labels(cs: list[float]) -> list[str]:
 
 
 def _leak(cs: list[float], p: Profile, **_) -> Coupon:
-    from .vessel import MIN_LINES, vessel
+    from .vessel import check_lines, vessel
 
     for c in cs:
         if c != int(c):
-            raise ValueError(f"leak coupon: {c:g} lines, wall lines are whole numbers (use --step 1)")
-        if c < MIN_LINES:
-            raise ValueError(f"leak coupon: {c:g} lines, a wall that holds water needs at least {MIN_LINES}")
+            raise ValueError(f"leak coupon: {c:g} lines, wall lines are whole numbers (use --step 2)")
+        check_lines(int(c), "leak coupon")
     outer = 2 * LEAK_PROFILE[0][0]
     cell_w = outer + BODY_GAP
     cell_d = outer + TAB_L + BODY_GAP
@@ -283,7 +282,7 @@ FEATURES: dict[str, Feature] = {
     "slide": Feature((0.15, 0.5, 0.05), "slide_fit_mm", _pin_hole("slide"), ("d",)),
     "magnet": Feature((0.0, 0.3, 0.05), "magnet_fit_mm", _magnet, ("d", "h", "size")),
     "thread": Feature((0.2, 0.5, 0.05), "thread_clearance_mm", _thread, ("size",)),
-    "leak": Feature((3.0, 5.0, 1.0), "watertight_lines", _leak),
+    "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
 }
 
 

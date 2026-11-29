@@ -19,19 +19,37 @@ def _vol(shape):
 # --- body ---------------------------------------------------------------------
 
 
-def test_profile_key_defaults_to_three_lines():
-    assert P.watertight_lines == 3
+def test_profile_key_defaults_to_four_lines():
+    assert P.watertight_lines == 4
 
 
-def test_line_width_follows_the_nozzle():
-    assert vs.line_width(P) == pytest.approx(0.4)
-    assert vs.line_width(load_profile(nozzle=0.6)) == pytest.approx(0.6)
+def test_slicer_line_widths_in_the_profile():
+    # Bambu Studio "Standard @BBL P2S" process profiles, classic wall generator
+    assert (P.outer_wall_line_mm, P.inner_wall_line_mm) == (0.42, 0.45)
+    p6 = load_profile(nozzle=0.6)
+    assert (p6.outer_wall_line_mm, p6.inner_wall_line_mm) == (0.62, 0.62)
 
 
-def test_wall_is_lines_times_line_width():
-    assert vs.vessel(CYL, P).wall == pytest.approx(1.2)
-    assert vs.vessel(CYL, P, lines=4).wall == pytest.approx(1.6)
-    assert vs.vessel(CYL, load_profile(nozzle=0.6)).wall == pytest.approx(1.8)
+@pytest.mark.parametrize("lines,mm", [(2, 0.797), (4, 1.611), (6, 2.425)])
+def test_wall_matches_the_sliced_perimeters(lines, mm):
+    # sliced with Bambu Studio 02.09.01.70, 0.4 nozzle, 0.2 layer: these walls came out as 2, 4 and
+    # 6 perimeters exactly, while 1.20 and 2.00 got a gap fill line in the middle
+    assert vs.wall_thickness(lines, P) == pytest.approx(mm, abs=0.002)
+
+
+def test_odd_line_counts_refused():
+    with pytest.raises(ValueError, match="even"):
+        vs.wall_thickness(3, P)
+    with pytest.raises(ValueError, match="even"):
+        vs.vessel(CYL, P, lines=5)
+
+
+def test_wall_follows_the_nozzle():
+    assert vs.vessel(CYL, P).wall == pytest.approx(vs.wall_thickness(4, P))
+    p6 = load_profile(nozzle=0.6)
+    # 0.62 lines, 0.3 layer: spacing 0.62 - 0.3 (1 - pi/4)
+    s = 0.62 - 0.3 * (1 - math.pi / 4)
+    assert vs.vessel(CYL, p6).wall == pytest.approx(0.62 + 3 * s)
 
 
 def test_floor_default_and_minimum():
@@ -44,7 +62,7 @@ def test_floor_default_and_minimum():
 
 def test_cylinder_volume_matches_formula():
     v = vs.vessel(CYL, P)
-    expected = math.pi * 30**2 * 50 - math.pi * (30 - 1.2) ** 2 * (50 - v.floor)
+    expected = math.pi * 30**2 * 50 - math.pi * (30 - v.wall) ** 2 * (50 - v.floor)
     assert v.body.volume == pytest.approx(expected, rel=0.01)
     assert len(v.body.solids()) == 1 and v.body.is_valid
 

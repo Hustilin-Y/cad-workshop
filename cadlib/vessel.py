@@ -2,9 +2,10 @@
 
 `vessel(outer, p)` revolves the outer profile, a list of (r, z) points from the bottom edge to the
 rim, about Z, and hollows it out. The wall is a whole number of extrusion lines (`lines`, default
-`p.watertight_lines`), so the slicer lays only perimeters and no sparse infill between them, which
-is where water gets through. The line width is `p.min_wall_mm / 3` (printer.toml: min_wall is three
-perimeters). The floor is flat, at least `p.min_wall_mm` and five layers.
+`p.watertight_lines`), sized to the slicer's own perimeters (`wall_thickness`), so it fills the wall
+with perimeters only and no gap fill or sparse infill between them, which is where water gets
+through. The slicer (classic wall generator) lays perimeters in pairs, one around each face of the
+wall, so the count is even. The floor is flat, at least `p.min_wall_mm` and five layers.
 
 The vessel prints upright, so every part of the profile stays within 45° of vertical, in or out: a
 wall of constant thickness that leans either way overhangs on one of its faces.
@@ -24,7 +25,6 @@ from build123d import Axis, Box, Cylinder, Face, Line, Part, Polyline, Pos, Rot,
 from .config import Profile
 from .threads import external_thread_rod, internal_thread_tube, thread_height
 
-LINES_PER_MIN_WALL = 3     # printer.toml: min_wall_mm is three perimeters
 MIN_LINES = 2              # one line is never watertight
 FLOOR_LAYERS = 5           # solid layers a floor keeps at least
 MAX_LEAN_DEG = 45.0        # the profile's lean from vertical, in or out, printed without supports
@@ -69,9 +69,32 @@ class Vessel:
         return self.outer[0][0]
 
 
-def line_width(p: Profile) -> float:
-    """The extrusion line width the profile's walls are counted in."""
-    return p.min_wall_mm / LINES_PER_MIN_WALL
+def _spacing(width: float, p: Profile) -> float:
+    """Centre to centre of two touching lines: the slicer's flow spacing, width - layer (1 - pi/4)."""
+    return width - p.layer_mm * (1 - math.pi / 4)
+
+
+def check_lines(n, what: str = "vessel wall") -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or n < MIN_LINES:
+        raise ValueError(f"{what}: {n!r} lines, a wall that holds water needs at least {MIN_LINES} lines")
+    if n % 2:
+        raise ValueError(f"{what}: {n} lines, give an even count: the slicer lays the perimeters in pairs, "
+                         "one around each face, and an odd count leaves a gap fill line in the middle")
+    return n
+
+
+def wall_thickness(lines: int, p: Profile) -> float:
+    """The wall that the slicer fills with exactly `lines` perimeters (classic wall generator).
+
+    An outer line on each face, inner lines between them: the outer line's edge is the face, the
+    outer-to-inner spacing is the mean of the two spacings, inner to inner the inner spacing.
+    Checked by slicing (Bambu Studio 02.09.01.70, 0.4 nozzle): 0.797, 1.611 and 2.425 mm came out as
+    2, 4 and 6 perimeters."""
+    check_lines(lines, "wall")
+    ow, iw = p.outer_wall_line_mm, p.inner_wall_line_mm
+    if lines == 2:
+        return ow + _spacing(ow, p)
+    return ow + (_spacing(ow, p) + _spacing(iw, p)) + (lines - 3) * _spacing(iw, p)
 
 
 def default_floor(p: Profile) -> float:
@@ -167,10 +190,8 @@ def vessel(outer, p: Profile, *, spline: bool = False, lines: int | None = None,
            floor: float | None = None) -> Vessel:
     """A hollow vessel from its outer profile (r, z), bottom edge (z = 0) to rim, open at the top."""
     pts = _check_points(outer)
-    n = p.watertight_lines if lines is None else lines
-    if isinstance(n, bool) or not isinstance(n, int) or n < MIN_LINES:
-        raise ValueError(f"vessel wall: {n!r} lines, a wall that holds water needs at least {MIN_LINES} lines")
-    wall = n * line_width(p)
+    n = check_lines(p.watertight_lines if lines is None else lines)
+    wall = wall_thickness(n, p)
     least = default_floor(p)
     fl = least if floor is None else float(floor)
     if fl < least - EPS:
@@ -284,7 +305,8 @@ def saucer(v: Vessel, p: Profile, *, depth: float, room: float = 0.0, lines: int
                 + ([_r_at(list(v.outer), reach)[1]] if reach > 0 else []))
     n = p.watertight_lines if lines is None else lines
     r_in = r_pot + p.slide_fit_mm + room
-    s = vessel([(r_in + n * line_width(p), 0), (r_in + n * line_width(p), depth)], p, lines=n)
+    w = wall_thickness(check_lines(n, "saucer wall"), p)
+    s = vessel([(r_in + w, 0), (r_in + w, depth)], p, lines=n)
     return s
 
 
@@ -362,8 +384,8 @@ def reservoir(v: Vessel, p: Profile, *, depth: float, joint: str = "thread", ven
     if not (pts[1][0] == pts[0][0] and pts[1][1] >= JOINT_L - EPS):
         raise ValueError(f"reservoir: the pot's wall must be straight for its bottom {JOINT_L:g} mm "
                          "(the joint sits there); make the first profile segment vertical and that tall")
-    n = p.watertight_lines if lines is None else lines
-    wall = n * line_width(p)
+    n = check_lines(p.watertight_lines if lines is None else lines, "reservoir wall")
+    wall = wall_thickness(n, p)
     floor = default_floor(p)
     seat = depth - JOINT_L
     r = v.bottom_r

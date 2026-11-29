@@ -32,7 +32,9 @@ class Profile:
     gridfinity_joint_mm: float = 0.1  # per joint between Gridfinity plate pieces in a drawer
     clearance_add_mm: float = 0.0    # the plastic's addition, already inside the fits above
     max_bridge_mm: float = 10.0      # longest bridge the style tools rely on
-    watertight_lines: int = 3        # wall lines a vessel needs to hold water (leak coupon)
+    watertight_lines: int = 4        # wall perimeters (even) a vessel needs to hold water (leak coupon)
+    outer_wall_line_mm: float = 0.42  # the slicer's outer wall line width for this nozzle
+    inner_wall_line_mm: float = 0.45  # the slicer's inner wall line width
 
     @property
     def usable_volume_mm(self) -> tuple[float, float, float]:
@@ -91,5 +93,7 @@ def load_profile(
         gridfinity_joint_mm=float(tol.get("gridfinity_joint_mm", 0.1)) + add,
         clearance_add_mm=add,
         max_bridge_mm=float(printer.get("max_bridge_mm", 10)),
-        watertight_lines=int(tol.get("watertight_lines", 3)),
+        watertight_lines=int(tol.get("watertight_lines", 4)),
+        outer_wall_line_mm=float(nz.get("outer_wall_line_mm", nozzle * 1.05)),
+        inner_wall_line_mm=float(nz.get("inner_wall_line_mm", nozzle * 1.05)),
     )
