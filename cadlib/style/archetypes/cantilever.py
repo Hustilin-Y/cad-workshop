@@ -34,7 +34,7 @@ from cadlib.style.archetypes.types import Archetype, Load, Support, Tunable
 from cadlib.style.dialects import Dialect, edge_size, finish_extrusion, get_dialect
 from cadlib.style.lattice import LatticeCut, _segments, lattice
 from cadlib.style.log import note
-from cadlib.style.members import catenary, curved_beam, rib, truss
+from cadlib.style.members import catenary, curved_beam, rib, taper_beam, truss
 from cadlib.style.outline import Point, arch, clip_roof
 from cadlib.style.plane import in_plane_up
 
@@ -85,6 +85,7 @@ class CantileverSpec:
     screw_count: int = 2
     tip_hole: str | None = "M4"
     load_n: float = 20.0   # load hung at the tip hole, N (straight down)
+    driven: bool = False   # gaudi and hitech: bracing laid out for load_n (cadlib.structure), see cantilever_for_load
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,9 @@ def cantilever(style: str, spec: CantileverSpec, p: Profile, print_down: str = "
 
     keys = _keyholes(g)
     keepouts = [poly(_keyhole_footprint(g, k, p.min_wall_mm)) for k in keys]
-    elev = _BUILDERS[style](g)
+    if spec.driven and style not in DRIVEN_STYLES:
+        raise ValueError(f"load-driven layouts are {' and '.join(DRIVEN_STYLES)} (parametric and biomech come in 7b)")
+    elev = (_DRIVEN if spec.driven else _BUILDERS)[style](g)
     edge = min(g.edge, THIN_EDGE * elev.thin)
     if edge < g.edge:
         note("cantilever", f"{style}: edge {g.edge:.1f} mm shrunk to {edge:.1f} mm, thinnest member {elev.thin:.1f} mm", "info")
@@ -508,6 +511,243 @@ def _biomech(g: _Frame) -> _Elevation:
 
 
 _BUILDERS = {"gothic": _gothic, "gaudi": _gaudi, "hitech": _hitech, "parametric": _parametric, "biomech": _biomech}
+
+
+# --- load-driven bracing (roadmap 7a): the layout from cadlib.structure ----------------------------
+
+DRIVEN_STYLES = ("gaudi", "hitech")
+DRIVEN_NODE = 1.8          # hitech node disc / the widest bar at the node
+DRIVEN_WEB = 0.8           # the wedge between a member and the arm is filled where it narrows below this share of root_t
+TUNE_ROUNDS = 2
+STRAIGHT_BOW = 0.1         # a line of thrust bowing less than this share of the strut's width is drawn straight
+FOOT_CLEAR = 4            # a member's lower edge at the wall stays this many min_walls above the bed
+SAFETY_MARGIN = 0.05       # the safety is read off a one-decimal report line: 2.96 shows as 3.0
+
+
+def _layout_material(g: _Frame):
+    """The plastic's allowable stresses for the layout: strength over the safety factor, the
+    weaker direction when the bracket stands (its bars then cross the layers)."""
+    from cadlib.loads import plastic, safety_target
+    from cadlib.structure.layout import Material
+
+    pl = plastic(g.p.material)
+    if pl is None:
+        raise ValueError(f"a load-driven {g.d.name} bracket needs the strength of {g.p.material}: "
+                         "printer.toml has none")
+    moduli = [e for e in (pl.young_xy, pl.young_z) if e is not None]
+    if not moduli:
+        raise ValueError(f"a load-driven {g.d.name} bracket needs young_*_mpa of {g.p.material} in printer.toml")
+    sf = safety_target()
+    strength = pl.xy if g.up is None else min(pl.xy, pl.z_printed)
+    return Material(strength / sf, strength / sf, min(moduli) / sf, g.p.density_g_cm3,
+                    2 * g.p.min_wall_mm, g.spec.depth)
+
+
+def _check_widths(g: _Frame, widths: list[float]) -> None:
+    """A bar wider than the arm: the bracket is too small for its load (and OCCT's rounding fails
+    on bars that swallow their neighbours)."""
+    widest = max(widths)
+    if widest > g.t0:
+        raise ValueError(f"{g.d.name}: {g.spec.load_n:g} N needs bars {widest:.1f} mm wide, wider than the "
+                         f"{g.t0:g} mm arm: make root_t, depth or the plastic larger")
+
+
+def _into_plate(g: _Frame, centre: list[Point]) -> list[Point]:
+    """A member starting on the wall runs on into the plate along its own line: one starting on the
+    plate's face would leave a sliver where its side crosses the bed or the plate's edge."""
+    if abs(centre[-1][0]) < 1e-9 and abs(centre[0][0]) > 1e-9:
+        return list(reversed(_into_plate(g, list(reversed(centre)))))
+    (x0, z0), (x1, z1) = centre[0], centre[1]
+    if abs(x0) > 1e-9:
+        return centre
+    back = g.pt / 2
+    return [(x0 - back, z0 - back * (z1 - z0) / (x1 - x0))] + centre[1:]
+
+
+def _driven_bars(g: _Frame) -> list:
+    """The load layout's members for the dialect (cadlib.structure.layout), the arm's own left out.
+
+    gaudi's strut stands on the bed at the wall. A hitech bar's end on the wall sits high enough that
+    its whole width bears on the plate, FOOT_CLEAR walls above the bed (a thinner notch under it leaves the bed's chamfer and the rounding fighting
+    over a sliver): laid out once from the thinnest bar, then again from the members' own widths."""
+    from cadlib.structure.layout import bracket
+
+    mat = _layout_material(g)
+    clear = FOOT_CLEAR * g.p.min_wall_mm
+    foot = mat.min_width / 2 + clear
+    bars = []
+    for _ in range(2):
+        if g.d.name == "hitech":
+            bars = [b for b in bracket("truss", reach=g.R, height=g.H, foot=foot, tip=g.tip_at,
+                                       load_n=g.spec.load_n, mat=mat, top_free=True) if not b.along_top]
+        else:
+            # gaudi's strut stands on the bed at the wall, the way the proportional gaudi does: no
+            # strip of plate face left under it for the corner rounding to whittle down
+            return bracket("arch", reach=g.R, height=g.H, foot=0.0, tip=g.tip_at, load_n=g.spec.load_n, mat=mat)
+        need = foot
+        for b in bars:
+            (x0, z0), (x1, z1) = sorted([b.centre[0], b.centre[-1]])
+            if abs(x0) < 1e-9:
+                cos = (x1 - x0) / math.hypot(x1 - x0, z1 - z0)
+                need = max(need, b.widths[0] / 2 / max(cos, 0.2) + clear)
+        if need <= foot + 1e-9:
+            break
+        foot = need
+    return bars
+
+
+def _wedge(g: _Frame, centre: list[Point], widths: list[float], under, mid) -> Face | None:
+    """Fill the wedge between a member and the arm it meets at a sharp angle, from where the gap to
+    the arm's underside `under(x)` closes below DRIVEN_WEB of root_t up to the arm's middle `mid(x)`:
+    a long thin wedge of air leaves walls and roundings OCCT cannot make (a spandrel)."""
+    if centre[-1][1] < under(centre[-1][0]):
+        return None                                        # the member does not reach the arm
+    k = next((i for i, (x, z) in enumerate(centre) if under(x) - (z + widths[i] / 2) < DRIVEN_WEB * g.t0), None)
+    if k is None or k >= len(centre) - 1:
+        return None
+    # three corners: a polygon through many samples of a curved arm gives OCCT short edges to round
+    pts = [centre[k], centre[-1], (centre[k][0], mid(centre[k][0]))]
+    return poly(pts)
+
+
+def _gusset(g: _Frame, node: Point, arms: list[tuple[Point, float]]) -> Face | None:
+    """A gusset plate where two or more bars meet: the convex hull of the bars' ends, each run
+    DRIVEN_NODE of its width along the bar, kept inside the bracket's box. A hull, not a disc: two
+    bars leaving a node a few degrees apart cross their edges right at it, and a disc then grazes
+    those crossings into edges OCCT cannot round."""
+    if len(arms) < 2:
+        return None
+    from scipy.spatial import ConvexHull
+
+    pts = []
+    for other, w in arms:
+        u = np.subtract(other, node)
+        length = float(np.linalg.norm(u))
+        u /= length
+        n = np.array([-u[1], u[0]])
+        reach = min(DRIVEN_NODE * w, length / 2)
+        for d in (0.0, reach):
+            for side in (-1, 1):
+                pts.append(np.asarray(node) + d * u + side * w / 2 * n)
+    pts = np.array(pts)
+    lo = np.array([-g.pt / 2, g.p.min_wall_mm])                  # stay inside the plate and off the bed
+    hi = np.array([g.R, g.H - g.p.min_wall_mm])
+    pts = np.clip(pts, lo, hi)
+    hull = pts[ConvexHull(pts).vertices]
+    return poly([tuple(map(float, q)) for q in hull])
+
+
+def _hitech_driven(g: _Frame) -> _Elevation:
+    """hitech with the least-volume truss for the tip load: straight bars sized by their forces,
+    a disc at every node, the arm as the top chord."""
+    bars = _driven_bars(g)                               # the arm is the top chord, not among them
+    _check_widths(g, [w for b in bars for w in b.widths])
+    parts, ends = [], {}
+    under = lambda x: g.H - g.arm_t(x)                     # noqa: E731
+    mid = lambda x: g.H - g.arm_t(x) / 2                   # noqa: E731
+    for b in bars:
+        a, e = b.centre[0], b.centre[-1]
+        if a[1] > e[1]:
+            a, e = e, a                                    # low end first
+        line = [(a[0] + (e[0] - a[0]) * t, a[1] + (e[1] - a[1]) * t) for t in np.linspace(0, 1, 17)]
+        w = b.widths[0]
+        start = _into_plate(g, line)
+        parts.append(taper_beam(start[0], start[-1], w, w, p=g.p))
+        web = _wedge(g, line, [w] * len(line), under, mid)
+        if web is not None:
+            parts.append(web)
+        for pt, other in ((a, e), (e, a)):
+            key = (round(pt[0], 6), round(pt[1], 6))
+            ends.setdefault(key, []).append((other, w))
+    plates = [gusset for node, arms in ends.items() if (gusset := _gusset(g, node, arms)) is not None]
+    solid = _trim(fuse([_plate(g), _arm(g), *parts, *plates, *_eye(g)]), g)
+    note("cantilever", f"hitech: {len(bars)} bar{'' if len(bars) == 1 else 's'} from the load layout, widths "
+                       f"{min(min(b.widths) for b in bars):.1f}-{max(max(b.widths) for b in bars):.1f} mm", "info")
+    return _Elevation(solid, min(g.pt, g.tip_t, *(min(b.widths) for b in bars)))
+
+
+def _gaudi_driven(g: _Frame) -> _Elevation:
+    """gaudi with the strut on the line of thrust from the wall's foot to the tip, as wide as its
+    force needs at each point."""
+    (bar,) = _driven_bars(g)
+    _check_widths(g, bar.widths)
+    centre = [(float(x), float(z)) for x, z in bar.centre]
+    widths = list(bar.widths)
+    (xa, za), (xb, zb) = centre[0], centre[-1]
+    bow = max(abs(z - (za + (zb - za) * (x - xa) / (xb - xa))) for x, z in centre)
+    if bow < STRAIGHT_BOW * max(widths):
+        # a tip load's line of thrust is straight: a straight strut, no spline edges for OCCT to round
+        ends = _into_plate(g, [centre[0], centre[-1]])
+        strut = taper_beam(ends[0], ends[-1], max(widths), max(widths), p=g.p)
+    else:
+        strut = curved_beam(_into_plate(g, centre), widths, p=g.p)
+    parts = [_gaudi_arm(g), strut]
+    web = _wedge(g, centre, widths, lambda x: _gaudi_top(g, x) - g.arm_t(x), lambda x: _gaudi_arm_centre(g, x))
+    if web is not None:
+        parts.append(web)
+    plate = poly([(-g.pt, 0), (0, 0), (0, g.H - g.t0 / 2), (-g.pt, g.H - g.t0 / 2)])
+    solid = _trim(fuse([plate, *parts, *_eye(g)]), g)
+    note("cantilever", f"gaudi: strut on the line of thrust, {-bar.force:.0f} N, "
+                       f"{min(bar.widths):.1f}-{max(bar.widths):.1f} mm wide", "info")
+    return _Elevation(solid, min(g.pt, g.tip_t, min(bar.widths)))
+
+
+def _tip_safety(a: Archetype, spec: CantileverSpec, p: Profile, print_down: str) -> float:
+    """The beam estimate's safety factor of the built bracket under its tip load."""
+    from types import SimpleNamespace
+
+    from cadlib.checks import Report
+    from cadlib.export import shape_to_mesh
+    from cadlib.loads import check_loads, loads_of
+
+    (load,) = a.loads
+    declared = loads_of(SimpleNamespace(LOADS=[{"n": spec.load_n, "at": load.point, "dir": "-z", "class": "short"}],
+                                        SUPPORT="-x"))
+    r = Report()
+    check_loads(r, declared, shape_to_mesh(a.solid), p.material, print_down, layer=p.layer_mm)
+    msg = next(c.message for c in r.checks if c.name == "Load")
+    return float(msg.split("safety ×")[1].split(" ")[0]) if "safety ×" in msg else math.inf
+
+
+def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down: str = "-y") -> Archetype:
+    """A load-driven gaudi or hitech bracket for spec.load_n at the tip: the bracing from the layout,
+    then the arm's root_t raised (TUNE_ROUNDS times at most, within its Tunable) until the beam
+    estimate reaches the safety factor. The final safety goes into the style notes."""
+    from cadlib.loads import safety_target
+
+    if style not in DRIVEN_STYLES:
+        raise ValueError(f"load-driven layouts are {' and '.join(DRIVEN_STYLES)} (parametric and biomech come in 7b)")
+    target = safety_target()
+    spec = replace(spec, driven=True)
+    hi = spec.height / 3                                  # root_t's Tunable range
+    for _ in range(3):                                    # an arm at least as wide as its widest bar
+        g = _frame(spec, p, get_dialect(style), print_down)
+        widest = max(w for b in _driven_bars(g) for w in b.widths)
+        if widest <= spec.root_t or spec.root_t >= hi - 1e-6:
+            break
+        grown = min(hi, widest * 1.1)
+        note("cantilever", f"{style}: {spec.load_n:g} N needs {widest:.1f} mm bars, root_t {spec.root_t:.1f} → "
+                           f"{grown:.1f} mm", "info")
+        spec = replace(spec, root_t=grown)
+    a = cantilever(style, spec, p, print_down)
+    for _ in range(TUNE_ROUNDS):
+        factor = _tip_safety(a, spec, p, print_down)
+        tun = a.tunables["root_t"]
+        if factor >= target + SAFETY_MARGIN or spec.root_t >= tun.hi - 1e-6:
+            break
+        grown = min(tun.hi, spec.root_t * math.sqrt(target / factor) * 1.05)   # σ falls with t²
+        note("cantilever", f"{style}: safety ×{factor:.1f} under {spec.load_n:g} N, root_t "
+                           f"{spec.root_t:.1f} → {grown:.1f} mm", "info")
+        spec = replace(spec, root_t=grown)
+        a = cantilever(style, spec, p, print_down)
+    final = _tip_safety(a, spec, p, print_down)
+    short = final < target + SAFETY_MARGIN
+    note("cantilever", f"{style}: beam estimate safety ×{final:.1f} (target ×{target:g}) with root_t "
+                       f"{spec.root_t:.1f} mm" + (": not reached, raise depth or root_t, or take a stronger "
+                                                  "plastic" if short else ""), "warn" if short else "info")
+    return a
+
+_DRIVEN = {"gaudi": _gaudi_driven, "hitech": _hitech_driven}
 
 
 # --- mounting: keyhole slots ------------------------------------------------------------------------

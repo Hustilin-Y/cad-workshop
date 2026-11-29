@@ -13,16 +13,20 @@ into the `printer.toml` key the build names at the end.
 | `magnet` | your magnets: one strip per `--size` (nominal DxH, default 5x4, 6x2, 10x3), or one measured `--d`/`--h` | 0.0 to 0.3 by 0.05 | `magnet_fit_mm` |
 | `thread` | a real bolt of `--size`: M6, M8 (default), M10, M12 | 0.2 to 0.5 by 0.05 | `thread_clearance_mm` |
 | `leak` | water, 24 hours on a paper towel (cups with walls of 2, 4, 6 perimeters, even counts only; print with the `watertight` goal) | 2 to 6 by 2 | `watertight_lines` |
+| `bend` | a bucket of water hung from a rider at mid-span, the bar on two supports 64 mm apart (five 10 x 4 bars and two riders; `--series A` lying, `B` standing, `C` solid lying) | no range | `[materials.<plastic>]`: `k_z_asprinted` from B, the as-printed strength from A and C |
 
 Options: `--from`, `--to`, `--step` change the range, `--nozzle`, `--material` the profile,
 `--print-ready` writes the print manifest for bambu-mcp. A coupon printed in another plastic than
 PLA: `[tolerances]` hold the PLA values and each plastic adds its `clearance_add_mm`, so the build
-tells you what to subtract. Printed threads below M6 don't build yet. Examples:
+tells you what to subtract. Printed threads below M6 don't build yet. The `bend` coupon has no range:
+its text gives the break load the current data predict and how to turn the measured loads into a
+factor (the series minimum or mean − 2·s, never the mean). Examples:
 
 ```bash
 uv run cad.py coupon magnet
 uv run cad.py coupon magnet --size 8x2,8x3
 uv run cad.py coupon thread --size M6 --from 0.25 --to 0.45
+uv run cad.py coupon bend --material petg --series B
 ```
 
 ## Results

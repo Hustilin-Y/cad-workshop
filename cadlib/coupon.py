@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
-from build123d import Box, Cylinder, Part, Pos, extrude
+from build123d import Align, Box, Cylinder, Part, Pos, Rot, extrude
 
 from .config import Profile
 from .magnets import Magnet, magnet, pocket_depth
@@ -48,7 +48,9 @@ class Coupon:
     key: str           # the printer.toml key the result goes to
     how_to: str        # how to try the samples and read the result
     whole: bool = False                  # the values are counts, no plastic correction applies
-    goal: object = ("fit", "cheap")      # PRINT_HINTS goal for printing it
+    goal: object = ("fit", "cheap")      # PRINT_HINTS goal for printing it (None: no goal)
+    hints: dict | None = None            # more PRINT_HINTS (infill, brim)
+    goes_into: str = ""                  # where the result goes, when it is not a [tolerances] key
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,8 @@ class Feature:
     defaults: tuple[float, float, float]   # from, to, step on the diameter, mm
     key: str
     build: Callable[..., Coupon]
-    options: tuple[str, ...] = ()          # the options this feature takes (d, h, size)
+    options: tuple[str, ...] = ()          # the options this feature takes (d, h, size, series)
+    stepped: bool = True                   # False: no value series, --from/--to/--step are refused
 
 
 def values(start: float, stop: float, step: float) -> list[float]:
@@ -276,6 +279,119 @@ def _leak(cs: list[float], p: Profile, **_) -> Coupon:
                   "needs a look, not more lines.", whole=True, goal="watertight")
 
 
+# --- bend: three-point bending bars, a bucket of water at mid-span --------------------------------
+
+BEND_BARS = 5          # bars per series: k is the series minimum or mean - 2 s, five give a usable s
+BEND_W = 10.0          # bar width b, mm
+BEND_H = 4.0           # bar depth h (the bending depth), mm
+BEND_SPAN = 64.0       # support span L, mm
+BEND_OVER = 8.0        # bar beyond each support
+BEND_MARK_W = 0.6      # span marks: grooves on the side faces around mid-depth only (the neutral axis)
+BEND_MARK_DEPTH = 0.4
+BEND_MARK_H = 2.0
+RIDER_WALL = 3.0       # the rider: a ring around the bar at mid-span with an eye for the bucket's hook
+RIDER_T = 6.0
+RIDER_PLAY = 1.0
+RIDER_EYE = 6.0
+BEND_SERIES = {
+    "A": "bar lying, strength goal: the strength along the layers as printed",
+    "B": "bar standing, strength goal: the strength across the layers as printed (k_z_asprinted)",
+    "C": "bar lying, solid (100% infill): splits the shell from the infill, checks the data sheet",
+}
+
+
+def _bend_z() -> float:
+    return BEND_W * BEND_H ** 2 / 6
+
+
+def bend_prediction(p: Profile, series: str) -> float:
+    """The break load in N the current printer.toml data predict: F = 4 σ Z / L."""
+    from .loads import plastic
+
+    pl = plastic(p.material)
+    if pl is None:
+        raise ValueError(f"bend coupon: {p.material} has no tensile strength in printer.toml, "
+                         "a flexible plastic is not a beam")
+    sigma = pl.z_printed if series == "B" else pl.xy
+    return 4 * sigma * _bend_z() / BEND_SPAN
+
+
+def _bend_bar(series: str, p: Profile) -> Part:
+    length = BEND_SPAN + 2 * BEND_OVER
+    bar = Box(length, BEND_W, BEND_H, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    for x in (-BEND_SPAN / 2, 0.0, BEND_SPAN / 2):
+        for side in (-1, 1):
+            y = side * (BEND_W / 2 - BEND_MARK_DEPTH / 2 + 0.01)
+            bar -= Pos(x, y, BEND_H / 2) * Box(BEND_MARK_W, BEND_MARK_DEPTH + 0.02, BEND_MARK_H)
+    if series != "B":       # the letter on top, beyond a support where nothing bends
+        x = length / 2 - BEND_OVER / 2
+        bar += extrude(Pos(x, 0, BEND_H) * label(series, LABEL_SIZE), amount=_relief(p))
+        return bar
+    bar = Rot(0, -90, 0) * bar          # standing: the length along Z, the depth along X
+    bb = bar.bounding_box()
+    return Pos(-bb.center().X, -bb.center().Y, -bb.min.Z) * bar
+
+
+def _rider() -> Part:
+    inner_w, inner_h = BEND_W + RIDER_PLAY, BEND_H + RIDER_PLAY
+    outer_w, outer_h = inner_w + 2 * RIDER_WALL, inner_h + 2 * RIDER_WALL
+    ring = Box(outer_w, outer_h, RIDER_T, align=(Align.CENTER, Align.MIN, Align.MIN))
+    ring -= Pos(0, RIDER_WALL, -1) * Box(inner_w, inner_h, RIDER_T + 2, align=(Align.CENTER, Align.MIN, Align.MIN))
+    eye_l = RIDER_EYE + 2 * RIDER_WALL
+    ring += Pos(0, -eye_l / 2, RIDER_T / 2) * Box(eye_l, eye_l, RIDER_T)
+    ring -= Pos(0, -eye_l / 2, RIDER_T / 2) * Cylinder(RIDER_EYE / 2, RIDER_T + 2)
+    return ring
+
+
+def _bend(cs: list[float], p: Profile, series: str = "A", **_) -> Coupon:
+    from .loads import plastic
+
+    key = str(series).upper()
+    if key not in BEND_SERIES:
+        raise ValueError(f"bend coupon: series {series!r}, there are {', '.join(BEND_SERIES)} "
+                         "(D and E are readings of A and B, not prints)")
+    f_pred = bend_prediction(p, key)
+    pitch_y = BEND_W + BODY_GAP
+    placed = [Pos(0, (i - (BEND_BARS - 1) / 2) * pitch_y, 0) * _bend_bar(key, p) for i in range(BEND_BARS)]
+    y_last = (BEND_BARS - 1) / 2 * pitch_y + BEND_W / 2
+    for i in range(2):
+        rider = _rider()
+        rb = rider.bounding_box()
+        x = (i - 0.5) * (rb.size.X + BODY_GAP)
+        placed.append(Pos(x - rb.center().X, y_last + BODY_GAP - rb.min.Y, 0) * rider)
+    body = placed[0]
+    for b in placed[1:]:
+        body += b
+    pl = plastic(p.material)
+    if key == "B":
+        sheet = 4 * pl.z * _bend_z() / BEND_SPAN
+        compute = (f"k_z_asprinted = F_measured / {sheet:.0f} N (the prediction from the data sheet's "
+                   f"{pl.z:g} MPa, without today's factor)")
+        goes = f"[materials.{p.material}] k_z_asprinted in printer.toml (tell me the loads, I'll write it)"
+    elif key == "A":
+        compute = f"k_xy = F_measured / {f_pred:.0f} N: below 1 the prints are weaker than the data sheet"
+        goes = f"[materials.{p.material}] as the strength along the layers as printed (tell me the loads)"
+    else:
+        compute = (f"k_solid = F_measured / {f_pred:.0f} N; series A against C tells the shell from the "
+                   "infill (at 10 x 4 the strength goal's walls fill most of the bar, so expect them close)")
+        goes = f"[materials.{p.material}] next to series A (tell me the loads)"
+    how_to = (
+        f"Series {key}: {BEND_SERIES[key]}. Rest each bar on two supports {BEND_SPAN:g} mm apart (the outer "
+        f"grooves on the sides), slide a rider to the middle groove and hang a bucket on its eye. Add water "
+        f"slowly until the bar breaks, then weigh bucket, water and rider. The current data predict "
+        f"{f_pred:.0f} N ({f_pred / 9.81:.1f} kg) in {p.material}. Measure each bar's width b and depth h "
+        f"with a caliper first: σ = 3 F L / (2 b h²) with F = kg × 9.81. {compute}. Take k per bar, then the "
+        f"series minimum, or mean − 2·s over the five, never the mean. "
+        f"Series D (stiffness for FEA): before breaking an A or B bar, hang 20–30% of the predicted load "
+        f"and measure the sag y at mid-span against a straight edge: E = F L³ / (48 y I), I = b h³ / 12. "
+        f"Series E: weigh every bar and compare with the slicer's estimate (under-extrusion). "
+        f"Write down the plastic, colour and spool date with the result.")
+    return Coupon(f"coupon-bend-{key.lower()}", body, BEND_BARS + 2, "", how_to, whole=True,
+                  goal=None if key == "C" else "strength",
+                  hints={"infill_pct": 100} if key == "C" else {"brim": "outer"} if key == "B" else None,
+                  goes_into=goes)
+
+
 FEATURES: dict[str, Feature] = {
     "hole": Feature((0.0, 0.5, 0.1), "hole_clearance_mm", _hole, ("d",)),
     "press": Feature((0.0, 0.25, 0.05), "press_fit_mm", _pin_hole("press"), ("d",)),
@@ -283,6 +399,7 @@ FEATURES: dict[str, Feature] = {
     "magnet": Feature((0.0, 0.3, 0.05), "magnet_fit_mm", _magnet, ("d", "h", "size")),
     "thread": Feature((0.2, 0.5, 0.05), "thread_clearance_mm", _thread, ("size",)),
     "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
+    "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False),
 }
 
 
@@ -292,6 +409,8 @@ def make(feature: str, p: Profile, *, start: float | None = None, stop: float | 
     if feature not in FEATURES:
         raise ValueError(f"no coupon {feature!r}, there are: {', '.join(FEATURES)}")
     f = FEATURES[feature]
+    if not f.stepped and any(v is not None for v in (start, stop, step)):
+        raise ValueError(f"the {feature} coupon has no value series: --from, --to and --step don't apply")
     lo, hi, st = f.defaults
     cs = values(lo if start is None else start, hi if stop is None else stop, st if step is None else step)
     opts = {k: v for k, v in opts.items() if v is not None}
