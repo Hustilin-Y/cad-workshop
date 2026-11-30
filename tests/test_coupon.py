@@ -379,3 +379,41 @@ def test_cli_builds_bend(workshop, capsys):
     assert "FAIL" not in out and "k_z_asprinted" in out
     assert "[tolerances]" not in out
     assert (workshop / "calibration" / "coupons" / "out" / "coupon-bend-b.3mf").stat().st_size > 0
+
+
+# --- shaft (phase 8) -----------------------------------------------------------------------------
+
+
+def test_shaft_coupon_steps_the_bores():
+    c = cp.make("shaft", P, size="nema17-5d")
+    assert c.name == "coupon-shaft-nema17-5d" and c.key == "press_fit_mm" and c.bodies == 1
+    assert len(c.body.solids()) == 1
+    assert cp.FEATURES["shaft"].defaults == (0.0, 0.45, 0.05)
+    assert "flat" in c.how_to and "slide_fit_mm" in c.how_to
+    # one bore per step, each wider than the last
+    mesh = shape_to_mesh(c.body)
+    loops = section_loops(mesh, "z", cp.SHAFT_PLATE_T / 2)
+    widths = sorted(float(np.ptp(lp[:, 0])) for lp in loops)[:-1]
+    assert len(widths) == 10 and widths == sorted(widths)
+
+
+def test_shaft_coupon_defaults_and_unknown_sizes():
+    assert cp.make("shaft", P).name == "coupon-shaft-pot-6d"
+    with pytest.raises(ValueError, match="nema17-5d"):
+        cp.make("shaft", P, size="nema23")
+
+
+def test_cli_builds_shaft(workshop, capsys):
+    from cad import main
+
+    assert main(["coupon", "shaft", "--size", "square-8"]) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" not in out and "press_fit_mm" in out
+    assert (workshop / "calibration" / "coupons" / "out" / "coupon-shaft-square-8.3mf").stat().st_size > 0
+
+
+def test_shaft_coupon_reaches_past_the_slide_fit():
+    lo, hi, _ = cp.FEATURES["shaft"].defaults
+    assert hi > P.slide_fit_mm + 0.1
+    c = cp.make("shaft", P, size="square-8")
+    assert "press_fit_mm" in c.goes_into and "slide_fit_mm" in c.goes_into

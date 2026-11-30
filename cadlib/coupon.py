@@ -392,6 +392,35 @@ def _bend(cs: list[float], p: Profile, series: str = "A", **_) -> Coupon:
                   goes_into=goes)
 
 
+# --- shaft: bores for a real shaft, stepped --------------------------------------------------------
+
+SHAFT_PLATE_T = 6.0    # plate thickness for shaft bores: a knob's usual grip on its shaft
+
+
+def _shaft(cs: list[float], p: Profile, size: str = "pot-6d", **_) -> Coupon:
+    from .shafts import LEAD_IN, bore, shaft
+
+    s = shaft(size)
+    widest = (s.d + max(cs) + 2 * LEAD_IN) * (math.sqrt(2) if s.kind == "square" else 1.0)
+    cell_w = max(widest, 2 * LABEL_SIZE) + 2 * GAP
+    cell_d = widest + LABEL_GAP + LABEL_SIZE + 2 * GAP
+    xy = _grid(len(cs), cell_w, cell_d, p)
+    hole_y = (cell_d - 2 * GAP) / 2 - widest / 2
+    label_y = hole_y - widest / 2 - LABEL_GAP - LABEL_SIZE / 2
+    body = _plate(xy, cell_w, cell_d, SHAFT_PLATE_T)
+    body -= [Pos(x, y + hole_y, SHAFT_PLATE_T) * bore(s, p, SHAFT_PLATE_T + 1, c=c) for c, (x, y) in zip(cs, xy)]
+    body += _labels(cs, [(x, y + label_y) for x, y in xy], SHAFT_PLATE_T, p)
+    lined = " with the flat lined up" if s.kind == "d" else ""
+    return Coupon(f"coupon-shaft-{s.name}", body, 1, "press_fit_mm",
+                  f"Push the real {s.name} shaft ({s.source}) into each bore{lined}. The smallest c where it "
+                  "goes in with a firm push and holds by itself is the press fit (press_fit_mm, for knobs); "
+                  "the one where it slides in by hand with almost no play is the slide fit (slide_fit_mm, "
+                  "for hubs with a set screw). Tell me both: if they differ from the round pins' fits, the "
+                  "shafts get their own keys.",
+                  goes_into="[tolerances] press_fit_mm and slide_fit_mm in printer.toml, or keys of the shafts' "
+                            "own if they differ from the round pins' (tell me the c of each)")
+
+
 FEATURES: dict[str, Feature] = {
     "hole": Feature((0.0, 0.5, 0.1), "hole_clearance_mm", _hole, ("d",)),
     "press": Feature((0.0, 0.25, 0.05), "press_fit_mm", _pin_hole("press"), ("d",)),
@@ -400,6 +429,7 @@ FEATURES: dict[str, Feature] = {
     "thread": Feature((0.2, 0.5, 0.05), "thread_clearance_mm", _thread, ("size",)),
     "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
     "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False),
+    "shaft": Feature((0.0, 0.45, 0.05), "press_fit_mm", _shaft, ("size",)),
 }
 
 
