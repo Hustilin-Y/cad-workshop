@@ -14,6 +14,7 @@ into the `printer.toml` key the build names at the end.
 | `thread` | a real bolt of `--size`: M6, M8 (default), M10, M12 | 0.2 to 0.5 by 0.05 | `thread_clearance_mm` |
 | `leak` | water, 24 hours on a paper towel (cups with walls of 2, 4, 6 perimeters, even counts only; print with the `watertight` goal) | 2 to 6 by 2 | `watertight_lines` |
 | `shaft` | the real shaft of `--size` (a `cadlib.shafts` name: pot-6d, pot-6k18, nema17-5d, n20-3d, square-8), the flat lined up | 0.0 to 0.45 by 0.05 | `press_fit_mm` (pressed on), `slide_fit_mm` (slides in) |
+| `snap` | your thumb: press each arm's tip to the post beside it, 20 times (opened often) or once and hold (assembled once) | 1 to 4% strain by 0.5 | `[materials.<plastic>]` `snap_strain_repeat` / `snap_strain_once`, as a fraction |
 | `bend` | a bucket of water hung from a rider at mid-span, the bar on two supports 64 mm apart (five 10 x 4 bars and two riders; `--series A` lying, `B` standing, `C` solid lying) | no range | `[materials.<plastic>]`: `k_z_asprinted` from B, the as-printed strength from A and C |
 
 Options: `--from`, `--to`, `--step` change the range, `--nozzle`, `--material` the profile,

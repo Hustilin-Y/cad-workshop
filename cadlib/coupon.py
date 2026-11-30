@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
-from build123d import Align, Box, Cylinder, Part, Pos, Rot, extrude
+from build123d import Align, Box, Cylinder, Part, Polygon, Pos, Rectangle, Rot, extrude
 
 from .config import Profile
 from .magnets import Magnet, magnet, pocket_depth
@@ -421,6 +421,66 @@ def _shaft(cs: list[float], p: Profile, size: str = "pot-6d", **_) -> Coupon:
                             "own if they differ from the round pins' (tell me the c of each)")
 
 
+# --- snap: arms bent to a stop post at stepped strain -------------------------------------------
+
+SNAP_ARM_L = 12.0      # arm length, mm
+SNAP_ARM_H = 2.4       # root thickness, tapering to half at the tip (cadlib.snaps), mm
+SNAP_WIDTH = 5.0       # the arms' width: the coupon's height on the bed, mm
+SNAP_POST_W = 3.0      # stop post thickness, mm
+SNAP_POST_L = 1.5      # how far the post reaches back over the tip, mm
+SNAP_FRAME = 4.0       # root bar beside the labels, far rail and side rails, mm
+SNAP_ROOT = 9.0        # root bar width: room for the labels
+SNAP_GAP = 2.0         # air between a post and the next arm, and round the frame's inside
+
+
+def snap_deflection(pct: float) -> float:
+    """The tip deflection that strains the coupon's tapered arm to pct percent (Bayer)."""
+    from .snaps import K_TAPERED
+
+    return pct / 100 * K_TAPERED * SNAP_ARM_L ** 2 / SNAP_ARM_H
+
+
+def _snap(cs: list[float], p: Profile, **_) -> Coupon:
+    from .snaps import root_fillets
+
+    if SNAP_ARM_H / 2 < p.min_wall_mm:
+        raise ValueError(f"the snap coupon's arm tip ({SNAP_ARM_H / 2:g} mm) is under min_wall on this nozzle")
+    l, h = SNAP_ARM_L, SNAP_ARM_H
+    ys = [snap_deflection(c) for c in cs]
+    pitch = h + max(ys) + SNAP_POST_W + SNAP_GAP
+    x_rail = l + SNAP_GAP
+    parts, label_y = [], []
+    for i, (c, y) in enumerate(zip(cs, ys)):
+        y0 = i * pitch
+        parts.append(Polygon((0.0, y0), (l, y0), (l, y0 + h / 2), (0.0, y0 + h), align=None))
+        parts += [Pos(0, y0) * f for f in root_fillets(h, -(h / 2) / l)]     # as cadlib.snaps roots its arms
+        post_y = y0 + h / 2 + y
+        parts.append(Pos((l - SNAP_POST_L + x_rail) / 2, post_y + SNAP_POST_W / 2)
+                     * Rectangle(x_rail - (l - SNAP_POST_L), SNAP_POST_W))
+        label_y.append(y0 + h / 2)
+    y_lo = -SNAP_GAP - SNAP_FRAME
+    y_hi = (len(cs) - 1) * pitch + h + max(ys) + SNAP_POST_W + SNAP_GAP + SNAP_FRAME
+    x_lo, x_hi = -SNAP_ROOT, x_rail + SNAP_FRAME
+    parts.append(Pos(x_lo / 2, (y_lo + y_hi) / 2) * Rectangle(-x_lo, y_hi - y_lo))                 # root bar
+    parts.append(Pos((x_rail + x_hi) / 2, (y_lo + y_hi) / 2) * Rectangle(x_hi - x_rail, y_hi - y_lo))  # far rail
+    for y_side in (y_lo + SNAP_FRAME / 2, y_hi - SNAP_FRAME / 2):                                  # side rails
+        parts.append(Pos((x_lo + x_hi) / 2, y_side) * Rectangle(x_hi - x_lo, SNAP_FRAME))
+    face = parts[0]
+    for f in parts[1:]:
+        face = face + f
+    body = extrude(face, amount=SNAP_WIDTH)
+    for c, y in zip(cs, label_y):
+        body += extrude(Pos(x_lo / 2, y, SNAP_WIDTH) * label(f"{c:g}", LABEL_SIZE * 0.8), amount=_relief(p))
+    return Coupon("coupon-snap", body, 1, "",
+                  f"Each arm is labelled with the strain (%) its root takes when its tip touches the post beside it "
+                  f"({SNAP_ARM_L:g} mm arms, {SNAP_ARM_H:g} mm at the root tapering to half, as cadlib.snaps makes "
+                  "them, root fillets included). For snaps opened often: press every tip to its post and let go 20 times. The largest "
+                  "strain whose root shows no white mark or crack goes into snap_strain_repeat. For snaps assembled "
+                  "once: press each tip to its post once and hold it a minute; the largest clean one goes into "
+                  "snap_strain_once. Write it as a fraction (2.5 → 0.025).", whole=True, goal="fit",
+                  goes_into=f"[materials.{p.material}] snap_strain_repeat or snap_strain_once in printer.toml")
+
+
 FEATURES: dict[str, Feature] = {
     "hole": Feature((0.0, 0.5, 0.1), "hole_clearance_mm", _hole, ("d",)),
     "press": Feature((0.0, 0.25, 0.05), "press_fit_mm", _pin_hole("press"), ("d",)),
@@ -430,6 +490,7 @@ FEATURES: dict[str, Feature] = {
     "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
     "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False),
     "shaft": Feature((0.0, 0.45, 0.05), "press_fit_mm", _shaft, ("size",)),
+    "snap": Feature((1.0, 4.0, 0.5), "", _snap),
 }
 
 
