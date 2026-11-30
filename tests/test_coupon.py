@@ -417,3 +417,47 @@ def test_shaft_coupon_reaches_past_the_slide_fit():
     assert hi > P.slide_fit_mm + 0.1
     c = cp.make("shaft", P, size="square-8")
     assert "press_fit_mm" in c.goes_into and "slide_fit_mm" in c.goes_into
+
+
+# --- snap (phase 9) ------------------------------------------------------------------------------
+
+
+def test_snap_coupon_posts_sit_at_each_arms_deflection():
+    from cadlib import snaps as sn
+
+    c = cp.make("snap", P)
+    assert c.name == "coupon-snap" and c.bodies == 1 and len(c.body.solids()) == 1
+    assert cp.FEATURES["snap"].defaults == (1.0, 4.0, 0.5)
+    assert "snap_strain_repeat" in c.goes_into and "20" in c.how_to
+    for pct in (1.0, 2.5, 4.0):
+        arm = sn.Arm(cp.SNAP_ARM_L, cp.SNAP_WIDTH, cp.SNAP_ARM_H, cp.snap_deflection(pct))
+        assert sn.strain(arm) == pytest.approx(pct / 100)
+
+
+def test_snap_coupon_gap_to_the_post():
+    from build123d import Vector
+
+    c = cp.make("snap", P, start=2.0, stop=2.0, step=1.0)
+    y = cp.snap_deflection(2.0)
+    tip = cp.SNAP_ARM_H / 2
+    probe_x = cp.SNAP_ARM_L - 0.5
+    assert not c.body.is_inside(Vector(probe_x, tip + y - 0.05, cp.SNAP_WIDTH / 2))    # air up to the post
+    assert c.body.is_inside(Vector(probe_x, tip + y + 0.1, cp.SNAP_WIDTH / 2))         # then the post
+
+
+def test_cli_builds_snap(workshop, capsys):
+    from cad import main
+
+    assert main(["coupon", "snap", "--material", "petg"]) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" not in out and "snap_strain_repeat" in out
+    assert (workshop / "calibration" / "coupons" / "out" / "coupon-snap.3mf").stat().st_size > 0
+
+
+def test_snap_coupon_arms_have_the_root_fillets():
+    from build123d import Vector
+
+    c = cp.make("snap", P, start=2.0, stop=2.0, step=1.0)
+    h = cp.SNAP_ARM_H
+    assert c.body.is_inside(Vector(0.05, h + 0.05, cp.SNAP_WIDTH / 2))
+    assert c.body.is_inside(Vector(0.05, -0.05, cp.SNAP_WIDTH / 2))
