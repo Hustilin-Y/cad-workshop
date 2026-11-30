@@ -282,6 +282,13 @@ built later from these modules on request).
 
 ## Status
 
+- Phases 7a and 7b (load-driven structure) are merged (PRs Hustilin-Y/cad-workshop#12, #13, #15):
+  load classes, the printed shell, FEA on request with load cases, the bend coupon, truss and
+  funicular layouts for hitech and gaudi (tip and shelf), stress-graded parametric and biomech
+  lattices. Waiting: the bend coupon prints (PETG first).
+- Phase 8 (shafts) is committed on branch `claude/phase-8-shafts` (`plans/2026-11-29-shafts.md`): standard
+  shafts from data sheets (owner's call 2026-11-29: none in use yet), bores, printed stubs, the
+  `shaft` coupon. Waiting: the shaft coupon prints once the owner has a real shaft.
 - Phase 1 (openGrid and Multiconnect) is committed and checked in print (2026-11-28, PETG, 0.4
   nozzle): the slot piece and the snap tile fit the official board, snap and connector, no change.
 - Phase 2 (coupon generator) is committed. Thread coupons cover M6 to M12 (see 11a). After it:

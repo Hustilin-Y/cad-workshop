@@ -9,7 +9,7 @@
   orient <path>     best sides to print on, with PNGs and a PRINT_DOWN line
   build --all       build every part, remix and the calibration; one line each
   kit <folder>      every part of a set in one 3MF, a plate each, as <folder>/kit.py lists them
-  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend (calibration/coupons/out/)
+  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend, shaft (calibration/coupons/out/)
 """
 
 from __future__ import annotations
@@ -118,13 +118,14 @@ def _parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("coupon", help="a calibration coupon: a labelled step series of one fit")
-    p.add_argument("feature", help="hole, press, slide, magnet, thread, leak, bend")
+    p.add_argument("feature", help="hole, press, slide, magnet, thread, leak, bend, shaft")
     p.add_argument("--from", dest="start", type=float, help="first value on the diameter, mm")
     p.add_argument("--to", dest="stop", type=float, help="last value on the diameter, mm")
     p.add_argument("--step", type=float, help="step, mm")
     p.add_argument("--d", type=float, help="nominal diameter, mm (magnet: a measured magnet, with --h)")
     p.add_argument("--h", type=float, help="a measured magnet's height, mm (with --d)")
-    p.add_argument("--size", help="thread: M6…M12; magnet: nominal DxH sizes, comma-separated (default 5x4,6x2,10x3)")
+    p.add_argument("--size", help="thread: M6…M12; magnet: nominal DxH sizes, comma-separated (default 5x4,6x2,10x3); "
+                                  "shaft: a cadlib.shafts name (default pot-6d)")
     p.add_argument("--series", help="bend: A (lying), B (standing), C (solid lying); default A")
     p.add_argument("--print-ready", action="store_true", help="also write the print manifest")
     profile_flags(p)
