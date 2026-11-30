@@ -427,6 +427,16 @@ def test_a_pull_does_not_buckle():
     assert "Buckling" not in _lines(_bar(length=200, b=5, h=5), tie, "PETG")
 
 
+def test_a_thin_cap_past_the_load_does_not_count_for_buckling():
+    # a stocky strut loaded at x = 60, with a 1 x 1 mm pin beyond the load (a rounded or chamfered tip):
+    # the pin carries no force, so the weakest compressed section is the strut's own
+    mesh = shape_to_mesh(Pos(30, 0, 5) * Box(60, 10, 10) + Pos(70, 0, 5) * Box(20, 1, 1))
+    strut = _mod(LOADS=[{"kg": 2, "at": (60, 0, 5), "dir": "-x", "class": "short"}], SUPPORT="-x")
+    lvl, msg = _lines(mesh, strut, "PETG")["Buckling"]
+    assert lvl == "ok"
+    assert float(msg.split("slenderness ")[1].split(":")[0]) < 80   # the 10 x 10 strut's, not the pin's (~550)
+
+
 def test_two_supports_use_k_one():
     beam = _mod(LOADS=[{"kg": 0.5, "at": (100, 0, 2.5), "dir": "-x", "class": "short"}], SUPPORT=("-x", "+x"))
     lvl, msg = _lines(_bar(length=200, b=5, h=5), beam, "PETG")["Buckling"]

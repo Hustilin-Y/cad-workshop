@@ -76,6 +76,7 @@ def check_mesh(
     _check_units(mesh, report)
     _check_base(printed, report)
     _check_support(printed, report)
+    _check_ceilings(printed, profile, report)
     _check_overhangs(printed, report)
     return report
 
@@ -387,6 +388,48 @@ def compare_to_original(
             level,
             f"expected {expected_delta_mm3:+.1f} mm³, got {delta:+.1f} (off by {err:.1f}, tolerance ±{limit:.1f})",
         )
+
+
+CEILING_COS = np.cos(np.radians(20))  # a face within 20° of facing straight down is a ceiling
+CEILING_BRIDGE_FACTOR = 2.0            # spans up to this many max_bridge_mm still bridge (a P2S bridges ~20 mm)
+CEILING_MIN_AREA = 50.0                # mm²: smaller ceilings (a hole's top, a chamfer) are left to the slicer
+
+
+def ceilings(mesh: trimesh.Trimesh, max_span: float) -> list[tuple[float, float, float]]:
+    """Flat downward faces above the bed too wide to bridge: (narrow span, wide span, Z) per patch.
+
+    A cantilever (a slab sticking out sideways from a wall) is attached along one edge only, so the
+    islands check never sees it start in the air, and as a share of the area it can stay small; but its
+    underside is one flat ceiling, wider than any bridge, over nothing."""
+    z_min = mesh.bounds[0][2]
+    down = mesh.face_normals[:, 2] < -CEILING_COS
+    above = mesh.triangles[:, :, 2].min(axis=1) > z_min + BASE_Z_TOL_MM
+    idx = np.nonzero(down & above)[0]
+    if len(idx) == 0:
+        return []
+    keep = set(idx.tolist())
+    pairs = [(a, b) for a, b in mesh.face_adjacency if a in keep and b in keep]
+    groups = trimesh.graph.connected_components(pairs, nodes=idx, min_len=1)
+    out = []
+    for g in groups:
+        g = np.asarray(list(g))
+        if mesh.area_faces[g].sum() < CEILING_MIN_AREA:
+            continue
+        pts = mesh.triangles[g].reshape(-1, 3)
+        span = np.ptp(pts[:, :2], axis=0)
+        narrow, wide = float(span.min()), float(span.max())
+        if narrow > max_span:
+            out.append((narrow, wide, float(pts[:, 2].min() - z_min)))   # height above the bed
+    return sorted(out, key=lambda c: -c[0] * c[1])
+
+
+def _check_ceilings(mesh: trimesh.Trimesh, profile: Profile, report: Report) -> None:
+    found = ceilings(mesh, CEILING_BRIDGE_FACTOR * profile.max_bridge_mm)
+    if found:
+        where = "; ".join(f"{a:.0f} × {b:.0f} mm at Z {z:.1f}" for a, b, z in found[:3])
+        report.add("5. Ceilings", "warn",
+                   f"flat undersides over air, too wide to bridge: {where}. A slab sticking out sideways "
+                   "prints only on supports: turn the part or split it")
 
 
 def _check_overhangs(mesh: trimesh.Trimesh, report: Report) -> None:

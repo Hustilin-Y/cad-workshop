@@ -89,6 +89,11 @@ def _parser() -> argparse.ArgumentParser:
     profile_flags(p)
     p.set_defaults(func=cmd_kit)
 
+    p = sub.add_parser("assembly", help="the parts of a set put together as in use: a PNG and a 3D preview (from <folder>/kit.py ASSEMBLY)")
+    p.add_argument("path", type=Path, help="the folder with kit.py")
+    profile_flags(p)
+    p.set_defaults(func=cmd_assembly)
+
     p = sub.add_parser("preview", help="only the preview")
     p.add_argument("path", type=Path)
     p.add_argument("--section", choices=("x", "y", "z"))
@@ -937,6 +942,91 @@ def cmd_mesh_preview(args) -> int:
     return 0
 
 
+def _turned(mesh, along: str):
+    """The mesh turned about Z by 90 degrees when that puts its long side along `along` ("x" or "y").
+    Turning in plan keeps the print orientation: the side on the bed stays on the bed."""
+    import numpy as np
+    import trimesh
+
+    w, d = mesh.extents[0], mesh.extents[1]
+    if (along == "x" and d > w) or (along == "y" and w > d):
+        m = mesh.copy()
+        m.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, (0, 0, 1)))
+        return m
+    return mesh
+
+
+def _split_to_fit(objects, used, bed_xy, margin, kit_name, before):
+    """A kit plate whose parts don't fit the bed together: first try turning them in plan (long sides
+    along X, then along Y), then fill several plates in order. A part that can't fit even alone stays
+    on a plate of its own, so the 3MF writer names it."""
+    from cadlib.export import layout_plate
+
+    def fits(objs) -> bool:
+        try:
+            layout_plate([m for _, m in objs], bed_xy, margin)
+            return True
+        except ValueError:
+            return False
+
+    if fits(objects):
+        return [(objects, used)]
+    for along in ("x", "y"):
+        turned = [(name, _turned(m, along)) for name, m in objects]
+        if fits(turned):
+            print(f"  {kit_name}: plate {before + 1}: parts turned in plan to fit the bed")
+            return [(turned, used)]
+    groups: list[tuple[list, list]] = []
+    for obj, info in zip(objects, used):
+        if groups and fits(groups[-1][0] + [obj]):
+            groups[-1][0].append(obj)
+            groups[-1][1].append(info)
+            continue
+        groups.append(([obj], [info]))
+    print(f"  {kit_name}: plate {before + 1} doesn't fit the bed: split into {len(groups)} plates")
+    return groups
+
+
+def cmd_assembly(args) -> int:
+    """Build each part of every assembly in <folder>/kit.py as designed (not turned for printing), move it
+    by its offset and draw them together: out/<name>.assembly.png and the Mini App's 3D preview,
+    out/<name>.assembly.preview.bin. Parts designed in one shared frame take the offset (0, 0, 0)."""
+    import trimesh
+
+    from cadlib.export import shape_to_mesh
+    from cadlib.preview import render_preview
+
+    t0 = time.perf_counter()
+    folder = args.path.resolve()
+    kit_file = folder / "kit.py"
+    if not kit_file.is_file():
+        raise UserError(f"no kit.py in {_rel(folder)}")
+    spec = importlib.util.spec_from_file_location(f"cadasm_{folder.name.replace('-', '_')}", kit_file)
+    kit_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kit_module)
+    assemblies = getattr(kit_module, "ASSEMBLY", None)
+    if not isinstance(assemblies, dict) or not assemblies:
+        raise UserError("kit.py needs ASSEMBLY = {name: [(part folder, (dx, dy, dz)), ...]} for an assembly")
+    profile = _profile(args)
+    out_dir = folder / "out"
+    out_dir.mkdir(exist_ok=True)
+    for name, parts in assemblies.items():
+        meshes = []
+        for rel, offset in parts:
+            path = (folder / rel).resolve()
+            result = run_model(load_model(path), profile)
+            mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
+            mesh = mesh.copy()
+            mesh.apply_translation(tuple(float(v) for v in offset))
+            meshes.append(mesh)
+            print(f"  {_rel(path)} at {tuple(offset)}")
+        png = render_preview(trimesh.util.concatenate(meshes), out_dir / f"{name}.assembly.png", f"{name}: assembled")
+        print(f"== {name}: {len(meshes)} parts\n  PNG  {_rel(png)}")
+        _write_web_preview([(m, None, 0) for m in meshes], out_dir / f"{name}.assembly.preview.bin")
+    print(f"Done in {time.perf_counter() - t0:.1f} s.")
+    return 0
+
+
 def cmd_kit(args) -> int:
     """Build each part of every kit in <folder>/kit.py, turn it as printed and write one 3MF per kit.
 
@@ -1019,8 +1109,9 @@ def cmd_kit(args) -> int:
             dupes = sorted({n for n in names if names.count(n) > 1})
             if dupes:
                 raise UserError(f"{kit_name}: duplicate object name {', '.join(map(repr, dupes))} on one plate")
-            plates.append(objects)
-            plate_parts.append(used)
+            for group_objects, group_used in _split_to_fit(objects, used, bed_xy, profile.bed_margin_mm, kit_name, len(plates)):
+                plates.append(group_objects)
+                plate_parts.append(group_used)
         path = out_dir / f"{kit_name}.3mf"
         try:
             layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm)
