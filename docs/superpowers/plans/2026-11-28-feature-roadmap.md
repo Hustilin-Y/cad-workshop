@@ -179,6 +179,26 @@ Changes made here:
 | 19 | Bearings A: catalogue, profile keys, `seat` (spec steps 1, 2, tests 1 to 8, 11) | 1 day | none |
 | 20 | Bearings B: coupon through the generator, `pin`, `spacer`, `ring_relief`, `pair`, `lid_tool`, `require_*` (spec steps 3, 4). The owner prints the coupon with real bearings. | 1 day | 19, phase 2 |
 | 21 | Bearings C: report line, creep WARN (uses phase 4 material data), `parts/example-bearing-hub/`, coupon values into `printer.toml`, docs (spec step 5) | 1 day | 20 |
+| 22 | **Calibration campaign.** The owner prints the waiting coupons (`bend` A, B, C in PETG, `leak` 24 hours in water, `snap`, `shaft` once a real shaft is at hand) and the values go into `printer.toml`, dropping UNVERIFIED. Code: `cad.py calibration` lists every UNVERIFIED value with the coupon that settles it. | 0.5 day here, print time for the owner | coupons exist |
+| 23 | **Fast test tier and doc sync.** Mark slow tests (FEA, full builds), `pytest -m "not slow"` under 3 minutes as the everyday run, the full run in CI. Fix the README timing, stale roadmap statuses and the CLAUDE.md rule on own parts against what `parts/` holds. | 1 day | none |
+| 24 | **Made-to-measure intake.** A measurement sheet per part family (what to measure, with what tool, sane ranges, photos to ask for) and a per-order `orders/<id>/measure.toml` that builds the part from it. `orders/` is gitignored: customers' data never reaches the repository. | 1 day | 13 |
+| 25 | **Quote per part.** Grams, print time and cost from the slice (bambu-mcp `evaluate_job`, spool price, power tariff, amortization) plus a margin, one line in the build report and in the order folder. | 0.5 to 1 day | 24, bambu-mcp |
+| 26 | **TPU profile.** Calibrated fits and wall rules for TPU (hole and press coupons printed in TPU, the Shore hardness noted), checks for flexible parts where HDT and strength data are missing. | 1 day | phase 2 |
+| 27 | **TPU dog muzzle family** (owner's request 2026-11-29, worked out in the session "TPU dog muzzle (basket type)"): a basket muzzle from the dog's measurements, room to pant and drink, straps, a size table. | 2 to 3 days | 24, 26 |
+| 28 | **Gridfinity to order:** a drawer base and a bin set from a drawer's inside size, packaged as a family with its measurement sheet and a layout PNG of the plates. | 0.5 day | phase 3, 14, 24 |
+| 29 | **Public showcase:** a gallery in the README from the catalogue (14), two or three write-ups (the coupon calibration loop, load-driven and topology design), a static gallery page. Own parts only. | 1 to 2 days | 14 |
+| 30 | **MakerWorld releases:** fixed variants of own families with print profiles and a licence. Never others' models. | 0.5 day a family | 14, 22 |
+| 31 | `cadlib` as a separate package for build123d users. Only if there is outside interest: it brings other printers and other people's questions. | L | 23, 29 |
+
+#### Growth direction (owner's discussion 2026-11-30)
+
+A neutral review (`reports/`, not committed) and the owner agreed the strength of the workshop is the
+chain measurement → parametric model → printability checks → profile calibrated by coupons → print.
+So it grows towards made-to-measure parts printed to order (muzzles, drawer organisers, site models
+for companies, phase 18), with the public repository as a portfolio. Not a text-to-part service
+for others: that niche is taken and needs an LLM operator per user. Suggested order after 7c and
+phase 10 (its plan and the owner's answers are ready): 22 and 23, then 24 to 27, then 18, then 14,
+28 to 30. Pipe threads and bearings (11, 19 to 21) are taken when an order needs them.
 
 
 ### 7a and 7b. Load-driven structure layer for the styles
