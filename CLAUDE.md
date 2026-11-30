@@ -55,7 +55,7 @@ Claude Code writes the model as code, builds it, checks it and hands over the fi
 - STL/3MF are edited with `cadlib.mesh`: `subtract`, `add`, `cut`, `scale`, `rotate`, `mirror`, `repair`. Tools (holes, slots) are built in build123d. A STEP is edited like an own part through `import_step`, which is more precise.
 - If the volume change can be worked out in advance, set `EXPECTED_VOLUME_DELTA`, and the build checks it to ±1%.
 - Don't touch `remix/*/source/`: the original is read-only; every edit goes into a new file.
-- Suggest the print orientation, but the user makes the final choice in Bambu Studio. When the best side isn't obvious (remixes of downloaded models, figurines), run `uv run cad.py orient <folder or file>` and show its PNGs; it ranks sides by islands, base and overhangs. Record the suggested side in the model as `PRINT_DOWN` if it isn't the bottom in the file: the support and overhang checks use it. Explain the "Islands", "Bodies above the bed" and "Base" warnings to the user rather than ignore them.
+- Suggest the print orientation, but the user makes the final choice in Bambu Studio. When the best side isn't obvious (remixes of downloaded models, figurines), run `uv run cad.py orient <folder or file>` and show its PNGs; it ranks sides by islands, base and overhangs. Record the suggested side in the model as `PRINT_DOWN` if it isn't the bottom in the file: the support and overhang checks use it. Explain the "Islands", "Ceilings", "Bodies above the bed" and "Base" warnings to the user rather than ignore them.
 - Remind the user to open the STL in Bambu Studio and make sure it shows no damaged-mesh warnings.
 
 ## Git

@@ -428,7 +428,9 @@ def _check_case(report: Report, loads, support, mesh, material: str, pl, print_d
             bent = True
         mw, nw = _resultants(weighted, support, s0, s1, s, sec.centroid)
         push = max(push, -nw)
-        if weakest is None or sec.i_min < weakest.i_min:
+        # buckling: only a section that carries the compression counts (past the load, a cantilever's
+        # free end is a rounded or chamfered cap with a tiny section and no force in it)
+        if nw < -1e-9 and (weakest is None or sec.i_min < weakest.i_min):
             weakest = sec
         sigma_w = sec.stress_of(mw) + abs(nw) / sec.area
         if sigma_w > worst[0]:
