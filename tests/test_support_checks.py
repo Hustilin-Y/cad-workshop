@@ -95,3 +95,32 @@ def test_build_uses_print_down_and_check_rejects_bad_side(tmp_path, capsys):
     assert "[WARN] 5. Base" in capsys.readouterr().out
     assert main(["check", str(stl), "--down", "up"]) == 2
     assert "--down: side 'up'" in capsys.readouterr().out
+
+def test_a_slab_sticking_out_sideways_is_a_ceiling():
+    # an L lying so that its arm sticks out sideways from a wall: never an island, a small share of
+    # the area, but its underside is a 60 x 40 mm ceiling over nothing
+    from build123d import Align, Box, Pos
+
+    from cadlib.checks import check_mesh
+    from cadlib.config import load_profile
+    from cadlib.export import shape_to_mesh
+
+    low = (Align.MIN, Align.MIN, Align.MIN)
+    wall = Box(5, 40, 80, align=low)
+    slab = Pos(5, 0, 60) * Box(60, 40, 5, align=low)
+    report = check_mesh(shape_to_mesh(wall + slab), load_profile())
+    lines = {c.name: c.level for c in report.checks}
+    assert lines.get("5. Ceilings") == "warn"
+
+
+def test_a_bridged_hole_is_not_a_ceiling():
+    from build123d import Align, Box, Pos
+
+    from cadlib.checks import check_mesh
+    from cadlib.config import load_profile
+    from cadlib.export import shape_to_mesh
+
+    low = (Align.MIN, Align.MIN, Align.MIN)
+    block = Box(40, 20, 20, align=low) - Pos(15, -1, 5) * Box(8, 22, 8, align=low)   # an 8 mm tunnel
+    report = check_mesh(shape_to_mesh(block), load_profile())
+    assert "5. Ceilings" not in {c.name for c in report.checks}

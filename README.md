@@ -36,7 +36,8 @@ The first run after installing can take a few minutes on Windows while Defender 
 | `uv run cad.py inspect <file>` | size, volume, bodies, base, flat faces |
 | `uv run cad.py orient <folder or file>` | best sides to print on: a table, a PNG of each and the `PRINT_DOWN` line to use |
 | `uv run cad.py coupon <feature>` | a calibration coupon in `calibration/coupons/out/`: `hole`, `press`, `slide`, `magnet` (`--size 5x4,10x3`, default 5x4, 6x2, 10x3), `thread` (`--size M8`), `leak` (walls of 2, 4, 6 perimeters for `watertight_lines`), `bend` (`--series A`, `B` or `C`: five bars for a bucket of water, the plastic's strength as printed); `--from/--to/--step` set the range |
-| `uv run cad.py kit <folder>` | a set of parts in one 3MF for Bambu Studio: every part its own object, turned with `PRINT_DOWN` on the bed, a plate each (as `<folder>/kit.py` lists them) |
+| `uv run cad.py kit <folder>` | a set of parts in one 3MF for Bambu Studio: every part its own object, turned with `PRINT_DOWN` on the bed, a plate each (as `<folder>/kit.py` lists them; parts that don't fit the bed together are first turned in plan (long sides along X, then Y), and only then split onto more plates; the build says which) |
+| `uv run cad.py assembly <folder>` | the parts of a set put together as in use (`ASSEMBLY = {name: [(part folder, (dx, dy, dz)), ...]}` in `<folder>/kit.py`): `out/<name>.assembly.png` and the Mini App's 3D preview, to see how they fit before printing |
 
 Build flags:
 - `--nozzle 0.6`, `--material petg`: another nozzle or plastic for one build.
@@ -75,6 +76,7 @@ Five dialects, chosen with the `STYLE` parameter at the top of a model (`--set S
 
 The toolkit, for any part you compose yourself:
 - `lattice.lattice(region, p, kind="hex"|"tri"|"organic")`: cutters for a flat region (organic cells are seeded Voronoi-like, so every build is the same). The bars are graded by any `field(x, y, z) -> 0..1`, called with the world coordinates of each cell centre, so a stress field sampled on the part plugs in unchanged.
+- `strip.strip_lattice(centre, widths, p, kind="organic"|"tri"|"oval"|"hex"|"arch", border=, cell=, bar_min=, bar_max=, field=, skip=)`: cells chained along a beam drawn by `members.curved_beam(centre, widths)`, so a member 20-30 mm wide is openwork all along, round its bends too, where `lattice` (made for wide panels) leaves it mostly solid. The count across follows the width (one row in a narrow member, more in a wide one); `organic` is Voronoi pebbles (biomech), `tri` a Warren truss (hitech), `oval` a chain of ovals (gaudi), `hex` a honeycomb (parametric), `arch` a row of pointed lancet windows (gothic). `strip.moment_field(load_at, load_dir, reach)` grades the bars by the bending moment a load puts on each point, so they thicken where the beam works hardest; `strip.l_centre` and `strip.densify` draw an L or any polyline as a smooth centreline. Lay the elevation on the bed: the cells are straight through-cuts.
 - `outline`: `arch` (pointed, round, catenary, oval) and `opening`. An opening in a wall that stands upright in print gets its roof clipped to 45° (upright organic holes use a 46° tent instead).
 - `members`: tapered and curved beams, trusses, relief ribs.
 - `joints`: a `dovetail` with a snap detent. The slide axis is vertical in print and the socket mouth faces up.
@@ -96,6 +98,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
    - there is a flat base, and under a tall part it isn't too narrow (less than 10% of the footprint while the part is taller than twice the width of the contact patch: it tears off or tips over);
    - every body stands on the bed;
    - no islands: places where a layer starts in the air, as a slicer sees them. A small island that joins the part within 1 mm is only mentioned.
+   - no ceilings: flat undersides (within 20° of facing down) over air, wider than twice `max_bridge_mm` both ways. A slab that sticks out sideways from a wall is no island and can be a small share of the area, yet it prints only on supports.
 6. Share of overhangs steeper than 45°; above 25% it's a warning.
 7. For a remix: the change in volume and size against the original, and the original's hash.
 

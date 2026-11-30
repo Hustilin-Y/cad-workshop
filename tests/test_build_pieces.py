@@ -99,3 +99,41 @@ def test_pieces_preview_tags_each_piece_with_its_plate(tmp_path):
     assert main(["build", str(folder), "--print-ready"]) == 0
     groups = read_preview(folder / "out" / "twopiece.preview.bin")["groups"]
     assert sorted({g["plate"] for g in groups}) == [1, 2, 3]
+
+
+def test_a_kit_plate_that_overflows_the_bed_is_split(tmp_path):
+    big = '''
+from build123d import Align, Box
+
+NAME = "{name}"
+
+
+def build(p):
+    return Box(180, 150, 5, align=(Align.MIN, Align.MIN, Align.MIN))
+'''
+    for name in ("big-a", "big-b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model.py").write_text(big.format(name=name), encoding="utf-8")
+    (tmp_path / "big-a" / "kit.py").write_text('KITS = {"bigs": [[(".", 1), ("../big-b", 1)]]}\n', encoding="utf-8")
+    assert main(["kit", str(tmp_path / "big-a")]) == 0
+    manifest = json.loads((tmp_path / "big-a" / "out" / "bigs.print.json").read_text(encoding="utf-8"))
+    assert [len(p["objects"]) for p in manifest["plates"]] == [1, 1]
+
+
+def test_kit_parts_are_turned_in_plan_before_a_plate_is_split(tmp_path):
+    part = '''
+from build123d import Align, Box
+
+NAME = "{name}"
+
+
+def build(p):
+    return Box({x}, {y}, 5, align=(Align.MIN, Align.MIN, Align.MIN))
+'''
+    for name, x, y in (("long-x", 230, 60), ("long-y", 60, 230)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model.py").write_text(part.format(name=name, x=x, y=y), encoding="utf-8")
+    (tmp_path / "long-x" / "kit.py").write_text('KITS = {"longs": [[(".", 1), ("../long-y", 1)]]}\n', encoding="utf-8")
+    assert main(["kit", str(tmp_path / "long-x")]) == 0
+    manifest = json.loads((tmp_path / "long-x" / "out" / "longs.print.json").read_text(encoding="utf-8"))
+    assert [len(p["objects"]) for p in manifest["plates"]] == [2]      # one plate: long-y turned along X
