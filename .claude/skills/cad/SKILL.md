@@ -96,6 +96,7 @@ from cadlib.shared import load_module  # a sibling part's shared code: load_modu
 from cadlib.logo import place_logo  # the workshop logo on a flat face: raised or sunk
 from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank; p=p adds thread_clearance_mm to the nominal major Ø
                                     # hand="left" needs marked=True and threads.left_mark(size) (an "L") on a visible face; starts=N: N turns side by side, lead N × pitch (quick lids); both parts of a pair alike
+                                    # under M8 or pitch < 1 mm: a report warning; print `cad.py coupon thread --size M6` first, then tested=True
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
 from cadlib import locate as lc     # pin pair: pair = lc.PinPair(30, 4, 6, d2=5); a += lc.pins(pair, p); b -= lc.sockets(pair, p) (B turned over about X); bought: lc.press_holes; lc.seat_bumps([(x1, y1), (x2, y2), (x3, y3)], p)
