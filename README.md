@@ -36,7 +36,7 @@ The first run after installing can take a few minutes on Windows while Defender 
 | `uv run cad.py inspect <file>` | size, volume, bodies, base, flat faces |
 | `uv run cad.py orient <folder or file>` | best sides to print on: a table, a PNG of each and the `PRINT_DOWN` line to use |
 | `uv run cad.py coupon <feature>` | a calibration coupon in `calibration/coupons/out/`: `hole`, `press`, `slide`, `magnet` (`--size 5x4,10x3`, default 5x4, 6x2, 10x3), `thread` (`--size M8`), `leak` (walls of 2, 4, 6 perimeters for `watertight_lines`), `bend` (`--series A`, `B` or `C`: five bars for a bucket of water, the plastic's strength as printed), `shaft` (`--size pot-6d`: bores for a real shaft), `snap` (arms bent to a stop at 1 to 4% strain: the plastic's snap-fit strain); `--from/--to/--step` set the range |
-| `uv run cad.py kit <folder>` | a set of parts in one 3MF for Bambu Studio: every part its own object, turned with `PRINT_DOWN` on the bed, a plate each (as `<folder>/kit.py` lists them; parts that don't fit the bed together are first turned in plan (long sides along X, then Y), and only then split onto more plates; the build says which) |
+| `uv run cad.py kit <folder>` | a set of parts in one 3MF for Bambu Studio: every part its own object, turned with `PRINT_DOWN` on the bed, a plate each (as `<folder>/kit.py` lists them; parts that don't fit the bed together are first turned in plan (long sides along X, then Y), and only then split onto more plates; the build says which). Each part gets the same checks as `build`, a remix's original and `EXPECTED_VOLUME_DELTA` included; only the 3MF re-check and FEA are build-only |
 | `uv run cad.py assembly <folder>` | the parts of a set put together as in use (`ASSEMBLY = {name: [(part folder, (dx, dy, dz)), ...]}` in `<folder>/kit.py`): `out/<name>.assembly.png` and the Mini App's 3D preview, to see how they fit before printing |
 
 Build flags:
@@ -47,7 +47,7 @@ Build flags:
 ## Adding a part
 
 1. `uv run cad.py new part phone-stand`
-2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`. Example: [parts/example-bracket](parts/example-bracket/model.py).
+2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`. A hole or nut pocket that lies along the bed takes `up=` (the bed's up in the tool's axes, before you turn it) and gets a 45° roof, a counterbore or nut pocket that opens onto the bed takes `bridge="stepped"` (or `"sacrificial"`) so the layers above it bridge cleanly. Example: [parts/example-bracket](parts/example-bracket/model.py).
 3. `uv run cad.py build parts/phone-stand`, look at `out/phone-stand.png` and the report.
 4. Open `out/phone-stand.3mf` (or the STL) in Bambu Studio, check it shows no mesh warnings, then print.
 
@@ -91,7 +91,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
 ## Checks in a build
 
 1. The mesh is closed and manifold, with no degenerate triangles. **Error.**
-2. The volume is above 0; the number of bodies is as expected. Volume ≤ 0 is an **error**, extra bodies a warning.
+2. The volume is above 0; the number of bodies is as expected. Volume ≤ 0 is an **error**, extra bodies a warning. A sealed cavity inside (an inward-facing shell) is a warning of its own, not a body: the slicer fills it with supports or traps air, so vent it or fill it.
 3. The part fits the 256 × 256 × 256 bed with a 5 mm margin. **Error.**
 4. Plausible scale: the size is between 5 and 1000 mm. Otherwise a warning: the model may be in inches or metres.
 5. Support, warnings:
@@ -100,6 +100,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
    - no islands: places where a layer starts in the air, as a slicer sees them. A small island that joins the part within 1 mm is only mentioned.
    - no ceilings: flat undersides (within 20° of facing down) over air, wider than twice `max_bridge_mm` both ways. A slab that sticks out sideways from a wall is no island and can be a small share of the area, yet it prints only on supports.
 6. Share of overhangs steeper than 45°; above 25% it's a warning.
+   Round ceilings: the top of a hole lying along the bed, steeper than 45° (a cylinder's inside, found by its concave edges, so rounded undersides don't count). Up to Ø6 it's mentioned (screw holes bridge with a little sag), wider it's a warning. A teardrop roof (`up=` on the `cadlib.fasteners` tool) clears it. Shown only when found, judged in the print orientation.
 7. For a remix: the change in volume and size against the original, and the original's hash.
 
 Checks 3, 5 and 6 are judged in the print orientation. If a model is printed on a side other than its bottom in the file, `model.py` sets `PRINT_DOWN = "-y"` (the side that goes on the bed); for someone else's file use `check <file> --down -y`. The files themselves are not turned (unless you build with `--print-ready`).
@@ -124,7 +125,7 @@ parametric and biomech are graded by the FEA instead (`cantilever_for_load("para
 
 Snap-fits (`cadlib.snaps`): `part, arm = cantilever(p, undercut=1.0, length=20, width=6)` makes an arm with its hook and a root block to fuse into the part (`length` runs to the load point, where the hook's crest starts; the hook and its lead-in run on beyond; the root has fillets of half the thickness); without `thickness` the arm is the thickest the plastic's allowable strain takes (`snap_strain_repeat` in `printer.toml` for snaps opened and closed often, the default; `snap_strain_once` with `repeat=False`). It bends in the layer plane: print it lying, the strain then runs along the layers. `catch(arm, p)` is the lip of the mating part. `check_snap(report, arm, material)` gives the strain against the allowable (WARN above 80%, FAIL above it, the plastics that would pass), the forces to snap in and out (Bayer's formulas) and a `Layers` warning for an arm standing up (half the strain allowed). PETG takes these strains best. The strains are unverified starting values until the `snap` coupon.
 
-Shafts (`cadlib.shafts`): `bore(shaft("pot-6d"), p, depth, fit="press")` cuts a hole for a standard shaft, `stub(...)` makes a printed shaft of the same profile. The profiles come from data sheets: `pot-6d` and `pot-6k18` (6 mm potentiometer and encoder shafts, D and 18-tooth knurled), `nema17-5d` (stepper), `n20-3d` (micro gear motor), `square-8` (door handle spindle). The fit is `press_fit_mm` for a knob pressed on or `slide_fit_mm` for a hub with a set screw (`set_screw="M3", hub_r=...`: a screw onto the flat and a nut pocket with a slot to drop the nut in; `min_hub_r` gives the smallest hub, a screw wider than the flat is refused, so `n20-3d` takes an M2). The `shaft` coupon steps the clearance on the real shaft.
+Shafts (`cadlib.shafts`): `bore(shaft("pot-6d"), p, depth, fit="press")` cuts a hole for a standard shaft, `stub(...)` makes a printed shaft of the same profile. The profiles come from data sheets: `pot-6d` and `pot-6k18` (6 mm potentiometer and encoder shafts, D and 18-tooth knurled), `nema17-5d` (stepper), `n20-3d` (micro gear motor), `square-8` (door handle spindle). A bore takes the real metal shaft, so its fit has keys of its own: `shaft_press_mm` for a knob pressed on or `shaft_slide_mm` for a hub with a set screw (`set_screw="M3", hub_r=...`: a screw onto the flat and a nut pocket with a slot to drop the nut in; `min_hub_r` gives the smallest hub, a screw wider than the flat is refused, so `n20-3d` takes an M2). A printed stub is plastic and takes the printed-pin fits `press_fit_mm` / `slide_fit_mm`. Printed holes come out under size while printed pins keep close to nominal, and metal does not give, so a real shaft in a printed bore and a printed pin in a printed hole are calibrated apart. The `shaft` coupon steps the bore's clearance on the real shaft.
 
 Load cases: a `LOADS` entry with `"case": "tip"` acts only in that case, one without a case in every case. The beam estimate and `build --fea` check each case alone and report the worst by name; a shelf is three cases, not three loads at once.
 
@@ -135,6 +136,8 @@ Where a part lives: `ENVIRONMENT = "car-dash"` in a model (presets in `printer.t
 `cadlib.opengrid` puts an openGrid interface on a part's back: a Multiconnect slot (`multiconnect_slot`, open end down, with an optional snap-in detent and entry flare) to lower onto an official Multiconnect snap in a board, or an openGrid snap (`snap`, full or Lite) to clip straight into a board cell. Cells are 28 mm (`grid_positions`). The sizes are the openGrid standard, clearances included, so they don't follow `printer.toml`. Print the test pieces (`uv run cad.py build calibration/opengrid`, about 10 g) and try them on a board first.
 
 `cadlib.mounts` attaches a part to something: `board_clamp(thickness, p, screw=None)` is a C-jaw over a board's edge (gap `thickness + slide_fit_mm`; press-on with lips that grip by `grip`, 0.6 mm to start, or a screw with a nut pocket opening into the gap), `pipe_clamp(d, p, kind="snap" | "split")` a ring for a pipe (snap: open to `0.8 d`; split: two halves on screws with nut pockets, bore `d + slide_fit_mm`), `bolt_pattern(name, depth, p, screw=, nut=)` the holes of a bought pad (`vesa-75`, `vesa-100` with M4, `amps` 38 × 30 with the screw size given, `camera` 1/4"-20 with an optional nut pocket), `ball("1in" | "1.5in", p)` a ball for ball-and-socket arms on a 45° cone and neck, and `opengrid_plate(cells_x, cells_y, p)` a back plate with openGrid snaps (openGrid by David D, CC BY). `cadlib.joints.rosette(teeth, r, p, thickness=, bolt=)` is a Hirth-like toothed disc that holds an angle in steps of `360 / teeth`; `mated(part, teeth, step)` places its other half.
+
+`cadlib.locate` sets where one printed part sits on another. `PinPair(pitch, d, length, kind="printed" | "bought", d2=, offset=)` is two pins, `pins(pair, p)` stands them on part A (printed) or `press_holes(pair, p)` cuts holes to press bought pins into (filament, steel dowels), and `sockets(pair, p)` cuts part B, turned over onto A: one round socket and one slot along the pin line, so a pitch error between printed features never binds (two round holes would). A second pin 1 mm thicker (`d2`) or off the line (`offset`) keys the pair so it goes together one way only (`pair.keyed`, `require_key=True`). `seat_bumps(points, p)` puts three low domes under a face instead of a flat contact, so warp cannot make it rock.
 
 `cadlib.marks` tells people how a part goes: `arrow(size, p)`, `turn_arrow(size, p, ccw=)` (which way to turn, a must on a left-hand thread), `lock(size, p, open=)`, `index(size, p)` (line this up with its partner) and `tag(text, size, p)` (L / R, step numbers, sizes such as "M4"). Each is a flat sketch; `relief(sketch, p, "emboss" | "deboss", layers=3)` makes it a tool with the face at Z = 0, placed with Pos/Rot like a fastener, so the part keeps its STEP. Strokes are at least two nozzle lines wide, and a mark too small for that is refused. Put marks on the top or the sides: on the bed they print mirrored.
 
@@ -147,7 +150,7 @@ Where a part lives: `ENVIRONMENT = "car-dash"` in a model (presets in `printer.t
 ```
 cad.py              CLI
 printer.toml        printer, nozzles, plastics, tolerances, filament estimate
-cadlib/             export, preview, checks, orient, estimate, info, fasteners, mesh, text, threads, finish, logo, opengrid, gridfinity, coupon, magnets, marks, config, style/
+cadlib/             export, preview, checks, orient, estimate, info, fasteners, mesh, text, threads, finish, logo, opengrid, gridfinity, coupon, magnets, locate, marks, config, style/
 parts/<name>/       parts from scratch: model.py, README.md, out/
 remix/<name>/       remixes: source/ (the original), remix.py, SOURCE.md, README.md, out/
 calibration/        tolerance gauge; fit-test/ for fits against metal; opengrid/ test pieces for an openGrid board; coupons/ output of `cad.py coupon`
