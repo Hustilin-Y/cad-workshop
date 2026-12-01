@@ -230,10 +230,7 @@ def _screw_d(spec: HangerSpec) -> float:
 
 
 def _head_d(spec: HangerSpec, p: Profile) -> float:
-    d = _screw_d(spec)
-    if d not in fasteners.WOOD_SCREW_HEAD:
-        raise ValueError(f"wood screw {spec.screw} mm isn't described, there are: {', '.join(f'{k:g}' for k in fasteners.WOOD_SCREW_HEAD)}")
-    return fasteners.WOOD_SCREW_HEAD[d] + p.hole_clearance_mm
+    return fasteners.wood_head_d(_screw_d(spec), p)
 
 
 def _screw_xs(spec: HangerSpec, joint: DovetailSpec, p: Profile) -> list[float]:
@@ -983,7 +980,7 @@ def _screw_tools(spec: HangerSpec, p: Profile, x: float) -> list[Solid]:
     """
     H = spec.mount_h
     d = _screw_d(spec)
-    hole_d = d + fasteners.WOOD_SCREW_CLEARANCE + p.hole_clearance_mm
+    hole_d = fasteners.wood_clearance_d(d, p)
     head_d = _head_d(spec, p)
     z_seat = -H + SCREW_RECESS * H
     shank = H - SCREW_RECESS * H + 1

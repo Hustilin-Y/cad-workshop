@@ -62,6 +62,32 @@ def test_bore_and_stub_pair(name):
     assert gap.volume == pytest.approx(stub.volume, rel=1e-3)
 
 
+def test_bores_take_the_real_shaft_fits_and_stubs_the_printed_pin_fits():
+    from dataclasses import replace
+
+    s = sh.shaft("pot-6d")
+    q = replace(P, shaft_press_mm=0.4, shaft_slide_mm=0.6, press_fit_mm=0.0, slide_fit_mm=0.1)
+    assert sh.clearance(q, "press") == 0.4 and sh.clearance(q, "slide") == 0.6
+    assert sh.stub_clearance(q, "press") == 0.0 and sh.stub_clearance(q, "slide") == 0.1
+    # the bore's far side (−Y) sits at r + c/2, the stub's at r − c/2
+    assert sh.bore(s, q, 8.0, fit="slide").bounding_box().min.Y == pytest.approx(-3.0 - 0.3 - sh.LEAD_IN, abs=0.01)
+    assert sh.stub(s, q, 8.0, fit="slide").bounding_box().min.Y == pytest.approx(-3.0 + 0.05, abs=0.01)
+    with pytest.raises(ValueError, match="fit"):
+        sh.stub_clearance(q, "tight")
+
+
+def test_shaft_keys_fall_back_to_the_pin_fits(tmp_path):
+    from cadlib.config import PRINTER_TOML
+
+    text = "\n".join(line for line in PRINTER_TOML.read_text(encoding="utf-8").splitlines()
+                     if not line.startswith(("shaft_press_mm", "shaft_slide_mm")))
+    (tmp_path / "printer.toml").write_text(text, encoding="utf-8")
+    q = load_profile(material="petg", path=tmp_path / "printer.toml")
+    assert q.shaft_press_mm == pytest.approx(q.press_fit_mm) and q.shaft_slide_mm == pytest.approx(q.slide_fit_mm)
+    petg = load_profile(material="petg")
+    assert petg.shaft_press_mm == pytest.approx(0.05 + 0.05)
+
+
 def test_press_bore_is_tighter_than_slide():
     s = sh.shaft("pot-6d")
     assert sh.bore(s, P, 8.0, fit="press").volume < sh.bore(s, P, 8.0, fit="slide").volume

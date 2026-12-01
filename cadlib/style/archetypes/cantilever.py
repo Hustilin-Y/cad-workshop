@@ -262,7 +262,7 @@ def _validate(spec: CantileverSpec, p: Profile) -> None:
 
 
 def _hole_d(size: str, p: Profile) -> float:
-    return fasteners.metric(size).clear_fine + p.hole_clearance_mm
+    return fasteners.clearance_d(size, p)
 
 
 def _frame(spec: CantileverSpec, p: Profile, d: Dialect, print_down: str) -> _Frame:

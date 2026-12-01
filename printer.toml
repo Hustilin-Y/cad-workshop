@@ -38,6 +38,10 @@ inner_wall_line_mm = 0.82
 hole_clearance_mm = 0.2      # added to the diameter of a hole for a shaft/screw
 press_fit_mm = 0.05
 slide_fit_mm = 0.3
+# A real (metal) shaft in a printed bore is another pair than a printed pin in a printed hole: the metal
+# does not give, and a printed hole comes out under size while a printed pin keeps close to nominal.
+shaft_press_mm = 0.05        # a real shaft pressed into a printed bore (cadlib.shafts.bore, a knob); UNVERIFIED: copied from press_fit_mm until the shaft coupon
+shaft_slide_mm = 0.3         # a real shaft sliding in a printed bore (a hub with a set screw); UNVERIFIED: copied from slide_fit_mm until the shaft coupon
 magnet_fit_mm = 0.05         # on a disc magnet's nominal Ø for its pocket (cadlib.magnets); magnet coupon 2026-11-28: 6x2 in PETG tight at 0.05, ideal at 0.10, minus PETG's 0.05
 thread_clearance_mm = 0.35   # on the major Ø of a printed nut; fit-test M8 rings (ISO profile): 0.25 tight, 0.4 runs well
 watertight_lines = 4         # wall lines (perimeters, an even count) of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it

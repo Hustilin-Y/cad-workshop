@@ -325,10 +325,7 @@ def _build(args, module) -> int:
     from cadlib.manifest import remove_stale, validate_hints
 
     remove_stale(manifest_path)  # first, so that no exit path (error, failed check) leaves an old manifest behind
-    source = folder / module.SOURCE if getattr(module, "SOURCE", None) else None
-    if source is not None and not source.is_file():
-        raise UserError(f"SOURCE = {module.SOURCE!r}: no such file in {_rel(folder)}")
-    source_hash = _sha256(source) if source else None
+    source, source_hash = _source(module, folder)
 
     try:
         hints = validate_hints(getattr(module, "PRINT_HINTS", None), profile)
@@ -337,27 +334,29 @@ def _build(args, module) -> int:
     service = _service(module)
     declared = _loads(module)
 
+    from cadlib.layers import drain_locks
     from cadlib.style.log import drain
 
     drain()  # clears leftovers of an earlier build
+    drain_locks()
     import cadlib.topology as topology
 
     topology.MODE = "full" if getattr(args, "topo", False) else "auto"
     result = run_model(module, profile)
+    locks = drain_locks()
     if isinstance(result, list):
         if declared is not None:
             raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
                             "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
-                             section, hints, result, t0, service)
+                             section, hints, result, t0, service, locks)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down)
-    _add_service(report, service, hints, profile)
-    corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
+    corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
+                                   source, source_hash)
     if getattr(args, "fea", False):
         _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
-    if source:
-        _check_source(folder, source, source_hash, mesh, module, report)
+    _add_layer_lock(report, locks, profile)
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
 
     png = render_preview(mesh, out_dir / f"{name}.png", name, section=section, print_down=print_down)
@@ -365,7 +364,8 @@ def _build(args, module) -> int:
     _write_web_preview([(plate_mesh, None, 0)], out_dir / f"{name}.preview.bin")
     if getattr(args, "print_ready", False) and not report.failed:
         if "3mf" in files:
-            _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash)
+            _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash,
+                                  locks)
             print(f"  JSON {_rel(manifest_path)}")
         else:
             print("  no manifest: FORMATS has no 3mf")
@@ -378,6 +378,9 @@ def _build(args, module) -> int:
         return 1
     print(f"Done in {elapsed:.1f} s. Open the STL/3MF in Bambu Studio and make sure it shows no mesh warnings.")
     return 0
+
+
+MESH_CHECK_IDS = frozenset({"mesh", "volume", "bodies", "cavities"})   # the file's own mesh, not its placement
 
 
 def _add_notes(report, notes) -> None:
@@ -425,15 +428,15 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
     if "3mf" in files and "stl" in files:
         mesh_3mf = load_mesh(files["3mf"])
         for c in check_mesh(mesh_3mf, profile, expected_bodies).checks:
-            # The 3MF is checked only for its own mesh (checks 1–2); bed and support are the same as the STL's.
-            if c.level == "fail" and c.name.startswith(("1.", "2.")):
-                report.add(f"3MF {c.name}", "fail", c.message)
+            # The 3MF is checked only for its own mesh; bed and support are the same as the STL's.
+            if c.level == "fail" and c.id in MESH_CHECK_IDS:
+                report.add(f"3MF {c.name}", "fail", c.message, id=f"3mf_{c.id}", data=c.data)
         del mesh_3mf  # a second copy of the part: let it go before the PNG and the 3D preview
     return files, mesh, plate_mesh, report
 
 
 def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down, section,
-                  hints, pieces, t0, service=None) -> int:
+                  hints, pieces, t0, service=None, locks=()) -> int:
     """A part in several pieces: each piece built and checked as its own part (<name>-<piece>.*),
     then <name>.3mf with a plate per copy and, for --print-ready, its manifest."""
     from cadlib.estimate import estimate
@@ -458,6 +461,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         if print_down is not None and plate_mesh is mesh:
             plate_mesh = print_ready(mesh, print_down)
         _add_service(report, service, hints, profile)
+        _add_layer_lock(report, locks, profile)
         report.add("Weight", "info", estimate(mesh, profile).summary(profile))
         png = render_preview(mesh, out_dir / f"{pname}.png", pname, section=section, print_down=print_down)
         print(f"  PNG  {_rel(png)}")
@@ -467,7 +471,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         print()
         if report.failed:
             failed.append(pname)
-        info = {"hints": hints, "report": report}
+        info = {"hints": hints, "report": report, "locks": list(locks)}
         for k in range(count):
             plates.append([(pname if count == 1 else f"{pname}#{k + 1}", plate_mesh)])
             plate_parts.append([info])
@@ -489,6 +493,27 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         print(f"  JSON {_rel(out_dir / f'{name}.print.json')}")
     print(f"Done in {elapsed:.1f} s. Open the 3MF in Bambu Studio and make sure it shows no mesh warnings.")
     return 0
+
+
+def _source(module, folder: Path, where: str = "") -> tuple[Path | None, str | None]:
+    """A remix's original (SOURCE) and its hash before the build, or (None, None)."""
+    if not getattr(module, "SOURCE", None):
+        return None, None
+    source = folder / module.SOURCE
+    if not source.is_file():
+        raise UserError(f"{where}SOURCE = {module.SOURCE!r}: no such file in {_rel(folder)}")
+    return source, _sha256(source)
+
+
+def _part_checks(report, module, folder: Path, mesh, profile, print_down, hints, service, declared,
+                 source: Path | None, source_hash: str | None) -> tuple[list, float]:
+    """The checks `build` and `kit` both add after the mesh checks: service environment, the beam
+    estimate from LOADS, and for a remix its untouched original and the volume change against it."""
+    _add_service(report, service, hints, profile)
+    corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
+    if source:
+        _check_source(folder, source, source_hash, mesh, module, report)
+    return corners, raised
 
 
 def _service(module, where: str = ""):
@@ -632,11 +657,25 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
         estimate_g=round(sum(p["estimate"]["grams"] for p in manifest_plates), 1),
         hints={},
         original_sha256=None,
+        layer_locked=[r for used in plate_parts for i in used for r in i.get("locks", [])],
     )
     write_manifest(manifest, path.parent / f"{name}.print.json")
 
 
-def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256) -> None:
+def _layer_lock_line(locks) -> str:
+    return "; ".join(locks)
+
+
+def _add_layer_lock(report, locks, profile) -> None:
+    """An INFO line when the geometry needs the profile's layer height: the manifest asks the slicer to keep it."""
+    if locks:
+        report.add("Layer", "info", f"built on {profile.layer_mm:g} mm layers ({_layer_lock_line(locks)}): "
+                   "the print manifest keeps that layer height whatever the print goal", id="layer_locked",
+                   data={"layer_mm": profile.layer_mm, "reasons": list(locks)})
+
+
+def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
+                          locks=()) -> None:
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
@@ -659,6 +698,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         estimate_g=round(estimate(mesh, profile).printed_g, 1),
         hints=hints,
         original_sha256=original_sha256,
+        layer_locked=list(locks),
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
@@ -1044,8 +1084,8 @@ def cmd_assembly(args) -> int:
 def cmd_kit(args) -> int:
     """Build each part of every kit in <folder>/kit.py, turn it as printed and write one 3MF per kit.
 
-    Per-part checks here are check_mesh only: the extras of `build` (EXPECTED_VOLUME_DELTA, remix
-    source checks, the 3MF re-check) are not run."""
+    Each part gets the same checks as `build` (mesh, environment, loads, a remix's original and its
+    EXPECTED_VOLUME_DELTA); only the re-check of the written 3MF and FEA are build-only."""
     import trimesh
 
     from cadlib.checks import check_mesh
@@ -1087,22 +1127,27 @@ def cmd_kit(args) -> int:
                 raise UserError(f"{_rel(path)}: {e}") from e
             service = _service(module, f"{_rel(path)}: ")
             declared = _loads(module, f"{_rel(path)}: ")
+            source, source_hash = _source(module, path, f"{_rel(path)}: ")
+            from cadlib.layers import drain_locks
             from cadlib.style.log import drain
 
             drain()
+            drain_locks()
             result = run_model(module, profile)
+            locks = drain_locks()
             mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
             _add_notes(report, drain())
-            _add_service(report, service, hints, profile)
-            _add_loads(report, declared, mesh, hints, profile, down)
+            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash)
+            _add_layer_lock(report, locks, profile)
             built[path] = {
                 "name": getattr(module, "NAME", path.name),
                 "folder": _rel(path),
                 "mesh": print_ready(mesh, down) if down else mesh,
                 "hints": hints,
                 "report": report,
+                "locks": locks,
             }
         return built[path]
 
