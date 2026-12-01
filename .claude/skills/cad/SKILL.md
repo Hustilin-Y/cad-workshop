@@ -89,6 +89,7 @@ from build123d import Box, Cylinder, Pos, Rot, fillet, chamfer, Axis, extrude, S
 from cadlib import fasteners as f   # clearance_hole, counterbore_hole, countersunk_hole, wood_screw_countersunk_hole, nut_pocket, insert_hole, chamfer_ring
                                     # sizes with the clearance in (never add it by hand): clearance_d, cbore_d, csk_d, nut_flats, nut_corners, wood_clearance_d, wood_head_d
                                     # a hole along the bed: up=(0, 1, 0) in the tool's axes before Rot (45° roof); a pocket opening onto the bed: bridge="stepped"
+                                    # a blind hole a pin, magnet or shaft is pressed into: vent=True (insert_hole, lc.press_holes, pocket, bore)
 from cadlib import mesh as m        # load_source, repair, subtract, add, intersect, cut, split_by_plane, scale, scale_to, rotate, mirror, translate, drop_to_bed
 from cadlib.text import label       # lettering: extrude(Pos(x, y, z) * label("M3", 4), amount=0.6); a bare Text breaks the mesh on Linux
 from cadlib import marks as mk      # how a part goes: body += Pos(x, y, top) * mk.relief(mk.turn_arrow(10, p), p); arrow, lock(open=), index, tag("L" | "1" | "M4", size, p); relief(..., "deboss") sinks it; too small for 2 nozzle lines is refused

@@ -7,6 +7,8 @@ import pytest
 from build123d import Box, Pos
 
 from cadlib import fasteners as f
+from cadlib import magnets as mg
+from cadlib import shafts as sh
 from cadlib.config import load_profile
 from cadlib.export import shape_to_mesh
 from cadlib.preview import section_loops
@@ -225,3 +227,29 @@ def test_chamfer_ring_default_grows_with_the_hole():
     assert f.chamfer_ring(3.0).bounding_box().size.X == pytest.approx(3.0 + 2 * 0.6, abs=0.05)
     assert f.chamfer_ring(10.0).bounding_box().size.X == pytest.approx(10.0 + 2 * 1.0, abs=0.05)
     assert f.chamfer_ring(10.0, 0.4).bounding_box().size.X == pytest.approx(10.0 + 2 * 0.4, abs=0.05)
+
+
+# --- vent grooves ------------------------------------------------------------------
+
+
+def _cut(tool, size=30.0, h=20.0):
+    return Pos(0, 0, -h / 2) * Box(size, size, h) - tool
+
+
+@pytest.mark.parametrize("make", [
+    lambda vent: f.insert_hole("M3", P, vent=vent),
+    lambda vent: mg.pocket(mg.magnet("6x2"), P, vent=vent),
+    lambda vent: sh.bore(sh.shaft("pot-6d"), P, 8.0, vent=vent),
+], ids=["insert", "magnet", "shaft"])
+def test_vent_groove_runs_from_the_mouth_to_the_bottom(make):
+    plain, vented = make(False), make(True)
+    w = f.vent_width(P)
+    assert vented.volume > plain.volume + 0.5 * w * w * 1.0
+    lo, hi = vented.bounding_box().min, vented.bounding_box().max
+    assert lo.Z == pytest.approx(plain.bounding_box().min.Z, abs=0.02) and hi.Z >= -0.001  # mouth to bottom
+    assert _cut(vented).is_valid
+
+
+def test_vent_width_is_two_lines_at_least_a_millimetre():
+    assert f.vent_width(P) == pytest.approx(1.0)
+    assert f.vent_width(load_profile(nozzle=0.8)) == pytest.approx(1.6)
