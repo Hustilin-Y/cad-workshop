@@ -1,10 +1,12 @@
 """Shafts: bores for the standard shafts printed parts sit on, and printed stubs of the same profiles.
 
 A shaft is a profile by name from SHAFTS, its nominal sizes from the makers' data sheets (like the
-ISO tables of cadlib.fasteners). Fits come from printer.toml, never from here: `fit="press"` adds
-`press_fit_mm` on the diameter (a knob pressed on), `fit="slide"` adds `slide_fit_mm` (a hub held by
-a set screw against the flat). A bore grows the profile by half of that on every side, a stub
-shrinks by it. The `shaft` coupon (cadlib.coupon) steps the clearance on the real shaft.
+ISO tables of cadlib.fasteners). Fits come from printer.toml, never from here, and depend on the
+pair. A bore takes the real (metal) shaft: `fit="press"` adds `shaft_press_mm` on the diameter (a
+knob pressed on), `fit="slide"` adds `shaft_slide_mm` (a hub held by a set screw against the flat).
+A stub is printed plastic, so it takes the printed-pin fits `press_fit_mm` / `slide_fit_mm`. A bore
+grows the profile by half of its clearance on every side, a stub shrinks by half of its own. The
+`shaft` coupon (cadlib.coupon) steps the bore's clearance on the real shaft.
 
 Tools follow cadlib.fasteners: a bore is a cutter from Z = +EPS down to Z = −depth, its mouth at
 Z = 0 with a 45° lead-in that follows the profile; a stub stands from Z = 0 up, its tip chamfered.
@@ -78,10 +80,20 @@ def section(s: Shaft, grow: float) -> Face:
 
 
 def clearance(p: Profile, fit: str) -> float:
-    """The fit's clearance on the diameter from printer.toml."""
+    """A bore's clearance on the diameter for the real shaft, from printer.toml."""
+    _check_fit(fit)
+    return p.shaft_press_mm if fit == "press" else p.shaft_slide_mm
+
+
+def stub_clearance(p: Profile, fit: str) -> float:
+    """A printed stub's clearance on the diameter: the printed-pin fits, from printer.toml."""
+    _check_fit(fit)
+    return p.press_fit_mm if fit == "press" else p.slide_fit_mm
+
+
+def _check_fit(fit: str) -> None:
     if fit not in FITS:
         raise ValueError(f"fit {fit!r}: {' or '.join(FITS)}")
-    return p.press_fit_mm if fit == "press" else p.slide_fit_mm
 
 
 def bore(s: Shaft, p: Profile, depth: float, fit: str = "press", *, set_screw: str | None = None,
@@ -143,7 +155,7 @@ def stub(s: Shaft, p: Profile, length: float, fit: str = "slide") -> Part:
     chamfered so it finds the bore."""
     if length <= 2 * LEAD_IN:
         raise ValueError(f"stub length {length:g} mm: at least {2 * LEAD_IN:g} for the tip's chamfer")
-    c = clearance(p, fit)
+    c = stub_clearance(p, fit)
     body = extrude(section(s, -c / 2), amount=length)
     r = s.d / 2 * math.sqrt(2) + 1.0                      # beyond every corner of the profile
     cap = Pos(0, 0, (length - LEAD_IN) / 2) * Cylinder(r, length - LEAD_IN)
