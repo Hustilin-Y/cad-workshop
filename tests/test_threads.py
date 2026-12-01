@@ -94,3 +94,12 @@ def test_sphere_export_has_no_degenerate_triangles(tmp_path):
         mesh = load_mesh(files[fmt])
         assert mesh.is_watertight and len(mesh.split(only_watertight=False)) == 1
         assert np.all(mesh.area_faces > 1e-10)
+
+
+def test_internal_thread_takes_the_profiles_clearance():
+    from cadlib.config import load_profile
+
+    p = load_profile()
+    with_p = internal_thread_tube(20.0, 12.0, 1.75, 6.0, p=p)
+    by_hand = internal_thread_tube(20.0, 12.0 + p.thread_clearance_mm, 1.75, 6.0)
+    assert with_p.volume == pytest.approx(by_hand.volume, rel=1e-6)

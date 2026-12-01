@@ -47,7 +47,7 @@ Build flags:
 ## Adding a part
 
 1. `uv run cad.py new part phone-stand`
-2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`. Example: [parts/example-bracket](parts/example-bracket/model.py).
+2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`; for a size in `_validate` or your own geometry use its sizes with the clearance already in (`clearance_d`, `cbore_d`, `csk_d`, `nut_flats`, `nut_corners`, `wood_clearance_d`, `wood_head_d`) instead of adding `p.hole_clearance_mm` by hand, and pass `p=p` to `internal_thread_tube` with the nominal thread size. Example: [parts/example-bracket](parts/example-bracket/model.py).
 3. `uv run cad.py build parts/phone-stand`, look at `out/phone-stand.png` and the report.
 4. Open `out/phone-stand.3mf` (or the STL) in Bambu Studio, check it shows no mesh warnings, then print.
 

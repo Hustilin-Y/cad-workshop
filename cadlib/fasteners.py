@@ -82,6 +82,47 @@ def thread(size: str) -> Metric | Inch:
     raise ValueError(f"fastener {size} isn't described, there are: {', '.join([*METRIC, *INCH])}")
 
 
+# --- sizes with the profile's clearance: models take these instead of adding it by hand ---
+
+def clearance_d(size: str, p: Profile) -> float:
+    """A screw's clearance hole: ISO 273 fine (ASME close fit for inch) + `hole_clearance_mm`."""
+    return thread(size).clear_fine + p.hole_clearance_mm
+
+
+def cbore_d(size: str, p: Profile) -> float:
+    """The counterbore for an ISO 4762 socket head + `hole_clearance_mm`."""
+    return metric(size).cbore_d + p.hole_clearance_mm
+
+
+def csk_d(size: str, p: Profile) -> float:
+    """The top of a 90° countersink (ISO 15065) + `hole_clearance_mm`."""
+    return metric(size).csk_d + p.hole_clearance_mm
+
+
+def nut_flats(size: str, p: Profile) -> float:
+    """A nut pocket across its flats: ISO 4032 s + `slide_fit_mm`."""
+    return thread(size).nut_s + p.slide_fit_mm
+
+
+def nut_corners(size: str, p: Profile) -> float:
+    """A nut pocket across its corners."""
+    return 2 * nut_flats(size, p) / 3 ** 0.5
+
+
+def wood_clearance_d(d: float, p: Profile) -> float:
+    """The hole a wood screw of diameter d passes through freely."""
+    return d + WOOD_SCREW_CLEARANCE + p.hole_clearance_mm
+
+
+def wood_head_d(d: float, p: Profile, head_d: float | None = None) -> float:
+    """The countersink top for a wood screw's head: DIN 7997 dk, or a measured `head_d`."""
+    if head_d is None:
+        if d not in WOOD_SCREW_HEAD:
+            raise ValueError(f"wood screw {d} mm isn't described, there are: {', '.join(f'{k:g}' for k in WOOD_SCREW_HEAD)}; or pass head_d")
+        head_d = WOOD_SCREW_HEAD[d]
+    return head_d + p.hole_clearance_mm
+
+
 def _down_cylinder(d: float, depth: float) -> Part:
     """A cylinder from Z=+EPS down to Z=−depth."""
     return Pos(0, 0, (EPS - depth) / 2) * Cylinder(d / 2, depth + EPS)
@@ -89,8 +130,7 @@ def _down_cylinder(d: float, depth: float) -> Part:
 
 def clearance_hole(size: str, depth: float, p: Profile) -> Part:
     """Through or blind hole for a screw: ISO 273 fine (ASME close fit for inch) + the printer's clearance."""
-    m = thread(size)
-    return _down_cylinder(m.clear_fine + p.hole_clearance_mm, depth)
+    return _down_cylinder(clearance_d(size, p), depth)
 
 
 def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | None = None) -> Part:
@@ -98,13 +138,12 @@ def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | No
     m = metric(size)
     head_depth = m.head_h + p.layer_mm if head_depth is None else head_depth
     hole = clearance_hole(size, depth, p)
-    return hole + _down_cylinder(m.cbore_d + p.hole_clearance_mm, head_depth)
+    return hole + _down_cylinder(cbore_d(size, p), head_depth)
 
 
 def countersunk_hole(size: str, depth: float, p: Profile) -> Part:
     """Hole for a 90° countersunk screw: a cone from the head diameter down to the hole."""
-    m = metric(size)
-    return _countersink(m.clear_fine + p.hole_clearance_mm, m.csk_d + p.hole_clearance_mm, depth)
+    return _countersink(clearance_d(size, p), csk_d(size, p), depth)
 
 
 # Countersunk wood/plug screws with a 90° head: d → head diameter dk.
@@ -116,11 +155,7 @@ WOOD_SCREW_CLEARANCE = 0.4  # added to the thread diameter, like ISO 273 fine, s
 
 def wood_screw_countersunk_hole(d: float, depth: float, p: Profile, head_d: float | None = None) -> Part:
     """Through hole for a countersunk wood screw of diameter d (mm): the thread passes freely, the head sits flush."""
-    if head_d is None:
-        if d not in WOOD_SCREW_HEAD:
-            raise ValueError(f"wood screw {d} mm isn't described, there are: {', '.join(f'{k:g}' for k in WOOD_SCREW_HEAD)}; or pass head_d")
-        head_d = WOOD_SCREW_HEAD[d]
-    return _countersink(d + WOOD_SCREW_CLEARANCE + p.hole_clearance_mm, head_d + p.hole_clearance_mm, depth)
+    return _countersink(wood_clearance_d(d, p), wood_head_d(d, p, head_d), depth)
 
 
 def _countersink(hole_d: float, head_d: float, depth: float) -> Part:
@@ -140,7 +175,7 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
     slot > 0 extends the pocket sideways along +X by that length: a slot to slide the nut in from the side.
     """
     m = thread(size)
-    s = m.nut_s + p.slide_fit_mm                       # across flats with clearance
+    s = nut_flats(size, p)
     depth = m.nut_m + p.layer_mm if depth is None else depth
     # RegularPolygon takes the circumscribed circle, s = 2·R·cos30°. Vertices at 0° and 180°, so the flats run along X.
     hexagon = RegularPolygon(s / (3 ** 0.5), 6)

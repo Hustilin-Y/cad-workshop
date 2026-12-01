@@ -21,7 +21,7 @@ returns two bodies. So the tube is built 2 pitches longer at each end,
 the turns are fused, and then the finished body is trimmed to height.
 
 A printed thread always needs clearance: pass the diameter with the clearance included
-(THREAD_D + p.thread_clearance_mm for an internal one). Take the clearance from the printer profile.
+(pass `p=` to internal_thread_tube and it adds p.thread_clearance_mm). Take the clearance from the printer profile.
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ from __future__ import annotations
 import math
 
 from build123d import Box, Cylinder, Helix, Plane, Polygon, Pos, Solid, sweep
+
+from .config import Profile
 
 ISO_THREAD_H = 0.541266   # ISO thread height as a share of the pitch (5H/8, H = 0.866P)
 ISO_FLANK_DEG = 30.0      # ISO flank angle from the radial plane
@@ -75,8 +77,8 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
     """A rod with an external thread Ø major_d over its whole height, `length` high (from Z = 0).
 
     The core is the minor diameter; the turns reach major_d. For a printed pair, give the internal
-    thread the clearance (internal_thread_tube(..., major_d + p.thread_clearance_mm, ...)) and keep
-    this one nominal. `down`: see the module docstring.
+    thread the clearance (internal_thread_tube(..., major_d, ..., p=p) adds thread_clearance_mm) and
+    keep this one nominal. `down`: see the module docstring.
     """
     margin = 2 * pitch
     z0, z1 = -margin, length + margin
@@ -102,11 +104,14 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
 
 
 def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: float,
-                         down: int | None = -1) -> Solid:
+                         down: int | None = -1, p: Profile | None = None) -> Solid:
     """A tube Ø outer_d, `length` high (from Z = 0), with an internal thread Ø major_d over its whole height.
 
-    `down`: see the module docstring.
+    Give the printer profile `p` and major_d is the nominal size: `thread_clearance_mm` is added here.
+    Without it major_d is taken as given (the clearance already in). `down`: see the module docstring.
     """
+    if p is not None:
+        major_d += p.thread_clearance_mm
     if outer_d <= major_d:
         raise ValueError(f"outer Ø{outer_d} must be larger than the thread Ø{major_d}")
     margin = 2 * pitch

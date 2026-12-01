@@ -32,7 +32,7 @@ def _hole_center(leg: float) -> float:
 
 
 def _validate(p) -> None:
-    hole_d = f.metric(SCREW).clear_fine + p.hole_clearance_mm
+    hole_d = f.clearance_d(SCREW, p)
     if THICKNESS < p.min_wall_mm:
         raise ValueError(f"THICKNESS {THICKNESS} is below the minimum wall {p.min_wall_mm} for the {p.nozzle_mm} nozzle")
     for name, leg in (("LEG_X", LEG_X), ("LEG_Z", LEG_Z)):
@@ -55,7 +55,7 @@ def build(p):
     outer = body.edges().filter_by(Axis.Y).filter_by(lambda e: abs(e.center().X) < 1e-6 and abs(e.center().Z) < 1e-6)
     body = fillet(outer, OUTER_FILLET)
 
-    hole_d = f.metric(SCREW).clear_fine + p.hole_clearance_mm
+    hole_d = f.clearance_d(SCREW, p)
     tool = f.clearance_hole(SCREW, THICKNESS, p) + f.chamfer_ring(hole_d, ENTRY_CHAMFER)
     body -= Pos(_hole_center(LEG_X), 0, THICKNESS) * tool                  # shelf: entry from above
     body -= Pos(THICKNESS, 0, _hole_center(LEG_Z)) * Rot(0, 90, 0) * tool  # post: entry from the inside
