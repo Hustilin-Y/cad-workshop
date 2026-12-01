@@ -92,6 +92,7 @@ from cadlib import fasteners as f   # clearance_hole, counterbore_hole, counters
 from cadlib import mesh as m        # load_source, repair, subtract, add, intersect, cut, split_by_plane, scale, scale_to, rotate, mirror, translate, drop_to_bed
 from cadlib.text import label       # lettering: extrude(Pos(x, y, z) * label("M3", 4), amount=0.6); a bare Text breaks the mesh on Linux
 from cadlib import marks as mk      # how a part goes: body += Pos(x, y, top) * mk.relief(mk.turn_arrow(10, p), p); arrow, lock(open=), index, tag("L" | "1" | "M4", size, p); relief(..., "deboss") sinks it; too small for 2 nozzle lines is refused
+from cadlib import grip            # how a part is handled, only where the hand acts: knob -= Pos(0, 0, top) * grip.flutes(d, h, p) (turn); pad += grip.ribs(w, l, p) (press/slide); lid -= grip.finger_groove(l, p) (slide, no undercut)
 from cadlib.shared import load_module  # a sibling part's shared code: load_module(Path(__file__).parent.parent / "lamp-hanger" / "hanger.py")
 from cadlib.logo import place_logo  # the workshop logo on a flat face: raised or sunk
 from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank; p=p adds thread_clearance_mm to the nominal major Ø
