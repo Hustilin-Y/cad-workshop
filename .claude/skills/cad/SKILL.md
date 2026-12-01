@@ -94,6 +94,7 @@ from cadlib.logo import place_logo  # the workshop logo on a flat face: raised o
 from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
+from cadlib import locate as lc     # pin pair: pair = lc.PinPair(30, 4, 6, d2=5); a += lc.pins(pair, p); b -= lc.sockets(pair, p) (B turned over about X); bought: lc.press_holes; lc.seat_bumps([(x1, y1), (x2, y2), (x3, y3)], p)
 from cadlib import mounts as mt       # board_clamp(t, p, screw=) | pipe_clamp(d, p, kind="snap"|"split") | bolt_pattern("vesa-75"|"vesa-100"|"amps"|"camera", depth, p) | ball("1in"|"1.5in", p) | opengrid_plate(cx, cy, p)
 from cadlib import joints as jt       # rosette(teeth, r, p, thickness=, bolt="M6"), mated(part, teeth, step)
 from cadlib import vessel as vs       # vessel(outer_rz, p, spline=) → drain(v, p, holes=, d=) → feet(v, p) | saucer(v, p, depth=) | reservoir(v, p, depth=, joint="thread"|"bayonet") | double_shell(v, gap, p)
