@@ -35,7 +35,7 @@ import trimesh
 from .checks import Report, down_vector
 from .config import PRINTER_TOML
 
-VERSION = 3                     # bump when the method changes, so old caches are not reused
+VERSION = 4                     # bump when the method changes, so old caches are not reused
 CLAMP_TOL = 0.3                 # nodes this close to the held end's plane are clamped, mm
 
 
@@ -122,9 +122,7 @@ def analyse(points: np.ndarray, tets: np.ndarray, loads, support, young: float, 
 def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: float, poisson: float,
                   *, load_radius: float) -> list[Field]:
     """One Field per load case (a list of loads each), on one assembled matrix and one multigrid."""
-    from pyamg import smoothed_aggregation_solver
-    from skfem import Basis, ElementTetP1, ElementTetP2, ElementVector, MeshTet, asm, solve, solver_iter_pcg
-    from skfem.helpers import eye, sym_grad, trace
+    from skfem import Basis, ElementTetP2, ElementVector, MeshTet, asm
     from skfem.models.elasticity import lame_parameters, linear_elasticity
 
     m = MeshTet(np.ascontiguousarray(points.T, float), np.ascontiguousarray(tets.T, np.int64))
@@ -134,6 +132,41 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
 
     locs = ib.doflocs                                         # (3, N), each dof's place
     comp = _comp_of(ib)
+    if not support.is_beam:
+        clamped = region_dofs(locs.T, comp, support.regions)
+    else:
+        clamped = _beam_clamp(support, locs, comp)
+
+    def rhs(loads) -> np.ndarray:
+        f = np.zeros(ib.N)
+        for load in loads:
+            dist = np.linalg.norm(locs.T - load.at, axis=1)
+            near = np.flatnonzero(dist < load_radius)
+            if len(near) < 3:
+                near = np.argsort(dist)[:30]
+            for c in range(3):
+                pick = near[comp[near] == c]
+                f[pick] += load.force_n * load.dir[c] / len(pick)
+        return f
+
+    return _solve_cases(m, ib, k, locs, comp, clamped, cases, rhs, lam, mu)
+
+
+def region_dofs(points: np.ndarray, comp: np.ndarray, regions) -> np.ndarray:
+    """The dofs held by region supports (cadlib.regions): every node in a region, in its `fix`
+    directions. A region that holds nothing is an error (it missed the part)."""
+    bounds = (points.min(axis=0), points.max(axis=0))
+    held = np.zeros(len(comp), bool)
+    for r in regions:
+        grow = max(CLAMP_TOL, 0.02 * getattr(r, "d", 0.0))      # a faceted bore lies a little off its circle
+        inside = r.contains(points, bounds, grow)
+        if not inside.any():
+            raise ValueError(f"SUPPORT {r.describe()} holds no point of the part: it misses it")
+        held |= inside & np.isin(comp, r.fix)
+    return np.flatnonzero(held)
+
+
+def _beam_clamp(support, locs: np.ndarray, comp: np.ndarray) -> np.ndarray:
     a = support.axis
     s = a @ locs
     s0, s1 = float(s.min()), float(s.max())
@@ -149,18 +182,13 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
         pin = face[np.argmin(np.linalg.norm(locs[:, face].T - middle, axis=1))]
         along = np.flatnonzero(np.all(np.isclose(locs.T, locs[:, pin]), axis=1) & ~cross)
         clamped = np.union1d(np.flatnonzero(held), along)
+    return clamped
 
-    def rhs(loads) -> np.ndarray:
-        f = np.zeros(ib.N)
-        for load in loads:
-            dist = np.linalg.norm(locs.T - load.at, axis=1)
-            near = np.flatnonzero(dist < load_radius)
-            if len(near) < 3:
-                near = np.argsort(dist)[:30]
-            for c in range(3):
-                pick = near[comp[near] == c]
-                f[pick] += load.force_n * load.dir[c] / len(pick)
-        return f
+
+def _solve_cases(m, ib, k, locs, comp, clamped, cases, rhs, lam, mu) -> list[Field]:
+    from pyamg import smoothed_aggregation_solver
+    from skfem import ElementTetP1, solve, solver_iter_pcg
+    from skfem.helpers import eye, sym_grad, trace
 
     free = np.setdiff1d(np.arange(ib.N), clamped)
     kk = k[free][:, free].tocsr()
@@ -217,12 +245,18 @@ def _layer_stresses(stress: np.ndarray, up: np.ndarray) -> tuple[np.ndarray, np.
 
 def _kept(points: np.ndarray, loads, support, band: float, radius: float, exclude) -> np.ndarray:
     """Nodes the check reads: outside the clamp band, the load patches and the excluded spots."""
-    a = support.axis
-    s = points @ a
-    s0, s1 = float(s.min()), float(s.max())
-    keep = s > s0 + band
-    if len(support.sides) == 2:
-        keep &= s < s1 - band
+    if not support.is_beam:
+        bounds = (points.min(axis=0), points.max(axis=0))
+        keep = np.ones(len(points), bool)
+        for r in support.regions:
+            keep &= ~r.contains(points, bounds, band)
+    else:
+        a = support.axis
+        s = points @ a
+        s0, s1 = float(s.min()), float(s.max())
+        keep = s > s0 + band
+        if len(support.sides) == 2:
+            keep &= s < s1 - band
     for load in loads:
         keep &= np.linalg.norm(points - load.at, axis=1) > radius
     for spot, r in exclude:
@@ -236,7 +270,7 @@ def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer) -> st
     h.update(np.ascontiguousarray(mesh.faces).tobytes())
     h.update(json.dumps({
         "v": VERSION, "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir)] for l in weighted],
-        "cases": [l.case for l in weighted], "support": list(support.sides), "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
+        "cases": [l.case for l in weighted], "support": list(support.sides) + [repr(r) for r in support.regions], "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
         "exclude": [[*map(float, p), float(r)] for p, r in exclude], "layer": layer,
     }, sort_keys=True).encode())
     return h.hexdigest()
