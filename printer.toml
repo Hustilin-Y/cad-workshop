@@ -35,7 +35,7 @@ outer_wall_line_mm = 0.82    # 0.40mm Standard @BBL P2S 0.8 nozzle
 inner_wall_line_mm = 0.82
 
 [tolerances]           # starting values for a 0.4 nozzle and PLA, refined by calibration
-hole_clearance_mm = 0.2      # added to the diameter of a hole for a shaft/screw
+hole_clearance_mm = 0.3      # added to the diameter of a hole for a shaft/screw; hole coupon 2026-12-01 (M3 screw, PLA): .10 and .20 the screw threads in, .30 slides through
 press_fit_mm = 0.05
 slide_fit_mm = 0.3
 # A real (metal) shaft in a printed bore is another pair than a printed pin in a printed hole: the metal

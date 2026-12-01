@@ -9,6 +9,7 @@ import trimesh
 from build123d import Box, Cylinder, Pos
 
 from cad import main
+from cadlib.config import load_profile
 from cadlib.export import export_all
 from cadlib.preview import section_loops
 
@@ -56,7 +57,7 @@ def test_build_uses_profile_flags(tmp_path, capsys):
     mesh = trimesh.load(folder / "out" / "hole.stl")
     loops = section_loops(mesh, "z")
     hole = min(loops, key=lambda loop: np.ptp(loop[:, 0]))
-    assert np.ptp(hole[:, 0]) == pytest.approx(3 + 0.2 + 0.1, abs=0.05)  # 3 mm + clearance + the ABS addition
+    assert np.ptp(hole[:, 0]) == pytest.approx(3 + load_profile().hole_clearance_mm + 0.1, abs=0.05)  # 3 mm + clearance + the ABS addition
 
 
 def test_check_and_inspect(tmp_path, capsys):
