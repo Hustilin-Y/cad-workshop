@@ -80,6 +80,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="export STL/3MF turned for printing (PRINT_DOWN on the bed); STEP keeps the design orientation")
     p.add_argument("--fea", action="store_true",
                    help="also check a part with LOADS by FEA (minutes, cached; needs uv sync --group fea)")
+    p.add_argument("--topo", action="store_true",
+                   help="a load-driven part (cadlib.topology): run the full optimisation (minutes) instead of "
+                        "the preliminary one, and freeze it in topology.npz")
     set_flag(p)
     profile_flags(p)
     p.set_defaults(func=cmd_build)
@@ -336,6 +339,9 @@ def _build(args, module) -> int:
 
     drain()  # clears leftovers of an earlier build
     drain_locks()
+    import cadlib.topology as topology
+
+    topology.MODE = "full" if getattr(args, "topo", False) else "auto"
     result = run_model(module, profile)
     locks = drain_locks()
     if isinstance(result, list):
@@ -377,6 +383,15 @@ def _build(args, module) -> int:
 MESH_CHECK_IDS = frozenset({"mesh", "volume", "bodies", "cavities"})   # the file's own mesh, not its placement
 
 
+def _add_notes(report, notes) -> None:
+    """Notes the model's tools logged: "Topology" lines from cadlib.topology, "Style" from the rest."""
+    for n in notes:
+        if n.tool == "topology":
+            report.add("Topology", n.level, n.message)
+        else:
+            report.add("Style", n.level, f"{n.tool}: {n.message}")
+
+
 def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down):
     """Export one body, turn it for --print-ready, check it; → (files, mesh, plate mesh, report)."""
     import trimesh
@@ -409,8 +424,7 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
             plate_mesh = turned
             print(f"  print-ready: STL/3MF turned with {label_for(down_vector(print_down))} on the bed; STEP as designed")
     report = check_mesh(mesh, profile, expected_bodies, print_down)
-    for n in drain():
-        report.add("Style", n.level, f"{n.tool}: {n.message}")
+    _add_notes(report, drain())
     if "3mf" in files and "stl" in files:
         mesh_3mf = load_mesh(files["3mf"])
         for c in check_mesh(mesh_3mf, profile, expected_bodies).checks:
@@ -1124,8 +1138,7 @@ def cmd_kit(args) -> int:
             mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
-            for n in drain():
-                report.add("Style", n.level, f"{n.tool}: {n.message}")
+            _add_notes(report, drain())
             _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash)
             _add_layer_lock(report, locks, profile)
             built[path] = {

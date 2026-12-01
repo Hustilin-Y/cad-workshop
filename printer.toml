@@ -211,3 +211,16 @@ bottom_layers = 5
 # dominated cells). UNVERIFIED for a printed gyroid until the bend coupon's series C.
 [infill]
 modulus_exp = 2.0
+
+[topology]                  # load-driven shape (cadlib.topology, roadmap 7c); times measured on an i7-8700K
+max_voxels = 25000          # full run (build --topo), 3D: about 0.7 GB and 3-4 s an iteration
+max_voxels_preliminary = 6000   # the first build of new inputs: about 1-3 minutes
+max_pixels = 40000          # planar mode, full run
+max_pixels_preliminary = 10000
+iterations = 200            # the overhang filter needs 150-300 to settle
+iterations_preliminary = 80
+beta_every = 30             # the projection sharpens every this many iterations
+beta_every_preliminary = 15
+percentile = 99             # the voxel stress read for sizing (the peak voxels are singular)
+tolerance = 0.15            # the sized safety may miss the target by this share
+rounds = 4                  # sizing runs at most
