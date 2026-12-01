@@ -21,7 +21,7 @@ Every command runs from the project root as `uv run cad.py ...`.
 2. **Create the folder:** `uv run cad.py new part <name>`. Latin letters with hyphens: `phone-stand`, `hose-clip`.
 3. **Write `model.py`.**
    - Every size is a parameter at the top, commented in mm with where the value came from ("measured", "tolerance").
-   - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), and walls no thinner than `p.min_wall_mm`.
+   - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), `p.shaft_press_mm` / `p.shaft_slide_mm` (a real metal shaft in a printed bore, through `cadlib.shafts`), and walls no thinner than `p.min_wall_mm`.
    - Fasteners only through `cadlib.fasteners`.
    - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`.
    - `build(p)` returns a build123d solid.
