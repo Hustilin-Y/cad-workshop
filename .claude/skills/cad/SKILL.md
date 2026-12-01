@@ -87,12 +87,13 @@ For snaps, locating features, kits, mechanisms, parts people handle, or changes 
 ```python
 from build123d import Box, Cylinder, Pos, Rot, fillet, chamfer, Axis, extrude, SlotCenterToCenter
 from cadlib import fasteners as f   # clearance_hole, counterbore_hole, countersunk_hole, wood_screw_countersunk_hole, nut_pocket, insert_hole, chamfer_ring
+                                    # sizes with the clearance in (never add it by hand): clearance_d, cbore_d, csk_d, nut_flats, nut_corners, wood_clearance_d, wood_head_d
                                     # a hole along the bed: up=(0, 1, 0) in the tool's axes before Rot (45° roof); a pocket opening onto the bed: bridge="stepped"
 from cadlib import mesh as m        # load_source, repair, subtract, add, intersect, cut, split_by_plane, scale, scale_to, rotate, mirror, translate, drop_to_bed
 from cadlib.text import label       # lettering: extrude(Pos(x, y, z) * label("M3", 4), amount=0.6); a bare Text breaks the mesh on Linux
 from cadlib.shared import load_module  # a sibling part's shared code: load_module(Path(__file__).parent.parent / "lamp-hanger" / "hanger.py")
 from cadlib.logo import place_logo  # the workshop logo on a flat face: raised or sunk
-from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank
+from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank; p=p adds thread_clearance_mm to the nominal major Ø
                                     # hand="left" needs marked=True and threads.left_mark(size) (an "L") on a visible face; starts=N: N turns side by side, lead N × pitch (quick lids); both parts of a pair alike
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)

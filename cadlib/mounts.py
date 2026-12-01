@@ -77,7 +77,7 @@ def board_clamp(thickness: float, p: Profile, *, depth: float = BOARD_DEPTH, wid
     else:
         y_out = -g / 2 - low
         x, z = depth / 2, width / 2
-        if width < m.nut_s / math.sqrt(3) * 2 + 2 * p.min_wall_mm:
+        if width < f.nut_corners(screw, p) + 2 * p.min_wall_mm:
             raise ValueError(f"board clamp: width {width:g} is too narrow for a {screw} nut pocket and its walls")
         # the pocket enters from the gap side (-Y)
         body = body - Pos(x, -g / 2, z) * Rot(-90, 0, 0) * f.nut_pocket(screw, p)
@@ -94,7 +94,7 @@ def split_hole_x(d: float, p: Profile, screw: str) -> float:
 
 def _hex_corner(screw: str, p: Profile) -> float:
     """Centre to corner of a nut pocket (its corners point along X)."""
-    return (f.metric(screw).nut_s + p.slide_fit_mm) / math.sqrt(3)
+    return f.nut_corners(screw, p) / 2
 
 
 def pipe_clamp(d: float, p: Profile, *, width: float = PIPE_WIDTH, wall: float = PIPE_WALL,

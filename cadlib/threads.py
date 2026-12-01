@@ -28,7 +28,7 @@ winds N turns side by side: the teeth keep the pitch apart, one turn advances N 
 so a lid closes in a fraction of a turn. Both parts of a pair take the same hand and starts.
 
 A printed thread always needs clearance: pass the diameter with the clearance included
-(THREAD_D + p.thread_clearance_mm for an internal one). Take the clearance from the printer profile.
+(pass `p=` to internal_thread_tube and it adds p.thread_clearance_mm). Take the clearance from the printer profile.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ import math
 
 from build123d import Box, Cylinder, Helix, Plane, Polygon, Pos, Rot, Sketch, Solid, sweep
 
+from .config import Profile
 from .text import label
 
 ISO_THREAD_H = 0.541266   # ISO thread height as a share of the pitch (5H/8, H = 0.866P)
@@ -121,8 +122,8 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
     """A rod with an external thread Ø major_d over its whole height, `length` high (from Z = 0).
 
     The core is the minor diameter; the turns reach major_d. For a printed pair, give the internal
-    thread the clearance (internal_thread_tube(..., major_d + p.thread_clearance_mm, ...)) and keep
-    this one nominal. `down`, `hand`, `starts`, `marked`: see the module docstring.
+    thread the clearance (internal_thread_tube(..., major_d, ..., p=p) adds thread_clearance_mm) and
+    keep this one nominal. `down`, `hand`, `starts`, `marked`: see the module docstring.
     """
     _check_turns(hand, starts, marked)
     margin = _margin(pitch, starts)
@@ -145,12 +146,16 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
 
 
 def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: float,
-                         down: int | None = -1, *, hand: str = "right", starts: int = 1,
-                         marked: bool = False) -> Solid:
+                         down: int | None = -1, p: Profile | None = None, *, hand: str = "right",
+                         starts: int = 1, marked: bool = False) -> Solid:
     """A tube Ø outer_d, `length` high (from Z = 0), with an internal thread Ø major_d over its whole height.
 
-    `down`, `hand`, `starts`, `marked`: see the module docstring.
+    Give the printer profile `p` and major_d is the nominal size: `thread_clearance_mm` is added here.
+    Without it major_d is taken as given (the clearance already in). `down`, `hand`, `starts`,
+    `marked`: see the module docstring.
     """
+    if p is not None:
+        major_d += p.thread_clearance_mm
     if outer_d <= major_d:
         raise ValueError(f"outer Ø{outer_d} must be larger than the thread Ø{major_d}")
     _check_turns(hand, starts, marked)

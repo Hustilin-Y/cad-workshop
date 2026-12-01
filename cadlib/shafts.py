@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from build123d import Circle, Cone, Cylinder, Face, Part, Plane, Polygon, Pos, Rectangle, Rot, extrude
 
 from .config import Profile
-from .fasteners import EPS, clearance_hole, nut_pocket, thread
+from .fasteners import EPS, clearance_hole, nut_flats, nut_pocket, thread
 
 LEAD_IN = 0.5        # the bore's 45° lead-in and the stub's tip chamfer, mm
 FITS = ("press", "slide")
@@ -137,7 +137,7 @@ def bore(s: Shaft, p: Profile, depth: float, fit: str = "press", *, set_screw: s
 def _nut(s: Shaft, p: Profile, size: str, c: float) -> tuple[float, float, float, float]:
     """(pocket width across the nut's flats, pocket thickness, the flat's y, the pocket's outer y)."""
     m = thread(size)
-    nut_w = m.nut_s + p.slide_fit_mm                      # as cadlib.fasteners.nut_pocket cuts it
+    nut_w = nut_flats(size, p)                            # as cadlib.fasteners.nut_pocket cuts it
     nut_m = m.nut_m + p.layer_mm
     y_flat = s.flat - s.d / 2 + c / 2
     return nut_w, nut_m, y_flat, y_flat + p.min_wall_mm + nut_m

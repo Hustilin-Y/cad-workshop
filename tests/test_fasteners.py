@@ -87,6 +87,31 @@ def test_insert_without_sizes_asks_for_a_measurement():
     assert f.insert_hole("M6", P, hole_d=8.0, length=12.7).volume > 0
 
 
+# --- sizes with the profile's clearance, so models never add it by hand ----------------------------
+
+def test_clearance_sizes_follow_the_profile():
+    m = f.METRIC["M4"]
+    assert f.clearance_d("M4", P) == pytest.approx(m.clear_fine + P.hole_clearance_mm)
+    assert f.cbore_d("M4", P) == pytest.approx(m.cbore_d + P.hole_clearance_mm)
+    assert f.csk_d("M4", P) == pytest.approx(m.csk_d + P.hole_clearance_mm)
+    assert f.nut_flats("M4", P) == pytest.approx(m.nut_s + P.slide_fit_mm)
+    assert f.nut_corners("M4", P) == pytest.approx(2 * (m.nut_s + P.slide_fit_mm) / math.sqrt(3))
+    assert f.wood_clearance_d(4.0, P) == pytest.approx(4.0 + f.WOOD_SCREW_CLEARANCE + P.hole_clearance_mm)
+    assert f.wood_head_d(4.0, P) == pytest.approx(f.WOOD_SCREW_HEAD[4.0] + P.hole_clearance_mm)
+    assert f.wood_head_d(4.0, P, head_d=7.5) == pytest.approx(7.5 + P.hole_clearance_mm)
+    with pytest.raises(ValueError, match="head_d"):
+        f.wood_head_d(7.0, P)
+
+
+def test_tools_are_cut_to_the_same_sizes():
+    body = _block_minus(f.clearance_hole("M4", 10, P))
+    assert _hole_diameters(body, 5)[0] == pytest.approx(f.clearance_d("M4", P), abs=0.05)
+    body = _block_minus(f.counterbore_hole("M4", 10, P))
+    assert _hole_diameters(body, 9.5)[0] == pytest.approx(f.cbore_d("M4", P), abs=0.05)
+    nut = f.nut_pocket("M4", P).bounding_box()
+    assert (nut.size.X, nut.size.Y) == pytest.approx((f.nut_corners("M4", P), f.nut_flats("M4", P)), abs=0.02)
+
+
 # --- print-aware holes: teardrop roofs (`up`), bridges over pockets on the bed, entry chamfer --------
 
 UP = (0.0, 1.0, 0.0)
