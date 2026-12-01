@@ -7,8 +7,9 @@ the file differently from how it's printed, print_down says which of its sides f
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 import numpy as np
 import trimesh
@@ -36,19 +37,37 @@ MAX_ISLAND_CANDIDATES = 50  # organic shapes give hundreds of tiny minima; the l
 AXIS_NAMES = {"+x": (1, 0, 0), "-x": (-1, 0, 0), "+y": (0, 1, 0), "-y": (0, -1, 0), "+z": (0, 0, 1), "-z": (0, 0, -1)}
 
 
+def check_id(name: str) -> str:
+    """A stable id from a check's display name: "5. Bodies above the bed" -> "bodies_above_bed"."""
+    return re.sub(r"[^a-z0-9]+", "_", re.sub(r"^\d+\.\s*", "", name).lower()).strip("_")
+
+
 @dataclass
 class Check:
+    """One line of the report. `id` is what code matches on (the name and message are for people and
+    may be reworded); `data` carries the numbers a consumer needs, e.g. {"count": 3}."""
     name: str
     level: Level
     message: str
+    id: str = ""
+    data: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            self.id = check_id(self.name)
 
 
 @dataclass
 class Report:
     checks: list[Check] = field(default_factory=list)
 
-    def add(self, name: str, level: Level, message: str) -> None:
-        self.checks.append(Check(name, level, message))
+    def add(self, name: str, level: Level, message: str, *, id: str | None = None,
+            data: dict[str, Any] | None = None) -> None:
+        self.checks.append(Check(name, level, message, id or "", dict(data or {})))
+
+    def get(self, id: str) -> Check | None:
+        """The first check with this id, or None."""
+        return next((c for c in self.checks if c.id == id), None)
 
     @property
     def failed(self) -> bool:
@@ -138,7 +157,7 @@ def _check_volume_and_bodies(mesh: trimesh.Trimesh, report: Report, expected_bod
     bodies = len(parts) - len(voids)
     if voids:
         sizes = ", ".join(f"{-c.volume:.0f} mm³" for c in sorted(voids, key=lambda c: c.volume)[:3])
-        report.add("2. Cavities", "warn",
+        report.add("2. Cavities", "warn", data={"count": len(voids)}, message=
                    f"{len(voids)} sealed cavit{'y' if len(voids) == 1 else 'ies'} inside ({sizes}): the slicer fills "
                    "it with supports or leaves trapped air. Vent it to the outside, or fill it if it was not meant")
     if bodies != expected_bodies:
@@ -210,9 +229,11 @@ def _check_base(mesh: trimesh.Trimesh, report: Report) -> None:
             "warn",
             f"{area:.1f} mm² on the bed, {share * 100:.0f}% of the part's footprint ({footprint:.0f} mm²) "
             f"at {height:.0f} mm tall: it may tear off or tip over. Turn it (Lay on Face), add a brim or supports",
+            data={"area_mm2": area, "share": share},
         )
     else:
-        report.add("5. Base", "ok", f"{area:.1f} mm² on the bed ({share * 100:.0f}% of the footprint)")
+        report.add("5. Base", "ok", f"{area:.1f} mm² on the bed ({share * 100:.0f}% of the footprint)",
+                   data={"area_mm2": area, "share": share})
 
 
 def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
@@ -224,6 +245,7 @@ def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
             "5. Bodies above the bed",
             "warn",
             f"{len(floating)} of the bodies don't touch the bed (bottom at {where} mm): they print only on supports",
+            data={"count": len(floating)},
         )
     islands, healed, checked, total = find_islands(mesh)
     notes = []
@@ -240,6 +262,7 @@ def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
             "warn",
             f"places where printing starts in the air: {len(islands)}: {where}{more}. "
             f"Needs supports or another orientation{note}",
+            data={"count": len(islands)},
         )
     elif not floating:
         report.add("5. Support", "ok", f"every layer rests on the one below{note}")
@@ -435,7 +458,7 @@ def _check_ceilings(mesh: trimesh.Trimesh, profile: Profile, report: Report) -> 
     found = ceilings(mesh, CEILING_BRIDGE_FACTOR * profile.max_bridge_mm)
     if found:
         where = "; ".join(f"{a:.0f} × {b:.0f} mm at Z {z:.1f}" for a, b, z in found[:3])
-        report.add("5. Ceilings", "warn",
+        report.add("5. Ceilings", "warn", data={"count": len(found)}, message=
                    f"flat undersides over air, too wide to bridge: {where}. A slab sticking out sideways "
                    "prints only on supports: turn the part or split it")
 
@@ -499,11 +522,11 @@ def _check_round_ceilings(mesh: trimesh.Trimesh, report: Report) -> None:
     where = "; ".join(f"≈Ø{d:.0f} × {l:.0f} mm at Z {z:.1f}" for d, l, z in (wide or found)[:3])
     more = f" (+{len(found) - 3} more)" if len(found) > 3 else ""
     if wide:
-        report.add("6. Round ceilings", "warn",
+        report.add("6. Round ceilings", "warn", data={"count": len(found), "wide": len(wide)}, message=
                    f"holes lying along the bed with a round top: {where}{more}. Over Ø{ROUND_WARN_D:g} the top "
                    "sags and the hole comes out small: give the cadlib.fasteners tool up= (a 45° teardrop roof)")
     else:
-        report.add("6. Round ceilings", "info",
+        report.add("6. Round ceilings", "info", data={"count": len(found), "wide": 0}, message=
                    f"small holes lying along the bed: {where}{more}. They bridge with a little sag; "
                    "up= on the cadlib.fasteners tool gives them a teardrop roof if they must fit")
 
@@ -512,6 +535,7 @@ def _check_overhangs(mesh: trimesh.Trimesh, report: Report) -> None:
     frac = overhang_fraction(mesh)
     text = f"{frac * 100:.1f}% of the area overhangs steeper than {OVERHANG_DEG:g}°"
     if frac > OVERHANG_WARN_SHARE:
-        report.add("6. Overhangs", "warn", f"{text}: it won't print without supports, or turn the part")
+        report.add("6. Overhangs", "warn", f"{text}: it won't print without supports, or turn the part",
+                   data={"share": frac})
     else:
-        report.add("6. Overhangs", "info", text)
+        report.add("6. Overhangs", "info", text, data={"share": frac})

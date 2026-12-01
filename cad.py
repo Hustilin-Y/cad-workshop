@@ -322,10 +322,7 @@ def _build(args, module) -> int:
     from cadlib.manifest import remove_stale, validate_hints
 
     remove_stale(manifest_path)  # first, so that no exit path (error, failed check) leaves an old manifest behind
-    source = folder / module.SOURCE if getattr(module, "SOURCE", None) else None
-    if source is not None and not source.is_file():
-        raise UserError(f"SOURCE = {module.SOURCE!r}: no such file in {_rel(folder)}")
-    source_hash = _sha256(source) if source else None
+    source, source_hash = _source(module, folder)
 
     try:
         hints = validate_hints(getattr(module, "PRINT_HINTS", None), profile)
@@ -346,12 +343,10 @@ def _build(args, module) -> int:
                              section, hints, result, t0, service)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down)
-    _add_service(report, service, hints, profile)
-    corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
+    corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
+                                   source, source_hash)
     if getattr(args, "fea", False):
         _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
-    if source:
-        _check_source(folder, source, source_hash, mesh, module, report)
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
 
     png = render_preview(mesh, out_dir / f"{name}.png", name, section=section, print_down=print_down)
@@ -372,6 +367,9 @@ def _build(args, module) -> int:
         return 1
     print(f"Done in {elapsed:.1f} s. Open the STL/3MF in Bambu Studio and make sure it shows no mesh warnings.")
     return 0
+
+
+MESH_CHECK_IDS = frozenset({"mesh", "volume", "bodies", "cavities"})   # the file's own mesh, not its placement
 
 
 def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down):
@@ -411,9 +409,9 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
     if "3mf" in files and "stl" in files:
         mesh_3mf = load_mesh(files["3mf"])
         for c in check_mesh(mesh_3mf, profile, expected_bodies).checks:
-            # The 3MF is checked only for its own mesh (checks 1–2); bed and support are the same as the STL's.
-            if c.level == "fail" and c.name.startswith(("1.", "2.")):
-                report.add(f"3MF {c.name}", "fail", c.message)
+            # The 3MF is checked only for its own mesh; bed and support are the same as the STL's.
+            if c.level == "fail" and c.id in MESH_CHECK_IDS:
+                report.add(f"3MF {c.name}", "fail", c.message, id=f"3mf_{c.id}", data=c.data)
         del mesh_3mf  # a second copy of the part: let it go before the PNG and the 3D preview
     return files, mesh, plate_mesh, report
 
@@ -475,6 +473,27 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         print(f"  JSON {_rel(out_dir / f'{name}.print.json')}")
     print(f"Done in {elapsed:.1f} s. Open the 3MF in Bambu Studio and make sure it shows no mesh warnings.")
     return 0
+
+
+def _source(module, folder: Path, where: str = "") -> tuple[Path | None, str | None]:
+    """A remix's original (SOURCE) and its hash before the build, or (None, None)."""
+    if not getattr(module, "SOURCE", None):
+        return None, None
+    source = folder / module.SOURCE
+    if not source.is_file():
+        raise UserError(f"{where}SOURCE = {module.SOURCE!r}: no such file in {_rel(folder)}")
+    return source, _sha256(source)
+
+
+def _part_checks(report, module, folder: Path, mesh, profile, print_down, hints, service, declared,
+                 source: Path | None, source_hash: str | None) -> tuple[list, float]:
+    """The checks `build` and `kit` both add after the mesh checks: service environment, the beam
+    estimate from LOADS, and for a remix its untouched original and the volume change against it."""
+    _add_service(report, service, hints, profile)
+    corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
+    if source:
+        _check_source(folder, source, source_hash, mesh, module, report)
+    return corners, raised
 
 
 def _service(module, where: str = ""):
@@ -1030,8 +1049,8 @@ def cmd_assembly(args) -> int:
 def cmd_kit(args) -> int:
     """Build each part of every kit in <folder>/kit.py, turn it as printed and write one 3MF per kit.
 
-    Per-part checks here are check_mesh only: the extras of `build` (EXPECTED_VOLUME_DELTA, remix
-    source checks, the 3MF re-check) are not run."""
+    Each part gets the same checks as `build` (mesh, environment, loads, a remix's original and its
+    EXPECTED_VOLUME_DELTA); only the re-check of the written 3MF and FEA are build-only."""
     import trimesh
 
     from cadlib.checks import check_mesh
@@ -1073,6 +1092,7 @@ def cmd_kit(args) -> int:
                 raise UserError(f"{_rel(path)}: {e}") from e
             service = _service(module, f"{_rel(path)}: ")
             declared = _loads(module, f"{_rel(path)}: ")
+            source, source_hash = _source(module, path, f"{_rel(path)}: ")
             from cadlib.style.log import drain
 
             drain()
@@ -1082,8 +1102,7 @@ def cmd_kit(args) -> int:
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
             for n in drain():
                 report.add("Style", n.level, f"{n.tool}: {n.message}")
-            _add_service(report, service, hints, profile)
-            _add_loads(report, declared, mesh, hints, profile, down)
+            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash)
             built[path] = {
                 "name": getattr(module, "NAME", path.name),
                 "folder": _rel(path),
