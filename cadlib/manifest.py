@@ -210,6 +210,8 @@ def build_manifest(
                 "hole_mm": profile.hole_clearance_mm,
                 "press_mm": profile.press_fit_mm,
                 "slide_mm": profile.slide_fit_mm,
+                "shaft_press_mm": profile.shaft_press_mm,
+                "shaft_slide_mm": profile.shaft_slide_mm,
                 "thread_mm": profile.thread_clearance_mm,
             },
         },
