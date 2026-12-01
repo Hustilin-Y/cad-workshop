@@ -220,4 +220,4 @@ beta_every_preliminary = 15
 percentile = 99             # the voxel stress read for sizing (the peak voxels are singular)
 tolerance = 0.15            # the sized safety may miss the target by this share
 rounds = 4                  # sizing runs at most
-sag_share = 0.01            # the most a load's point may sag, as a share of its lever (L/100): UNVERIFIED default, owner to confirm; 0 = strength only
+sag_share = 0.01            # the most a load's point may sag, as a share of its lever (L/100, the owner's choice 2026-12-01); 0 = strength only
