@@ -72,8 +72,13 @@ class Load:
 
 @dataclass(frozen=True)
 class Support:
-    sides: tuple[str, ...]     # one side (cantilever) or two opposite ones (simple beam)
-    axis: np.ndarray           # the beam axis, from the (first) held end into the part
+    sides: tuple[str, ...]     # one side (cantilever) or two opposite ones (simple beam); () with regions
+    axis: np.ndarray | None    # the beam axis, from the (first) held end into the part; None with regions
+    regions: tuple = ()        # cadlib.regions: where a part that is not a beam is held
+
+    @property
+    def is_beam(self) -> bool:
+        return not self.regions
 
 
 def _data(path: Path = PRINTER_TOML) -> dict:
@@ -194,8 +199,17 @@ def _class(where: str, raw: dict) -> tuple[str, int, bool]:
 
 
 def _support(raw) -> Support:
+    from .regions import Region
+
     if raw is None:
-        raise ValueError("LOADS without SUPPORT: say where the part is held, \"-x\" or (\"-x\", \"+x\")")
+        raise ValueError("LOADS without SUPPORT: say where the part is held, \"-x\" or (\"-x\", \"+x\"), "
+                         "or regions from cadlib.regions (hole, face, box)")
+    if isinstance(raw, Region):
+        raw = [raw]
+    if isinstance(raw, (list, tuple)) and raw and any(isinstance(r, Region) for r in raw):
+        if not all(isinstance(r, Region) for r in raw):
+            raise ValueError(f"SUPPORT {raw!r}: regions (cadlib.regions) and sides do not mix, give one kind")
+        return Support((), None, tuple(raw))
     sides = (raw,) if isinstance(raw, str) else tuple(raw)
     if len(sides) not in (1, 2) or not all(isinstance(s, str) for s in sides):
         raise ValueError(f"SUPPORT {raw!r}: one side like \"-x\" or two like (\"-x\", \"+x\")")
@@ -369,6 +383,10 @@ def check_loads(report: Report, declared, mesh: trimesh.Trimesh, material: str, 
     if pl.k_z is None:
         report.add("Plastic data", "warn", f"{material} has no k_z_asprinted in printer.toml: the data sheet's "
                                            f"{pl.z:g} MPa across the layers is used, real prints keep less")
+    if not support.is_beam:
+        report.add("Load", "info", "the part is held by regions (" + ", ".join(r.describe() for r in support.regions)
+                   + "), not as a beam: no beam estimate, build --fea checks it")
+        return 1.0
     a = support.axis
     proj = mesh.vertices @ a
     s0, s1 = float(proj.min()), float(proj.max())
@@ -402,6 +420,10 @@ def _check_case(report: Report, loads, support, mesh, material: str, pl, print_d
     """The beam estimate for loads acting together: (the shell's stress factor, the safety factor)."""
     ks = [duration_factor(l, material, path) for l in loads]
     weighted = [replace(l, force_n=l.force_n / k) for l, k in zip(loads, ks)]
+    if not support.is_beam:
+        report.add("Load", "info", "the part is held by regions (" + ", ".join(r.describe() for r in support.regions)
+                   + "), not as a beam: no beam estimate, build --fea checks it")
+        return 1.0
     a = support.axis
     proj = mesh.vertices @ a
     s0, s1 = float(proj.min()), float(proj.max())
