@@ -87,6 +87,7 @@ from cadlib.text import label       # lettering: extrude(Pos(x, y, z) * label("M
 from cadlib.shared import load_module  # a sibling part's shared code: load_module(Path(__file__).parent.parent / "lamp-hanger" / "hanger.py")
 from cadlib.logo import place_logo  # the workshop logo on a flat face: raised or sunk
 from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank
+                                    # hand="left" needs marked=True and threads.left_mark(size) (an "L") on a visible face; starts=N: N turns side by side, lead N × pitch (quick lids); both parts of a pair alike
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
 from cadlib import mounts as mt       # board_clamp(t, p, screw=) | pipe_clamp(d, p, kind="snap"|"split") | bolt_pattern("vesa-75"|"vesa-100"|"amps"|"camera", depth, p) | ball("1in"|"1.5in", p) | opengrid_plate(cx, cy, p)
