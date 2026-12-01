@@ -7,6 +7,10 @@ SUPPORT is clamped (two supports: both end faces held only across the beam, the 
 the node nearest its middle, so the beam rests and turns like the estimate's), each load from LOADS is spread
 over the nodes around its point, weighted by its class like the beam estimate (force over k_duration).
 
+Region supports (cadlib.regions): a face or a box is clamped in its `fix` directions; a screw bore
+is held by stiff springs on its wall, radial and along the screw but free round it, so one screw is
+a pivot and a moment needs two (the same model as cadlib.topology).
+
 The stress is projected to the corner nodes and read per layer direction: the stress normal to the
 layers (the print's up, from PRINT_DOWN) against the Z strength as printed, the larger principal stress
 in the layer plane against the X-Y strength. Single node peaks at a clamp, a load point or an
@@ -35,8 +39,9 @@ import trimesh
 from .checks import Report, down_vector
 from .config import PRINTER_TOML
 
-VERSION = 4                     # bump when the method changes, so old caches are not reused
+VERSION = 5                     # bump when the method changes, so old caches are not reused
 CLAMP_TOL = 0.3                 # nodes this close to the held end's plane are clamped, mm
+BORE_SPRING = 10.0              # a screw bore's springs, per node: this times E times the mesh's edge
 
 
 def available() -> bool:
@@ -134,6 +139,7 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
     comp = _comp_of(ib)
     if not support.is_beam:
         clamped = region_dofs(locs.T, comp, support.regions)
+        k = k + bore_springs(ib, support.regions, young, _mean_edge(points, tets))
     else:
         clamped = _beam_clamp(support, locs, comp)
 
@@ -152,18 +158,68 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
     return _solve_cases(m, ib, k, locs, comp, clamped, cases, rhs, lam, mu)
 
 
+def _grow(r) -> float:
+    return max(CLAMP_TOL, 0.02 * getattr(r, "d", 0.0))          # a faceted bore lies a little off its circle
+
+
 def region_dofs(points: np.ndarray, comp: np.ndarray, regions) -> np.ndarray:
-    """The dofs held by region supports (cadlib.regions): every node in a region, in its `fix`
-    directions. A region that holds nothing is an error (it missed the part)."""
+    """The dofs held by face and box supports (cadlib.regions): every node in a region, in its `fix`
+    directions. Screw bores are not clamped (bore_springs). A region that holds nothing is an error (it
+    missed the part); a lone bore with nothing else is refused, as by cadlib.topology."""
+    from .regions import Hole
+
     bounds = (points.min(axis=0), points.max(axis=0))
     held = np.zeros(len(comp), bool)
     for r in regions:
-        grow = max(CLAMP_TOL, 0.02 * getattr(r, "d", 0.0))      # a faceted bore lies a little off its circle
-        inside = r.contains(points, bounds, grow)
+        inside = r.contains(points, bounds, _grow(r))
         if not inside.any():
             raise ValueError(f"SUPPORT {r.describe()} holds no point of the part: it misses it")
-        held |= inside & np.isin(comp, r.fix)
+        if not isinstance(r, Hole):
+            held |= inside & np.isin(comp, r.fix)
+    if not held.any() and sum(isinstance(r, Hole) for r in regions) < 2:
+        raise ValueError("SUPPORT: one screw alone lets the part turn round it; add a second screw or a "
+                         "face or box the part rests on")
     return np.flatnonzero(held)
+
+
+def _mean_edge(points: np.ndarray, tets: np.ndarray) -> float:
+    return float(np.linalg.norm(points[tets[:, 0]] - points[tets[:, 1]], axis=1).mean())
+
+
+def bore_springs(ib, regions, young: float, edge: float):
+    """Stiff springs on every node of a screw bore's wall (cadlib.regions.hole), radial and along the
+    screw but free round it, so one screw is a pivot and a moment needs two, as on the real part and
+    in cadlib.topology. Stiffness: BORE_SPRING times E times the mesh's edge per node and direction."""
+    import scipy.sparse as sp
+
+    from .regions import Hole
+
+    holes = [r for r in regions if isinstance(r, Hole)]
+    n = ib.N
+    if not holes:
+        return sp.csr_matrix((n, n))
+    triples = np.vstack([np.column_stack([ib.nodal_dofs[c] for c in range(3)]),
+                         np.column_stack([ib.edge_dofs[c].ravel() for c in range(3)])])
+    pts = ib.doflocs[:, triples[:, 0]].T
+    bounds = (pts.min(axis=0), pts.max(axis=0))
+    k = BORE_SPRING * young * edge
+    rows, cols, vals = [], [], []
+    for r in holes:
+        a = np.asarray(r.axis, float)
+        for i in np.flatnonzero(r.contains(pts, bounds, _grow(r))):
+            v = pts[i] - np.asarray(r.centre)
+            radial = v - (v @ a) * a
+            dirs = [a]
+            if np.linalg.norm(radial) > 1e-9:
+                dirs.append(radial / np.linalg.norm(radial))
+            for d in dirs:
+                for ci in range(3):
+                    for cj in range(3):
+                        if d[ci] * d[cj] != 0.0:
+                            rows.append(triples[i, ci])
+                            cols.append(triples[i, cj])
+                            vals.append(k * d[ci] * d[cj])
+    return sp.csr_matrix((vals, (rows, cols)), shape=(n, n))
 
 
 def _beam_clamp(support, locs: np.ndarray, comp: np.ndarray) -> np.ndarray:

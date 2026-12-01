@@ -45,7 +45,7 @@ import numpy as np
 from ..config import PRINTER_TOML
 from ..regions import box, face, hole  # noqa: F401  (re-exported for models)
 
-VERSION = 2                 # bump when a change alters results, so frozen ones are recomputed
+VERSION = 3                 # bump when a change alters results, so frozen ones are recomputed
 MODE = "auto"               # "auto": frozen, else preliminary; "full": frozen full, else run it (build --topo)
 FROZEN_FILE = "topology.npz"
 KEEP_ENTRIES = 4
@@ -66,6 +66,7 @@ def settings(path: Path = PRINTER_TOML) -> dict:
         "percentile": float(t.get("percentile", 99.0)),
         "tolerance": float(t.get("tolerance", 0.15)),
         "rounds": int(t.get("rounds", 4)),
+        "sag_share": float(t.get("sag_share", 0.01)),
     }
 
 
@@ -122,16 +123,20 @@ def _voxel(lo, hi, dim: int, budget: int) -> float:
 
 def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, material: str | None = None,
              planar: bool = False, symmetry: str = "", overhang: bool = True, volume: float | None = None,
-             member_mm: float | None = None, frozen: Path | None | bool = None, path: Path = PRINTER_TOML):
+             member_mm: float | None = None, max_sag: float | bool | None = None, frozen: Path | None | bool = None,
+             path: Path = PRINTER_TOML):
     """The load-driven body inside `domain` (see the module docstring). `loads`, `support`: as LOADS
     and SUPPORT. `volume`: a fixed volume fraction instead of sizing by strength. `member_mm`: the
-    thinnest member (default twice p.min_wall_mm, at least 1.5 voxels). `frozen`: the file results are
-    kept in (default topology.npz beside the calling model), False for none."""
-    from ..loads import duration_factor, loads_of, plastic, safety_target
+    thinnest member (default twice p.min_wall_mm, at least 1.5 voxels). `max_sag`: the most a load's
+    point may sag under the load as it acts (not weighted by class), in mm; None: [topology] sag_share
+    of the load's lever (its distance to the nearest support); False: no stiffness limit, strength only.
+    `frozen`: the file results are kept in (default topology.npz beside the calling model), False for
+    none."""
+    from ..loads import cases_of, duration_factor, loads_of, plastic, safety_target
     from . import surface
     from .domain import build_design, to_manifold
     from .fem import Solver
-    from .simp import Settings, optimise, safety_estimate
+    from .simp import Settings, optimise, safety_estimate, sag_at_loads
 
     keep, avoid = list(keep), list(avoid)
     cfg = settings(path)
@@ -147,6 +152,24 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
     young, nu = min(moduli), pl.poisson if pl.poisson is not None else 0.35
     weighted = [replace(l, force_n=l.force_n / duration_factor(l, material, path)) for l in lds]
     target = safety_target(path)
+    k_case = [max(duration_factor(l, material, path) for l in g) for _, g in cases_of(lds)]
+    stiff_on = max_sag is not False and (max_sag is not None or cfg["sag_share"] > 0)
+
+    def limit(lever: float) -> float:
+        return float(max_sag) if max_sag not in (None, False) else cfg["sag_share"] * lever
+
+    def stiffness(d, res):
+        """(the worst actual sag over its limit, its case, sag mm, limit mm), None when off."""
+        if not stiff_on:
+            return None
+        worst = None
+        for ci, case in enumerate(sag_at_loads(d, res)):
+            for sag_w, lever in case:
+                sag, lim = sag_w * k_case[ci], limit(lever)
+                if worst is None or sag / lim > worst[0]:
+                    worst = (sag / lim, ci, sag, lim)
+        return worst
+
     member = member_mm if member_mm is not None else 2 * p.min_wall_mm
 
     bb = np.asarray(to_manifold(domain).bounding_box(), float)
@@ -157,7 +180,7 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
         "member": member, "print_down": print_down, "material": material, "E": young, "nu": nu,
         "xy": pl.xy, "z": pl.z_printed, "target": target, "min_wall": p.min_wall_mm,
         "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir), l.case] for l in weighted],
-        "support": list(sup.sides) + [repr(r) for r in sup.regions], "cfg": cfg,
+        "support": list(sup.sides) + [repr(r) for r in sup.regions], "cfg": cfg, "max_sag": max_sag,
     }
     key = _key(fixed_parts, domain, keep, avoid)
     if frozen is None:
@@ -182,11 +205,20 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
                                "run build (or build --topo) on the PC and copy topology.npz")
         quality = "full" if want_full else "preliminary"
         def verify(d, r):
-            return _fea_safety(_body(d, r, domain, keep, avoid, planar)[0], declared, material, print_down, p)
+            """(the FEA's margin as a safety: strength or sag, whichever is shorter, strength, sag mm)."""
+            got = _fea_safety(_body(d, r, domain, keep, avoid, planar)[0], declared, material, print_down, p)
+            if got is None:
+                return None
+            safety, deflection = got
+            sag = deflection * max(k_case)                    # the FEA solves the class-weighted loads
+            if not stiff_on:
+                return safety, safety, sag
+            lim = limit(max(lever for case in d.probes for _, _, lever in case))
+            return min(safety, target * lim / max(sag, 1e-12)), safety, sag
 
         meta, rho, design = _run(domain, keep, avoid, weighted, sup, p, cfg, quality, lo, hi, dim, planar,
                                  print_down, symmetry, overhang, volume, member, young, nu, pl, target,
-                                 Solver, Settings, optimise, safety_estimate, build_design, verify)
+                                 Solver, Settings, optimise, safety_estimate, build_design, verify, stiffness)
         rho = rho.astype(np.float16).astype(float)               # as frozen: the same body now and later
         if frozen:
             meta["saved"] = time.time()
@@ -214,8 +246,9 @@ def _body(design, rho, domain, keep, avoid, planar: bool):
     return surface.mesh_3d(design, rho, domain, keep, avoid)
 
 
-def _fea_safety(body, declared, material: str, print_down, p) -> float | None:
-    """The P2 FEA safety of a result (cadlib.fea, no cache), None without the fea group."""
+def _fea_safety(body, declared, material: str, print_down, p) -> tuple[float, float] | None:
+    """(the P2 FEA safety, the largest displacement in mm under the class-weighted loads) of a result
+    (cadlib.fea, no cache), None without the fea group."""
     from .. import fea
     from ..checks import Report
     from ..mesh import to_mesh
@@ -227,12 +260,14 @@ def _fea_safety(body, declared, material: str, print_down, p) -> float | None:
     if res is None:
         return None
     line = next((c.message for c in r.checks if c.name == "FEA"), "")
-    return float(line.split("safety ×")[1].split(" ")[0]) if "safety ×" in line else None
+    if "safety ×" not in line:
+        return None
+    return float(line.split("safety ×")[1].split(" ")[0]), float(res.deflection)
 
 
 def _run(domain, keep, avoid, weighted, sup, p, cfg, quality, lo, hi, dim, planar, print_down, symmetry,
          overhang, volume, member, young, nu, pl, target, Solver, Settings, optimise, safety_estimate,
-         build_design, verify=None):
+         build_design, verify=None, stiffness=None):
     """Sizes the volume on the preliminary grid; a full run then repeats the size on the fine grid and
     corrects it once if the voxel estimate misses; with the fea group (`verify`) the result is then
     checked by P2 FEA and, if that misses the target, the volume is corrected once more by the FEA's
@@ -252,8 +287,13 @@ def _run(domain, keep, avoid, weighted, sup, p, cfg, quality, lo, hi, dim, plana
                         overhang=overhang, beta_start=beta_start)
 
     def estimate(d, s_, res):
+        """The margin as a safety: the strength's, or the sag's limit over the sag times the target,
+        whichever is shorter (so the sizing meets both), and the case that sets it."""
         f, k, _ = safety_estimate(d, s_, res, young, nu, pl.xy, pl.z_printed, cfg["percentile"])
-        return f, k
+        st = stiffness(d, res) if stiffness is not None else None
+        if st is None or f <= target / st[0]:
+            return f, k
+        return target / st[0], st[1]
 
     iters_pre, every_pre = cfg["iterations_preliminary"], cfg["beta_every_preliminary"]
     done = [0]
@@ -297,25 +337,29 @@ def _run(domain, keep, avoid, weighted, sup, p, cfg, quality, lo, hi, dim, plana
         if sized and verify is not None:
             checked = verify(design, res.rho)
             if checked is not None:
-                fea_runs = [(vf, checked, case, res, safety)]
-                if abs(checked / target - 1) > cfg["tolerance"]:
-                    vf2 = _next_volume([(vf, checked)], target)
+                fea_runs = [(vf, checked[0], case, res, safety, checked)]
+                if abs(checked[0] / target - 1) > cfg["tolerance"]:
+                    vf2 = _next_volume([(vf, checked[0])], target)
                     r2, s2, k2 = run(design, solver, vf2, cfg["iterations"], cfg["beta_every"])
                     c2 = verify(design, r2.rho)
                     if c2 is not None:
-                        fea_runs.append((vf2, c2, k2, r2, s2))
+                        fea_runs.append((vf2, c2[0], k2, r2, s2, c2))
                         rounds += 1
-                vf, fea_safety, case, res, safety = _best(fea_runs, target, cfg["tolerance"])
-                fea_note = fea_safety
+                vf, _, case, res, safety, fea_note = _best(fea_runs, target, cfg["tolerance"])
     total_iters = done[0]
     inside = design.inside & ~design.avoid
+    strength, _, _ = safety_estimate(design, solver, res, young, nu, pl.xy, pl.z_printed, cfg["percentile"])
+    st = stiffness(design, res) if stiffness is not None else None
     meta = {
         "quality": quality, "h": h, "voxels": int(design.grid.n_elements), "dim": dim,
         "volume": float(res.rho[inside].mean()), "target_volume": vf, "safety": safety,
         "case": design.cases[case], "cases": len(design.cases), "iterations": total_iters,
         "seconds": time.perf_counter() - t0, "sized": sized, "rounds": rounds,
         "history": [[round(v, 4), round(f, 3)] for v, f in history],
-        "fea_safety": fea_note,
+        "fea_safety": None if fea_note is None else fea_note[1],
+        "fea_sag": None if fea_note is None else fea_note[2],
+        "strength": strength,
+        "sag": None if st is None else st[2], "sag_limit": None if st is None else st[3],
         "limit": "max" if sized and safety < target * (1 - cfg["tolerance"]) and vf >= VF_MAX - 1e-6 else
                  "min" if sized and safety > target * (1 + cfg["tolerance"]) and vf <= VF_MIN + 1e-6 else "",
     }
@@ -359,7 +403,7 @@ def _report(meta: dict, target: float, *, cached: bool, frozen) -> None:
           f"{meta['iterations']} iterations, material {100 * meta['volume']:.0f}% of the domain; {how}")
     case = f' (case "{meta["case"]}", the worst of {meta["cases"]})' if meta.get("case") else ""
     level = "info"
-    msg = (f"voxel estimate of the safety ×{meta['safety']:.1f}{case}, target ×{target:g}; it only sizes the "
+    msg = (f"voxel estimate of the safety ×{meta.get('strength', meta['safety']):.1f}{case}, target ×{target:g}; it only sizes the "
            "volume, build --fea gives the verdict. Strengths are data-sheet values, k_z_asprinted "
            "UNVERIFIED until the bend coupon prints")
     if meta.get("limit") == "max":
@@ -368,7 +412,13 @@ def _report(meta: dict, target: float, *, cached: bool, frozen) -> None:
     elif meta.get("limit") == "min":
         msg += f". Even {100 * VF_MIN:.0f}% material is stronger than needed: the load is light for this domain"
     _note(msg, level)
+    if meta.get("sag") is not None:
+        governs = ("stiffness" if target * meta["sag_limit"] / max(meta["sag"], 1e-12) < meta.get("strength", 0)
+                   else "strength")
+        _note(f"voxel estimate of the sag at a load's point: {meta['sag']:.2f} mm, the limit {meta['sag_limit']:.2f} mm "
+              f"(max_sag, or [topology] sag_share of the lever); the volume is set by {governs}")
     if meta.get("fea_safety") is not None:
-        _note(f"--topo checked the result by P2 FEA: safety ×{meta['fea_safety']:.1f} (the volume was sized to it)")
+        sag = f", sag {meta['fea_sag']:.2f} mm" if meta.get("fea_sag") is not None else ""
+        _note(f"--topo checked the result by P2 FEA: safety ×{meta['fea_safety']:.1f}{sag} (the volume was sized to them)")
     if meta["quality"] == "preliminary":
         _note("preliminary (coarse) result: build --topo runs the full one (minutes) and freezes it")

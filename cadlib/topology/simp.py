@@ -364,3 +364,17 @@ def safety_estimate(design: Design, solver: Solver, res: Result, young: float, p
         if f < worst:
             worst, worst_k, worst_ratio = f, k, ratio
     return worst, worst_k, worst_ratio
+
+
+def sag_at_loads(design: Design, res: Result) -> list[list[tuple[float, float]]]:
+    """Per case, per load: (the sag at the load's point along its direction in mm, its lever in mm),
+    under the case's forces as the design holds them (weighted by load class)."""
+    out = []
+    for probes, u in zip(design.probes, res.displacements):
+        d = design.dim
+        case = []
+        for nodes, direction, lever in probes:
+            disp = np.stack([u[d * nodes + c] for c in range(d)], axis=1).mean(axis=0)
+            case.append((float(abs(disp @ direction)), lever))
+        out.append(case)
+    return out

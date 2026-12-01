@@ -165,6 +165,7 @@ Changes made here:
 | 7a | **Load-driven structure, part 1: strength inputs, FEA core, gaudi, hitech** (owner's request 2026-11-28). See below. | L (about 5 days) | phase 7, `cadlib.style` merged (PR Hustilin-Y/cad-workshop#3), scikit-fem |
 | 7b | **Load-driven structure, part 2: parametric, biomech.** See below. | M to L (about 3 days) | 7a |
 | 7c | **Load-driven shape for any part: 3D topology optimisation** (owner's request 2026-11-30, before phase 10). SIMP on voxels with a multigrid solver, keep/avoid regions, region supports, a 45° overhang filter, sizing to the safety factor, a smooth mesh verified by P2 FEA. Plan `plans/2026-11-30-topology-7c.md`. | L (about 4 to 5 days) | 7a, 7b |
+| 7d | **The dialects as skins over the load-driven shape**, then retire the bracket-only code (owner's call 2026-11-30). hitech a truss inside the optimised outline, parametric and biomech a stress-graded lattice inside it, gaudi arches on the compression paths. Plan `plans/2026-12-01-style-skins-7d.md`, waiting for the owner's answers. | L (about 5 to 6 days) | 7c |
 | 8 | `cadlib.shafts` (D-shaft, knurled spline, square) with a coupon | 1 day | phase 2 |
 | 9 | Snap-fit cantilever generator with a strain check per plastic | 1 day | phases 2, 4 |
 | 10 | `cadlib.hose`: hose barb, O-ring groove, seal coupon | 1 day | phases 2, 5 |

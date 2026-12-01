@@ -306,3 +306,21 @@ def test_fix_needles_collapses_a_needle():
     assert out.is_watertight and out.is_winding_consistent
     assert len(out.vertices) == 5 and len(out.faces) == 6
     assert out.volume == pytest.approx(8 / 3, rel=1e-4)
+
+
+def test_sag_limit_adds_material_for_a_light_load(tmp_path):
+    """A light load sized by strength alone gives a thin, soft part; with a sag limit the volume grows
+    until the sag at the load's point is within it."""
+    from cadlib import topology as tp
+    from cadlib.topology import _load_frozen
+
+    domain = Box(80, 30, 6, align=(Align.MIN, Align.MIN, Align.MIN))
+    loads = [{"n": 15, "at": (78, 15, 3), "dir": "-y"}]
+    args = dict(print_down="-z", planar=True)
+    soft = tp.optimize(domain, _profile(), loads, tp.face("-x"), max_sag=False, frozen=tmp_path / "a.npz", **args)
+    stiff = tp.optimize(domain, _profile(), loads, tp.face("-x"), max_sag=0.15, frozen=tmp_path / "b.npz", **args)
+    assert stiff.volume > 1.2 * soft.volume
+    (meta, _), = _load_frozen(tmp_path / "b.npz").values()
+    assert meta["sag"] <= meta["sag_limit"] * 1.2 or meta["limit"] == "max"
+    (soft_meta, _), = _load_frozen(tmp_path / "a.npz").values()
+    assert soft_meta["sag"] is None

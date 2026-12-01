@@ -252,3 +252,68 @@ def test_the_field_is_the_envelope_of_the_cases():
     assert np.allclose(env.in_plane, np.maximum(one[0].in_plane, one[1].in_plane))
     near_wins = one[0].in_plane > one[1].in_plane
     assert np.allclose(np.abs(np.einsum("nc,nc->n", env.direction[near_wins], one[0].direction[near_wins])), 1)
+
+
+def _plate_with_bores(bores):
+    """A 60 x 20 x 6 plate in X-Y with screw bores Ø4 along Z at the given x (y = 10)."""
+    from build123d import Align, Cylinder
+
+    body = Box(60, 20, 6, align=(Align.MIN, Align.MIN, Align.MIN))
+    for x in bores:
+        body -= Pos(x, 10, 3) * Cylinder(2, 10)
+    return shape_to_mesh(body)
+
+
+def _solve_plate(bores, extra=()):
+    from cadlib import regions
+
+    mesh = _plate_with_bores(bores)
+    pts, tets = fea.tet_mesh(mesh, 2.5)
+    declared = ld.loads_of(SimpleNamespace(
+        LOADS=[{"n": 20, "at": (58, 10, 3), "dir": "-y"}],
+        SUPPORT=[regions.hole((x, 10, 3), "z", 4.0) for x in bores] + list(extra)))
+    loads, support = declared
+    return fea.analyse(pts, tets, loads, support, 2000.0, 0.35, load_radius=2.0)
+
+
+@needs_fea
+def test_one_bore_alone_is_a_pivot_and_refused():
+    with pytest.raises(ValueError, match="one screw alone"):
+        _solve_plate([6])
+
+
+@needs_fea
+def test_two_bores_hold_the_plate_as_pivots():
+    """Two screws carry the moment; the far bore's wall moves (a spring, not a clamp) a little."""
+    field = _solve_plate([6, 20])
+    sag = -field.displacement[np.argmin(np.linalg.norm(field.points - [58, 10, 3], axis=1)), 1]
+    assert sag > 0
+    # one bore plus a face the plate rests on (held along X only) also solves
+    from cadlib import regions
+
+    field2 = _solve_plate([6], extra=[regions.face("-x", fix="x")])
+    assert np.isfinite(field2.displacement).all()
+
+
+@needs_fea
+def test_bore_springs_leave_rotation_round_the_screw_free():
+    """Bore springs only: the stiffness matrix has a zero mode for rotation round a lone screw."""
+    from skfem import Basis, ElementTetP2, ElementVector, MeshTet
+
+    from cadlib import regions
+
+    mesh = _plate_with_bores([30])
+    pts, tets = fea.tet_mesh(mesh, 4.0)
+    m = MeshTet(np.ascontiguousarray(pts.T), np.ascontiguousarray(tets.T))
+    ib = Basis(m, ElementVector(ElementTetP2()))
+    s = fea.bore_springs(ib, [regions.hole((30, 10, 3), "z", 4.0)], 2000.0, 2.0)
+    locs = ib.doflocs
+    comp = fea._comp_of(ib)
+    turn = np.zeros(ib.N)                       # rotation about z through the bore's axis: (-dy, dx, 0)
+    dx, dy = locs[0] - 30, locs[1] - 10
+    turn[comp == 0] = -dy[comp == 0]
+    turn[comp == 1] = dx[comp == 1]
+    slide = np.zeros(ib.N)
+    slide[comp == 0] = 1.0
+    assert abs(turn @ (s @ turn)) < 1e-6 * (slide @ (s @ slide))
+    assert slide @ (s @ slide) > 0
