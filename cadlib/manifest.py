@@ -191,7 +191,10 @@ def build_manifest(
     estimate_g: float,
     hints: dict,
     original_sha256: str | None,
+    layer_locked: list[str] | None = None,
 ) -> dict:
+    """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
+    slicing side keeps `profile.layer_mm` when the list is not empty."""
     model_sha = _sha256(model_path)
     commit = _git_commit()
     return {
@@ -206,6 +209,8 @@ def build_manifest(
         "profile": {
             "material": profile.material,
             "nozzle_mm": profile.nozzle_mm,
+            "layer_mm": profile.layer_mm,
+            "layer_locked": sorted(set(layer_locked or [])),
             "tolerances": {
                 "hole_mm": profile.hole_clearance_mm,
                 "press_mm": profile.press_fit_mm,

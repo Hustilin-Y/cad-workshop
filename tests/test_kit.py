@@ -273,8 +273,9 @@ def _keys_cover(written, fixture, path=()):
         for key in set(fixture) & set(written):
             _keys_cover(written[key], fixture[key], path + (key,))
     elif isinstance(fixture, list):
-        assert isinstance(written, list) and written and fixture
-        _keys_cover(written[0], fixture[0], path + ("[]",))
+        assert isinstance(written, list), path
+        if fixture and written:                      # an empty list in the fixture only fixes the type
+            _keys_cover(written[0], fixture[0], path + ("[]",))
 
 
 def test_kit_manifest_has_the_fixtures_keys(tmp_path):
