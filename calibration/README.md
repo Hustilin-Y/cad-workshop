@@ -28,6 +28,8 @@ For each row find three values:
 
 Tell me the result, for example "holes: press .10, slide .25, free .35; pins: press .05, slide .20". I'll put the values into `printer.toml`. If holes and pins differ a lot, I'll give them separate tolerances.
 
+These fits are plastic in plastic. A real metal shaft (a potentiometer, a stepper) in a printed bore is another pair with its own keys, `shaft_press_mm` and `shaft_slide_mm`: the `shaft` coupon below sets them.
+
 The first layers at the holes are usually squeezed narrower (the elephant's foot). If it's tight there and free higher up, go by the top of the hole and mention it.
 
 ## Coupons for one fit

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -98,35 +97,31 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
     return dict(hints)
 
 
-_ISLANDS_RE = re.compile(r"in the air: (\d+)")
-_BODIES_RE = re.compile(r"^(\d+) of the bodies")
-
-
-def _count(report: Report, name: str, pattern: re.Pattern[str]) -> int:
+def _count(report: Report, id: str) -> int:
+    """The count a warning check carries in its data; matched by id, never by its wording."""
     for c in report.checks:
-        if c.name == name and c.level == "warn":
-            m = pattern.search(c.message)
-            if not m:
-                raise ValueError(f"cannot read the count from check {name!r}: {c.message!r}")
-            return int(m.group(1))
+        if c.id == id and c.level == "warn":
+            if "count" not in c.data:
+                raise ValueError(f"check {c.name!r} ({id}) warns without its count in data")
+            return int(c.data["count"])
     return 0
 
 
-def _warns(report: Report, name: str) -> bool:
-    return any(c.name == name and c.level == "warn" for c in report.checks)
+def _warns(report: Report, id: str) -> bool:
+    return any(c.id == id and c.level == "warn" for c in report.checks)
 
 
 def checks_summary(report: Report) -> dict:
     """The few check results the slicing connector needs (a missing check counts as 0 / False)."""
-    islands = _count(report, "5. Islands", _ISLANDS_RE)
-    bodies = _count(report, "5. Bodies above the bed", _BODIES_RE)
-    overhang = _warns(report, "6. Overhangs")
+    islands = _count(report, "islands")
+    bodies = _count(report, "bodies_above_the_bed")
+    overhang = _warns(report, "overhangs")
     return {
         "failed": report.failed,
         "islands": islands,
         "bodies_above_bed": bodies,
         "overhang_warn": overhang,
-        "base_warn": _warns(report, "5. Base"),
+        "base_warn": _warns(report, "base"),
         "supports_suggested": islands > 0 or bodies > 0 or overhang,
     }
 
@@ -215,6 +210,8 @@ def build_manifest(
                 "hole_mm": profile.hole_clearance_mm,
                 "press_mm": profile.press_fit_mm,
                 "slide_mm": profile.slide_fit_mm,
+                "shaft_press_mm": profile.shaft_press_mm,
+                "shaft_slide_mm": profile.shaft_slide_mm,
                 "thread_mm": profile.thread_clearance_mm,
             },
         },

@@ -30,6 +30,8 @@ class Profile:
     infill_share: float = 0.15       # infill the weight estimate assumes
     magnet_fit_mm: float = 0.1       # added to a disc magnet's measured diameter for its pocket
     gridfinity_joint_mm: float = 0.1  # per joint between Gridfinity plate pieces in a drawer
+    shaft_press_mm: float = 0.05     # a real shaft pressed into a printed bore (cadlib.shafts)
+    shaft_slide_mm: float = 0.3      # a real shaft sliding in a printed bore
     clearance_add_mm: float = 0.0    # the plastic's addition, already inside the fits above
     max_bridge_mm: float = 10.0      # longest bridge the style tools rely on
     watertight_lines: int = 4        # wall perimeters (even) a vessel needs to hold water (leak coupon)
@@ -91,6 +93,8 @@ def load_profile(
         infill_share=float(data.get("estimate", {}).get("infill_share", 0.15)),
         magnet_fit_mm=float(tol.get("magnet_fit_mm", 0.1)) + add,
         gridfinity_joint_mm=float(tol.get("gridfinity_joint_mm", 0.1)) + add,
+        shaft_press_mm=float(tol.get("shaft_press_mm", tol["press_fit_mm"])) + add,
+        shaft_slide_mm=float(tol.get("shaft_slide_mm", tol["slide_fit_mm"])) + add,
         clearance_add_mm=add,
         max_bridge_mm=float(printer.get("max_bridge_mm", 10)),
         watertight_lines=int(tol.get("watertight_lines", 4)),

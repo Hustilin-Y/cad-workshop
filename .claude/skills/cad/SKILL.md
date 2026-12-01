@@ -21,7 +21,7 @@ Every command runs from the project root as `uv run cad.py ...`.
 2. **Create the folder:** `uv run cad.py new part <name>`. Latin letters with hyphens: `phone-stand`, `hose-clip`.
 3. **Write `model.py`.**
    - Every size is a parameter at the top, commented in mm with where the value came from ("measured", "tolerance").
-   - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), and walls no thinner than `p.min_wall_mm`.
+   - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), `p.shaft_press_mm` / `p.shaft_slide_mm` (a real metal shaft in a printed bore, through `cadlib.shafts`), and walls no thinner than `p.min_wall_mm`.
    - Fasteners only through `cadlib.fasteners`.
    - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`. Fit-critical heights (a lid, a floor under a magnet, a snap's undercut) go through `cadlib.layers.check_on_layers(p, LID_T=LID_T, ...)`: the slicer rounds anything between layers. Minimum skins: `layers.at_least(FLOOR, 6, p, "FLOOR")`.
    - `build(p)` returns a build123d solid.
@@ -77,18 +77,26 @@ When the part is visible in use (brackets, hangers, arms, lamp parts) and the us
 
 For a single fit, `uv run cad.py coupon <feature>` (`hole`, `press`, `slide`, `magnet` (default 5x4, 6x2, 10x3, or `--size 8x2`), `thread --size M8`, `leak` for the watertight wall lines, `bend --series A|B|C --material petg` for the strength as printed, `shaft --size pot-6d` for a shaft's bore (profiles in `cadlib.shafts`), `snap` for the snap-fit strain (`cadlib.snaps`), range with `--from --to --step`) builds a labelled step series into `calibration/coupons/out/` and ends by naming the `printer.toml` key; read `calibration/coupons/README.md`. If fits don't work out, the user prints `calibration/` (`uv run cad.py build calibration`) for plastic-in-plastic fits and `calibration/fit-test` for screws, shafts and threads against metal. How to read the result is in `calibration/README.md`. The user names the values that fit, and we write them into `[tolerances]` in `printer.toml`. Per-plastic values go into `clearance_add_mm` of the right `[materials.*]` section. Models don't change.
 
+## Design knowledge
+
+Before designing fits, insert holes, captive nuts, snaps or hinges, anything that cycles, or when choosing orientation or infill for a loaded part, read `references/design-knowledge.md` (sourced rules with numbers). Profile values in `printer.toml` always win over the numbers there.
+For snaps, locating features, kits, mechanisms, parts people handle, or changes to `cadlib`/`cad.py`, also open the matching book file listed in `references/books/README.md` if that folder exists (local only, ignored by git: notes from the owner's paid books, never commit or quote them anywhere public).
+
 ## Cheat sheet
 
 ```python
 from build123d import Box, Cylinder, Pos, Rot, fillet, chamfer, Axis, extrude, SlotCenterToCenter
 from cadlib import fasteners as f   # clearance_hole, counterbore_hole, countersunk_hole, wood_screw_countersunk_hole, nut_pocket, insert_hole, chamfer_ring
+                                    # a hole along the bed: up=(0, 1, 0) in the tool's axes before Rot (45° roof); a pocket opening onto the bed: bridge="stepped"
 from cadlib import mesh as m        # load_source, repair, subtract, add, intersect, cut, split_by_plane, scale, scale_to, rotate, mirror, translate, drop_to_bed
 from cadlib.text import label       # lettering: extrude(Pos(x, y, z) * label("M3", 4), amount=0.6); a bare Text breaks the mesh on Linux
 from cadlib.shared import load_module  # a sibling part's shared code: load_module(Path(__file__).parent.parent / "lamp-hanger" / "hanger.py")
 from cadlib.logo import place_logo  # the workshop logo on a flat face: raised or sunk
 from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank
+                                    # hand="left" needs marked=True and threads.left_mark(size) (an "L") on a visible face; starts=N: N turns side by side, lead N × pitch (quick lids); both parts of a pair alike
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
+from cadlib import locate as lc     # pin pair: pair = lc.PinPair(30, 4, 6, d2=5); a += lc.pins(pair, p); b -= lc.sockets(pair, p) (B turned over about X); bought: lc.press_holes; lc.seat_bumps([(x1, y1), (x2, y2), (x3, y3)], p)
 from cadlib import mounts as mt       # board_clamp(t, p, screw=) | pipe_clamp(d, p, kind="snap"|"split") | bolt_pattern("vesa-75"|"vesa-100"|"amps"|"camera", depth, p) | ball("1in"|"1.5in", p) | opengrid_plate(cx, cy, p)
 from cadlib import joints as jt       # rosette(teeth, r, p, thickness=, bolt="M6"), mated(part, teeth, step)
 from cadlib import vessel as vs       # vessel(outer_rz, p, spline=) → drain(v, p, holes=, d=) → feet(v, p) | saucer(v, p, depth=) | reservoir(v, p, depth=, joint="thread"|"bayonet") | double_shell(v, gap, p)

@@ -286,3 +286,19 @@ def test_kit_manifest_has_the_fixtures_keys(tmp_path):
     _keys_cover(_kit_manifest(first), fixture)
     # the fixture's second plate shows the conflict shape: the same keys plus hint_conflicts
     assert set(fixture["plates"][1]) == set(fixture["plates"][0]) | {"hint_conflicts"}
+
+
+def test_kit_checks_a_remix_part_like_build(tmp_path, capsys):
+    """A remix in a kit gets the same checks as `build`: its original's hash and EXPECTED_VOLUME_DELTA."""
+    import trimesh
+
+    first = _kit(tmp_path, [[(".", 1)]], {"one": (20, "SOURCE = 'source/orig.stl'\nEXPECTED_VOLUME_DELTA = 5000\n")})
+    (first / "source").mkdir()
+    trimesh.creation.box((20, 10, 10)).export(first / "source" / "orig.stl")
+    (first / "SOURCE.md").write_text("SHA-256: `" + "0" * 64 + "`\n", encoding="utf-8")
+    assert main(["kit", str(first)]) == 1                      # the recorded hash does not match
+    assert "one fails its checks" in capsys.readouterr().out
+    from cad import _sha256
+
+    (first / "SOURCE.md").write_text(f"SHA-256: `{_sha256(first / 'source' / 'orig.stl')}`\n", encoding="utf-8")
+    assert main(["kit", str(first)]) == 0
