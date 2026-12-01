@@ -47,7 +47,7 @@ Build flags:
 ## Adding a part
 
 1. `uv run cad.py new part phone-stand`
-2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`. A hole or nut pocket that lies along the bed takes `up=` (the bed's up in the tool's axes, before you turn it) and gets a 45° roof, a counterbore or nut pocket that opens onto the bed takes `bridge="stepped"` (or `"sacrificial"`) so the layers above it bridge cleanly. Example: [parts/example-bracket](parts/example-bracket/model.py).
+2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`; for a size in `_validate` or your own geometry use its sizes with the clearance already in (`clearance_d`, `cbore_d`, `csk_d`, `nut_flats`, `nut_corners`, `wood_clearance_d`, `wood_head_d`) instead of adding `p.hole_clearance_mm` by hand, and pass `p=p` to `internal_thread_tube` with the nominal thread size. A hole or nut pocket that lies along the bed takes `up=` (the bed's up in the tool's axes, before you turn it) and gets a 45° roof, a counterbore or nut pocket that opens onto the bed takes `bridge="stepped"` (or `"sacrificial"`) so the layers above it bridge cleanly. Example: [parts/example-bracket](parts/example-bracket/model.py).
 3. `uv run cad.py build parts/phone-stand`, look at `out/phone-stand.png` and the report.
 4. Open `out/phone-stand.3mf` (or the STL) in Bambu Studio, check it shows no mesh warnings, then print.
 
@@ -150,7 +150,7 @@ Where a part lives: `ENVIRONMENT = "car-dash"` in a model (presets in `printer.t
 ```
 cad.py              CLI
 printer.toml        printer, nozzles, plastics, tolerances, filament estimate
-cadlib/             export, preview, checks, orient, estimate, info, fasteners, mesh, text, threads, finish, logo, opengrid, gridfinity, coupon, magnets, locate, marks, config, style/
+cadlib/             export, preview, checks, orient, estimate, info, fasteners, mesh, text, threads, finish, logo, opengrid, gridfinity, coupon, magnets, layers, locate, marks, config, style/
 parts/<name>/       parts from scratch: model.py, README.md, out/
 remix/<name>/       remixes: source/ (the original), remix.py, SOURCE.md, README.md, out/
 calibration/        tolerance gauge; fit-test/ for fits against metal; opengrid/ test pieces for an openGrid board; coupons/ output of `cad.py coupon`
@@ -170,6 +170,7 @@ The workshop installs as an add-in for [multiclaude](https://github.com/korsiche
 The workshop only prepares files. Slicing and printing are done by [bambu-mcp](https://github.com/Hustilin-Y/bambu-mcp), a separate project (a connector for Claude). The link between the two is a print manifest, `out/<name>.print.json` (schema version 1, UTF-8, sorted keys): the print-ready 3MF with its hash, the weight estimate, the material, nozzle and tolerances, the check results and the hints below.
 
 - It is written by `build --print-ready` and `kit` only. A plain `build` writes none and removes a stale one.
+- `profile.layer_mm` is the layer height the part was built for. When its geometry depends on it (a magnet pocket's depth, heights checked with `cadlib.layers.check_on_layers`, bridges one layer thick), `profile.layer_locked` lists why, the build report says so in a `Layer` line, and bambu-mcp keeps that layer height for every slice and variant instead of the one its print goal would pick, unless the owner names another.
 - A build or kit whose checks fail writes no manifest.
 - A part may carry slicing hints in `model.py`; all keys are optional, any other key or value fails the build with a message naming the key:
 

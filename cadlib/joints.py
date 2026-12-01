@@ -94,7 +94,7 @@ def rosette(teeth: int, r: float, p: Profile, *, thickness: float, bolt: str | N
     cut_h = trunc * slope * rc
     disc -= Pos(0, 0, cut_h / 2) * Cone(0, rc, cut_h)        # keep z ≤ trunc · slope · radius
     if bolt is not None:
-        d = f.metric(bolt).clear_fine + p.hole_clearance_mm
+        d = f.clearance_d(bolt, p)
         if d / 2 + p.min_wall_mm > r / 2:
             raise ValueError(f"rosette: a {bolt} hole leaves too little toothed face on R {r:g}")
         disc -= Pos(0, 0, (top - thickness) / 2) * Cylinder(d / 2, top + thickness + 2)

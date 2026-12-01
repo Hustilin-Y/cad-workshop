@@ -23,7 +23,7 @@ Every command runs from the project root as `uv run cad.py ...`.
    - Every size is a parameter at the top, commented in mm with where the value came from ("measured", "tolerance").
    - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), `p.shaft_press_mm` / `p.shaft_slide_mm` (a real metal shaft in a printed bore, through `cadlib.shafts`), and walls no thinner than `p.min_wall_mm`.
    - Fasteners only through `cadlib.fasteners`.
-   - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`.
+   - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`. Fit-critical heights (a lid, a floor under a magnet, a snap's undercut) go through `cadlib.layers.check_on_layers(p, LID_T=LID_T, ...)`: the slicer rounds anything between layers. Minimum skins: `layers.at_least(FLOOR, 6, p, "FLOOR")`.
    - `build(p)` returns a build123d solid.
    - If it prints on a side other than its bottom in the file, set `PRINT_DOWN`.
 4. **Build:** `uv run cad.py build parts/<name>`. Fix any FAIL. For a WARN, work out the cause and explain it to the user.
@@ -87,13 +87,14 @@ For snaps, locating features, kits, mechanisms, parts people handle, or changes 
 ```python
 from build123d import Box, Cylinder, Pos, Rot, fillet, chamfer, Axis, extrude, SlotCenterToCenter
 from cadlib import fasteners as f   # clearance_hole, counterbore_hole, countersunk_hole, wood_screw_countersunk_hole, nut_pocket, insert_hole, chamfer_ring
+                                    # sizes with the clearance in (never add it by hand): clearance_d, cbore_d, csk_d, nut_flats, nut_corners, wood_clearance_d, wood_head_d
                                     # a hole along the bed: up=(0, 1, 0) in the tool's axes before Rot (45° roof); a pocket opening onto the bed: bridge="stepped"
 from cadlib import mesh as m        # load_source, repair, subtract, add, intersect, cut, split_by_plane, scale, scale_to, rotate, mirror, translate, drop_to_bed
 from cadlib.text import label       # lettering: extrude(Pos(x, y, z) * label("M3", 4), amount=0.6); a bare Text breaks the mesh on Linux
 from cadlib import marks as mk      # how a part goes: body += Pos(x, y, top) * mk.relief(mk.turn_arrow(10, p), p); arrow, lock(open=), index, tag("L" | "1" | "M4", size, p); relief(..., "deboss") sinks it; too small for 2 nozzle lines is refused
 from cadlib.shared import load_module  # a sibling part's shared code: load_module(Path(__file__).parent.parent / "lamp-hanger" / "hanger.py")
 from cadlib.logo import place_logo  # the workshop logo on a flat face: raised or sunk
-from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank
+from cadlib.threads import internal_thread_tube   # threads for printing; down=-1/+1: the side facing the bed gets a 45° flank; p=p adds thread_clearance_mm to the nominal major Ø
                                     # hand="left" needs marked=True and threads.left_mark(size) (an "L") on a visible face; starts=N: N turns side by side, lead N × pitch (quick lids); both parts of a pair alike
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
