@@ -170,10 +170,12 @@ def apply_overrides(module: ModuleType, items: list[str] | None):
     hanger.ROUND_R) for one run. Values are Python literals (45, 0.3, False, "text", (1, 2));
     anything else is taken as text. Returns a function that puts the old values back.
 
-    Only what build(p) reads at run time changes: a value computed from parameters at import
-    (TOTAL = WIDTH + 2 * WALL at module level) keeps its old value.
+    A value computed from a set parameter at import (TOTAL = WIDTH + 2 * WALL at module level) is
+    computed again from the new value, its line run once more in source order; a name also given
+    with --set keeps the given value.
     """
     saved = []
+    names: dict[ModuleType, set[str]] = {}
     try:
         for item in items or []:
             name, sep, raw = item.partition("=")
@@ -194,13 +196,77 @@ def apply_overrides(module: ModuleType, items: list[str] | None):
             except (ValueError, SyntaxError):
                 value = raw.strip()
             saved.append((target, attr, getattr(target, attr, _ABSENT)))
+            names.setdefault(target, set()).add(attr)
             setattr(target, attr, value)
             was = "not set" if saved[-1][2] is _ABSENT else repr(saved[-1][2])
             print(f"  set {name} = {value!r} (was {was})")
+        for target, attrs in names.items():
+            _recompute(target, attrs, saved)
     except Exception:
         _restore(saved)
         raise
     return lambda: _restore(saved)
+
+
+def _recompute(target: ModuleType, attrs: set[str], saved: list) -> None:
+    """Runs again the module-level lines that compute an UPPER_CASE name from the set ones."""
+    given = {a: getattr(target, a) for a in attrs}
+    for node, names in _derived(target, attrs):
+        old = {n: getattr(target, n, _ABSENT) for n in names}
+        saved.extend((target, n, v) for n, v in old.items())
+        try:
+            exec(compile(ast.Module([node], type_ignores=[]), str(target.__file__), "exec"), target.__dict__)
+        except Exception as e:
+            where = getattr(target, "__name__", "the model")
+            raise UserError(f"--set: {where} line {node.lineno} computes {', '.join(names)} from a set value "
+                            f"and failed on the new one ({type(e).__name__}: {e}); set {', '.join(names)} too") from e
+        for a, v in given.items():  # a line like `A, B = ...` must not undo a value given with --set
+            setattr(target, a, v)
+        for n in names:
+            was = "not set" if old[n] is _ABSENT else repr(old[n])
+            print(f"  recomputed {n} = {getattr(target, n)!r} (was {was})")
+
+
+def derived_from(module: ModuleType, changed: set[str]) -> dict[str, tuple[int, set[str]]]:
+    """UPPER_CASE module-level names whose value is computed at import from one of `changed`, directly
+    or through another such name: {name: (line, the changed names behind it)}. Read from the source."""
+    found: dict[str, tuple[int, set[str]]] = {}
+    _derived(module, changed, found)
+    return found
+
+
+def _derived(module: ModuleType, changed: set[str], found: dict | None = None) -> list[tuple[ast.stmt, list[str]]]:
+    """The module-level statements behind derived_from, in source order, each with its UPPER_CASE names."""
+    found = {} if found is None else found
+    out: list[tuple[ast.stmt, list[str]]] = []
+    try:
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, TypeError, ValueError):
+        return out
+    for node in tree.body:  # in source order, so a chain A -> B -> C resolves in one pass
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        uses = {n.id for n in ast.walk(value) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            uses.add(node.target.id)
+        src = set(uses & changed)
+        for u in uses & found.keys():
+            src |= found[u][1]
+        if not src:
+            continue
+        hit = []
+        for t in targets:
+            for n in ast.walk(t):
+                if isinstance(n, ast.Name) and n.id.isupper() and n.id not in changed:
+                    found[n.id] = (node.lineno, src)
+                    hit.append(n.id)
+        if hit:
+            out.append((node, hit))
+    return out
 
 
 def _restore(saved) -> None:
