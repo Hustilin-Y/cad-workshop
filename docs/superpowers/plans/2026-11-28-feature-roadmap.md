@@ -303,9 +303,8 @@ built later from these modules on request).
 
 ## Status
 
-- Phase 7c (topology optimisation for any part) is built and verified in code on branch
-  `claude/phase-7c-topopt-07bfdd`, uncommitted until the owner asks (`plans/2026-11-30-topology-7c.md`,
-  "As built"). Owner's calls (2026-11-30): brackets, stands and shelves first, the domain from a block
+- Phase 7c (topology optimisation for any part) is built and verified in code
+  (`plans/2026-11-30-topology-7c.md`, "As built"). Owner's calls (2026-11-30): brackets, stands and shelves first, the domain from a block
   or the model, a preliminary run then the full one, smooth organic first, a planar mode with STEP,
   the dialect skins and the retirement of the bracket-only code in a later 7d. Phase 10 (hose) waits
   behind it on branch `claude/phase-10-hose`.
