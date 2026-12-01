@@ -85,3 +85,118 @@ def test_insert_without_sizes_asks_for_a_measurement():
     with pytest.raises(ValueError, match="measure"):
         f.insert_hole("M6", P)
     assert f.insert_hole("M6", P, hole_d=8.0, length=12.7).volume > 0
+
+
+# --- print-aware holes: teardrop roofs (`up`), bridges over pockets on the bed, entry chamfer --------
+
+UP = (0.0, 1.0, 0.0)
+
+
+def _steepest_ceiling(tool, up=UP) -> float:
+    """The largest cos between a tool face's outward normal and `up`: 1 is a flat ceiling over the
+    cavity, cos 45° (0.707) is the steepest roof that prints without support."""
+    mesh = shape_to_mesh(tool)
+    return float((mesh.face_normals @ np.asarray(up)).max())
+
+
+ROUND_TOOLS = {
+    "clearance": lambda up: f.clearance_hole("M4", 10, P, up=up),
+    "counterbore": lambda up: f.counterbore_hole("M4", 12, P, up=up),
+    "countersunk": lambda up: f.countersunk_hole("M4", 10, P, up=up),
+    "wood": lambda up: f.wood_screw_countersunk_hole(4.0, 10, P, up=up),
+    "self_tap": lambda up: f.self_tap_hole("M3", 8, up=up),
+    "insert": lambda up: f.insert_hole("M3", P, up=up),
+}
+
+
+@pytest.mark.parametrize("name", list(ROUND_TOOLS))
+def test_up_gives_every_round_tool_a_45_degree_roof(name):
+    plain, roofed = ROUND_TOOLS[name](None), ROUND_TOOLS[name](UP)
+    assert _steepest_ceiling(plain) > 0.99                     # today's hole: a flat top
+    assert _steepest_ceiling(roofed) < 0.72                    # no face over 45° from vertical
+    assert roofed.is_valid and roofed.volume > plain.volume
+    # the roof grows only towards `up`: the other sides stay as they were
+    a, b = plain.bounding_box(), roofed.bounding_box()
+    assert (b.min.Z, b.max.Z) == pytest.approx((a.min.Z, a.max.Z), abs=0.01)
+    assert b.min.Y == pytest.approx(a.min.Y, abs=0.02) and b.min.Z == pytest.approx(a.min.Z, abs=0.02)
+    assert b.max.Y > a.max.Y
+
+
+def test_teardrop_apex_is_r_root_2():
+    d = f.METRIC["M4"].clear_fine + P.hole_clearance_mm
+    tool = f.clearance_hole("M4", 10, P, up=(1.0, 0.0, 0.0))
+    bb = tool.bounding_box()
+    assert bb.max.X == pytest.approx(d / 2 * math.sqrt(2), abs=0.02)
+    assert bb.size.Y == pytest.approx(d, abs=0.02)
+
+
+def test_up_must_lie_across_the_hole():
+    with pytest.raises(ValueError, match="up"):
+        f.clearance_hole("M4", 10, P, up=(0, 0, 1))
+
+
+def test_nut_pocket_up_roofs_its_top_flat_and_refuses_a_slot():
+    m = f.METRIC["M3"]
+    s = m.nut_s + P.slide_fit_mm
+    pocket = f.nut_pocket("M3", P, up=UP)
+    bb = pocket.bounding_box()
+    assert bb.min.Y == pytest.approx(-s / 2, abs=0.02)                         # a flat on the bottom
+    assert bb.max.Y == pytest.approx(s / 2 + s / math.sqrt(3) / 2, abs=0.02)   # the roof's apex over the top flat
+    assert bb.size.X == pytest.approx(2 * s / math.sqrt(3), abs=0.02)          # corners at the sides
+    plain = f.nut_pocket("M3", P).bounding_box()
+    assert (bb.min.Z, bb.max.Z) == pytest.approx((plain.min.Z, plain.max.Z), abs=0.01)   # same depth, from Z=0 down
+    assert _steepest_ceiling(pocket) < 0.72
+    with pytest.raises(ValueError, match="slot"):
+        f.nut_pocket("M3", P, up=UP, slot=10)
+
+
+def _section_size(tool, z):
+    loops = section_loops(shape_to_mesh(tool), "z", z)
+    assert len(loops) == 1, f"{len(loops)} contours at z={z}"
+    return float(np.ptp(loops[0][:, 0])), float(np.ptp(loops[0][:, 1]))
+
+
+def test_stepped_bridge_over_a_counterbore():
+    m = f.METRIC["M3"]
+    hole_d, cb_d = m.clear_fine + P.hole_clearance_mm, m.cbore_d + P.hole_clearance_mm
+    hd, L = m.head_h + P.layer_mm, P.layer_mm
+    tool = f.counterbore_hole("M3", 10, P, bridge="stepped")
+    x, y = _section_size(tool, -hd - L / 2)                   # first layer: a slot across the counterbore
+    assert x == pytest.approx(cb_d, abs=0.05) and y == pytest.approx(hole_d, abs=0.05)
+    x, y = _section_size(tool, -hd - 1.5 * L)                 # second layer: a square
+    assert x == pytest.approx(hole_d, abs=0.05) and y == pytest.approx(hole_d, abs=0.05)
+    x, y = _section_size(tool, -hd - 5 * L)                   # then the round hole
+    assert x == pytest.approx(hole_d, abs=0.05)
+    assert tool.volume > f.counterbore_hole("M3", 10, P).volume
+
+
+def test_sacrificial_bridge_leaves_a_two_layer_membrane():
+    m = f.METRIC["M3"]
+    hd, L = m.head_h + P.layer_mm, P.layer_mm
+    tool = f.counterbore_hole("M3", 10, P, bridge="sacrificial")
+    assert len(tool.solids()) == 2
+    assert section_loops(shape_to_mesh(tool), "z", -hd - L) == []
+
+
+def test_stepped_bridge_over_a_nut_pocket():
+    m = f.METRIC["M3"]
+    hole_d, s = m.clear_fine + P.hole_clearance_mm, m.nut_s + P.slide_fit_mm
+    depth, L = m.nut_m + P.layer_mm, P.layer_mm
+    tool = f.nut_pocket("M3", P, bridge="stepped")
+    x, y = _section_size(tool, -depth - L / 2)
+    assert x == pytest.approx(2 * s / math.sqrt(3), abs=0.05) and y == pytest.approx(hole_d, abs=0.05)
+    x, y = _section_size(tool, -depth - 1.5 * L)
+    assert x == pytest.approx(hole_d, abs=0.05) and y == pytest.approx(hole_d, abs=0.05)
+
+
+def test_bridge_values_and_bridge_with_up_are_refused():
+    with pytest.raises(ValueError, match="stepped"):
+        f.counterbore_hole("M3", 10, P, bridge="drill")
+    with pytest.raises(ValueError, match="bridge"):
+        f.counterbore_hole("M3", 10, P, up=UP, bridge="stepped")
+
+
+def test_chamfer_ring_default_grows_with_the_hole():
+    assert f.chamfer_ring(3.0).bounding_box().size.X == pytest.approx(3.0 + 2 * 0.6, abs=0.05)
+    assert f.chamfer_ring(10.0).bounding_box().size.X == pytest.approx(10.0 + 2 * 1.0, abs=0.05)
+    assert f.chamfer_ring(10.0, 0.4).bounding_box().size.X == pytest.approx(10.0 + 2 * 0.4, abs=0.05)

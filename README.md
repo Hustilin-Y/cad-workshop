@@ -47,7 +47,7 @@ Build flags:
 ## Adding a part
 
 1. `uv run cad.py new part phone-stand`
-2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`. Example: [parts/example-bracket](parts/example-bracket/model.py).
+2. In `parts/phone-stand/model.py` set the parameters at the top (mm) and the geometry in `build(p)`. Take clearances from `p` and screw holes from `cadlib.fasteners`. A hole or nut pocket that lies along the bed takes `up=` (the bed's up in the tool's axes, before you turn it) and gets a 45° roof, a counterbore or nut pocket that opens onto the bed takes `bridge="stepped"` (or `"sacrificial"`) so the layers above it bridge cleanly. Example: [parts/example-bracket](parts/example-bracket/model.py).
 3. `uv run cad.py build parts/phone-stand`, look at `out/phone-stand.png` and the report.
 4. Open `out/phone-stand.3mf` (or the STL) in Bambu Studio, check it shows no mesh warnings, then print.
 
