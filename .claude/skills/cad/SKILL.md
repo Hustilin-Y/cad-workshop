@@ -23,7 +23,7 @@ Every command runs from the project root as `uv run cad.py ...`.
    - Every size is a parameter at the top, commented in mm with where the value came from ("measured", "tolerance").
    - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), `p.shaft_press_mm` / `p.shaft_slide_mm` (a real metal shaft in a printed bore, through `cadlib.shafts`), and walls no thinner than `p.min_wall_mm`.
    - Fasteners only through `cadlib.fasteners`.
-   - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`.
+   - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`. Fit-critical heights (a lid, a floor under a magnet, a snap's undercut) go through `cadlib.layers.check_on_layers(p, LID_T=LID_T, ...)`: the slicer rounds anything between layers. Minimum skins: `layers.at_least(FLOOR, 6, p, "FLOOR")`.
    - `build(p)` returns a build123d solid.
    - If it prints on a side other than its bottom in the file, set `PRINT_DOWN`.
 4. **Build:** `uv run cad.py build parts/<name>`. Fix any FAIL. For a WARN, work out the cause and explain it to the user.

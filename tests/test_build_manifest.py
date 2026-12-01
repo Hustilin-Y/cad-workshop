@@ -145,8 +145,9 @@ def _same_keys(written, fixture, path=()):
         for key in expected:
             _same_keys(written[key], fixture[key], path + (key,))
     elif isinstance(fixture, list):
-        assert isinstance(written, list) and written and fixture
-        _same_keys(written[0], fixture[0], path + ("[]",))
+        assert isinstance(written, list), path
+        if fixture and written:                      # an empty list in the fixture only fixes the type
+            _same_keys(written[0], fixture[0], path + ("[]",))
 
 
 def test_part_manifest_has_the_fixtures_keys(tmp_path):
@@ -154,3 +155,22 @@ def test_part_manifest_has_the_fixtures_keys(tmp_path):
     assert main(["build", str(folder), "--print-ready", "--set", "WIDTH=45"]) == 0
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     _same_keys(_manifest(folder), fixture)
+
+
+def test_manifest_carries_the_layer_and_its_lock(tmp_path):
+    plain = _part(tmp_path)
+    assert main(["build", str(plain), "--print-ready"]) == 0
+    profile = _manifest(plain)["profile"]
+    assert profile["layer_mm"] == 0.2 and profile["layer_locked"] == []
+
+    magnet = tmp_path / "magnet"
+    shutil.copytree(plain, magnet, ignore=shutil.ignore_patterns("out"))
+    (magnet / "model.py").write_text(
+        "from build123d import Box, Pos\n"
+        "from cadlib.magnets import magnet, pocket\n"
+        "NAME = 'tiny'\n"
+        "def build(p):\n"
+        "    return Pos(0, 0, 5) * Box(30, 20, 10) - Pos(0, 0, 10) * pocket(magnet('6x2'), p)\n", encoding="utf-8")
+    assert main(["build", str(magnet), "--print-ready"]) == 0
+    profile = _manifest(magnet)["profile"]
+    assert profile["layer_mm"] == 0.2 and any("magnet" in r for r in profile["layer_locked"])
