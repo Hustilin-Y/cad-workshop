@@ -78,6 +78,7 @@ def check_mesh(
     _check_support(printed, report)
     _check_ceilings(printed, profile, report)
     _check_overhangs(printed, report)
+    _check_round_ceilings(printed, report)
     return report
 
 
@@ -132,7 +133,14 @@ def _check_volume_and_bodies(mesh: trimesh.Trimesh, report: Report, expected_bod
         report.add("2. Volume", "fail", f"volume {volume:.2f} mm³ (≤ 0, is the mesh inside out?)")
     else:
         report.add("2. Volume", "ok", f"{volume:.1f} mm³ ({volume / 1000:.2f} cm³)")
-    bodies = len(mesh.split(only_watertight=False))
+    parts = mesh.split(only_watertight=False)
+    voids = [c for c in parts if c.is_watertight and c.volume < 0]   # inward-facing shells: sealed cavities
+    bodies = len(parts) - len(voids)
+    if voids:
+        sizes = ", ".join(f"{-c.volume:.0f} mm³" for c in sorted(voids, key=lambda c: c.volume)[:3])
+        report.add("2. Cavities", "warn",
+                   f"{len(voids)} sealed cavit{'y' if len(voids) == 1 else 'ies'} inside ({sizes}): the slicer fills "
+                   "it with supports or leaves trapped air. Vent it to the outside, or fill it if it was not meant")
     if bodies != expected_bodies:
         report.add("2. Bodies", "warn", f"separate bodies: {bodies}, expected {expected_bodies}")
     else:
@@ -430,6 +438,74 @@ def _check_ceilings(mesh: trimesh.Trimesh, profile: Profile, report: Report) -> 
         report.add("5. Ceilings", "warn",
                    f"flat undersides over air, too wide to bridge: {where}. A slab sticking out sideways "
                    "prints only on supports: turn the part or split it")
+
+
+ROUND_STEEP_COS = np.cos(np.radians(OVERHANG_DEG)) + 0.01   # steeper than 45° (a teardrop's roof is exactly 45°)
+ROUND_SIDE_SIN = np.sin(np.radians(20))   # the roof must slope at least this far to both sides of its top
+ROUND_AXIS_Z = 0.3            # |axis · up| under this: the hole lies along the bed
+ROUND_WARN_D = 6.0            # holes up to this Ø bridge with a little sag (screw holes): info only
+ROUND_MAX_D = 30.0            # wider is a vault or an arch, not a hole: the overhangs check owns it
+ROUND_MIN_LEN = 1.0           # mm along the axis: shorter patches are chamfers and edges
+
+
+def round_ceilings(mesh: trimesh.Trimesh) -> list[tuple[float, float, float]]:
+    """Tops of round holes lying along the bed, without a 45° roof: (≈ diameter, length, Z) each.
+
+    Overhanging faces steeper than 45° joined across concave edges, i.e. the inside of a hole; a
+    rounded underside of the part is convex and never joins. The patch must turn about an axis that
+    lies along the bed and slope down to both sides of its top (a one-sided concave fillet does not),
+    and be at most ROUND_MAX_D across."""
+    z_min = mesh.bounds[0][2]
+    steep = mesh.face_normals[:, 2] < -ROUND_STEEP_COS
+    above = mesh.triangles[:, :, 2].min(axis=1) > z_min + BASE_Z_TOL_MM
+    idx = np.nonzero(steep & above)[0]
+    if len(idx) == 0:
+        return []
+    keep = np.zeros(len(mesh.faces), bool)
+    keep[idx] = True
+    adj = mesh.face_adjacency
+    joined = keep[adj[:, 0]] & keep[adj[:, 1]] & (~mesh.face_adjacency_convex | (mesh.face_adjacency_angles < 1e-3))
+    groups = trimesh.graph.connected_components(adj[joined], nodes=idx, min_len=1)
+    out = []
+    for g in groups:
+        g = np.asarray(list(g))
+        n = mesh.face_normals[g]
+        axis = np.linalg.svd(n, full_matrices=False)[2][-1]      # normals of a cylinder are ⟂ to its axis
+        if abs(axis[2]) > ROUND_AXIS_Z:
+            continue
+        across = np.cross(axis, [0, 0, 1])
+        across /= np.linalg.norm(across)
+        side = n @ across                                        # where each face's normal leans, across the axis
+        if side.min() > -ROUND_SIDE_SIN or side.max() < ROUND_SIDE_SIN:
+            continue                                             # flat, or sloping to one side only
+        pts = mesh.triangles[g].reshape(-1, 3)
+        length = float(np.ptp(pts @ axis))
+        if length < ROUND_MIN_LEN:
+            continue
+        chord = float(np.ptp(pts @ across))
+        half = np.radians(90 - OVERHANG_DEG)                     # the band past 45° spans ±45° about the top
+        d = chord / np.sin(half)                                 # chord = 2 r sin(45°)
+        if d > ROUND_MAX_D:
+            continue
+        out.append((d, length, float(pts[:, 2].max() - z_min)))
+    return sorted(out, key=lambda c: -c[0])
+
+
+def _check_round_ceilings(mesh: trimesh.Trimesh, report: Report) -> None:
+    found = round_ceilings(mesh)
+    if not found:
+        return
+    wide = [c for c in found if c[0] > ROUND_WARN_D]
+    where = "; ".join(f"≈Ø{d:.0f} × {l:.0f} mm at Z {z:.1f}" for d, l, z in (wide or found)[:3])
+    more = f" (+{len(found) - 3} more)" if len(found) > 3 else ""
+    if wide:
+        report.add("6. Round ceilings", "warn",
+                   f"holes lying along the bed with a round top: {where}{more}. Over Ø{ROUND_WARN_D:g} the top "
+                   "sags and the hole comes out small: give the cadlib.fasteners tool up= (a 45° teardrop roof)")
+    else:
+        report.add("6. Round ceilings", "info",
+                   f"small holes lying along the bed: {where}{more}. They bridge with a little sag; "
+                   "up= on the cadlib.fasteners tool gives them a teardrop roof if they must fit")
 
 
 def _check_overhangs(mesh: trimesh.Trimesh, report: Report) -> None:

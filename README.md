@@ -91,7 +91,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
 ## Checks in a build
 
 1. The mesh is closed and manifold, with no degenerate triangles. **Error.**
-2. The volume is above 0; the number of bodies is as expected. Volume ≤ 0 is an **error**, extra bodies a warning.
+2. The volume is above 0; the number of bodies is as expected. Volume ≤ 0 is an **error**, extra bodies a warning. A sealed cavity inside (an inward-facing shell) is a warning of its own, not a body: the slicer fills it with supports or traps air, so vent it or fill it.
 3. The part fits the 256 × 256 × 256 bed with a 5 mm margin. **Error.**
 4. Plausible scale: the size is between 5 and 1000 mm. Otherwise a warning: the model may be in inches or metres.
 5. Support, warnings:
@@ -100,6 +100,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
    - no islands: places where a layer starts in the air, as a slicer sees them. A small island that joins the part within 1 mm is only mentioned.
    - no ceilings: flat undersides (within 20° of facing down) over air, wider than twice `max_bridge_mm` both ways. A slab that sticks out sideways from a wall is no island and can be a small share of the area, yet it prints only on supports.
 6. Share of overhangs steeper than 45°; above 25% it's a warning.
+   Round ceilings: the top of a hole lying along the bed, steeper than 45° (a cylinder's inside, found by its concave edges, so rounded undersides don't count). Up to Ø6 it's mentioned (screw holes bridge with a little sag), wider it's a warning. A teardrop roof (`up=` on the `cadlib.fasteners` tool) clears it. Shown only when found, judged in the print orientation.
 7. For a remix: the change in volume and size against the original, and the original's hash.
 
 Checks 3, 5 and 6 are judged in the print orientation. If a model is printed on a side other than its bottom in the file, `model.py` sets `PRINT_DOWN = "-y"` (the side that goes on the bed); for someone else's file use `check <file> --down -y`. The files themselves are not turned (unless you build with `--print-ready`).
