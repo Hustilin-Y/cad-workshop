@@ -9,7 +9,7 @@ Layout rules from the book:
 
 - The pawl must be pulled into the tooth by the tooth's own face, not by its spring: the locking
   face leans over the tooth gap by an undercut angle α with tan α > μ (r/R > μ in the book). Steel
-  wants r/R 0.20-0.25 for μ 0.15; plastic on plastic has a higher μ (`snaps.FRICTION`, unverified),
+  wants r/R 0.20-0.25 for μ 0.15; plastic on plastic has a higher μ (`snaps.friction(p.material)`: printer.toml's friction_mu from the friction coupon, else 0.3),
   so the default undercut is atan(1.5 μ).
 - Wheel centre, contact point and pawl pivot are placed so the pawl's arm is square to the radius
   at the contact: the pivot lies on the tangent there. The spring only has to beat inertia.
@@ -30,7 +30,7 @@ from build123d import Circle, Part, Polygon, Pos, Rectangle, Rot, Sketch, extrud
 
 from .config import Profile
 from .fasteners import clearance_d
-from .snaps import FRICTION
+from .snaps import friction
 
 MIN_TEETH = 6
 UNDERCUT_MARGIN = 1.5    # the default undercut: tan α = this × μ
@@ -43,6 +43,7 @@ class Layout:
     depth: float        # tooth depth (tip to root)
     undercut: float     # degrees the locking face leans over the gap
     contact_angle: float = 0.0   # where the pawl sits round the wheel, degrees from +X
+    mu: float = 0.3              # the plastic's friction the undercut was chosen for
 
     @property
     def pitch(self) -> float:
@@ -84,8 +85,9 @@ def layout(teeth: int, r: float, depth: float, p: Profile, undercut: float | Non
         raise ValueError(f"depth {depth:g}: positive and under half of r")
     if depth < 2 * p.nozzle_mm * 2:
         raise ValueError(f"depth {depth:g}: under {4 * p.nozzle_mm:g} mm, too small a tooth to print and to hold")
-    und = math.degrees(math.atan(UNDERCUT_MARGIN * FRICTION)) if undercut is None else undercut
-    g = Layout(teeth, r, depth, und, contact_angle)
+    mu = friction(p.material)
+    und = math.degrees(math.atan(UNDERCUT_MARGIN * mu)) if undercut is None else undercut
+    g = Layout(teeth, r, depth, und, contact_angle, mu)
     tip_gap = 2 * math.pi * r / teeth
     if tip_gap < 2 * depth:
         raise ValueError(f"{teeth} teeth on r {r:g} leave {tip_gap:.1f} mm a tooth, under twice the depth: fewer teeth")
@@ -150,8 +152,9 @@ def pawl(g: Layout, p: Profile, arm: float, width: float, thickness: float, pin:
     return extrude(body, amount=thickness)
 
 
-def check_ratchet(g: Layout, mu: float = FRICTION) -> None:
+def check_ratchet(g: Layout, mu: float | None = None) -> None:
     """Raise when the locking face would push the pawl out: tan(undercut) must exceed μ."""
+    mu = g.mu if mu is None else mu
     if math.tan(math.radians(g.undercut)) <= mu:
         need = math.degrees(math.atan(mu))
         raise ValueError(f"ratchet: undercut {g.undercut:.1f}° does not pull the pawl in at μ {mu:g}: "
