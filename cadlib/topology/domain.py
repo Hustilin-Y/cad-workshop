@@ -217,10 +217,11 @@ def build_design(domain, keep, avoid, loads, support, h: float, *, print_down=No
         f = np.zeros(grid.n_dofs)
         case_probes = []
         for ld in group:
+            pts = (ld.zone if ld.zone is not None else ld.at[None])
             at = ld.at[:dim]
             if planar and abs(ld.dir[2]) > 1e-6:
                 raise ValueError(f"planar mode: the load at {tuple(ld.at)} points out of the X-Y plane ({tuple(ld.dir)})")
-            d = np.linalg.norm(nodes - at, axis=1)
+            d = _dist(nodes, pts[:, :dim])
             near = np.flatnonzero((d <= radius) & solid_nodes)
             if len(near) == 0:
                 cand = np.flatnonzero(solid_nodes)
@@ -233,7 +234,7 @@ def build_design(domain, keep, avoid, loads, support, h: float, *, print_down=No
                 f[dim * near + c] += ld.force_n * ld.dir[c] / len(near)
             lever = float(np.linalg.norm(n3[support_nodes] - ld.at, axis=1).min())
             case_probes.append((near, np.asarray(ld.dir, float)[:dim], lever))
-            dist = np.linalg.norm(c3 - ld.at, axis=1)
+            dist = _dist(c3, pts)
             keep_mask |= (dist <= radius + PAD_VOXELS * h) & inside & ~avoid_mask
             pad |= (dist <= radius + max(QUIET_MM, QUIET_VOXELS * h)) & inside & ~avoid_mask
         forces.append(f)
@@ -245,6 +246,13 @@ def build_design(domain, keep, avoid, loads, support, h: float, *, print_down=No
     return Design(grid, inside, keep_mask, avoid_mask, np.flatnonzero(held), forces,
                   [n for n, _ in groups], pad, up_axis, sign, up,
                   float(hi3[2] - lo3[2]) if planar else 1.0, (float(lo3[2]), float(hi3[2])), sym, springs, spans, probes, notes)
+
+
+def _dist(points: np.ndarray, to: np.ndarray) -> np.ndarray:
+    """Each point's distance to the nearest of `to`."""
+    from scipy.spatial import cKDTree
+
+    return cKDTree(to).query(points)[0]
 
 
 def _regions(support):

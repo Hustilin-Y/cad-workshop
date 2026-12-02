@@ -48,6 +48,8 @@ from ..regions import box, face, hole  # noqa: F401  (re-exported for models)
 
 VERSION = 3                 # bump when a change alters results, so frozen ones are recomputed
 MODE = "auto"               # "auto": frozen, else preliminary; "full": frozen full, else run it (build --topo)
+CONTACT_WALLS = 2.5          # a contact zone (pad, face, eye ring): this many min walls thick
+ZONE_STEP_MM = 2.0           # a contact zone's force is spread over points this far apart
 FROZEN_FILE = "topology.npz"
 KEEP_ENTRIES = 4
 
@@ -180,6 +182,10 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
     cfg = settings(path)
     declared = loads_of(SimpleNamespace(LOADS=loads, SUPPORT=support))
     lds, sup = declared
+    if any(l.contact for l in lds):
+        lds, zones, holes = _contacts(lds, domain, p)
+        keep, avoid = keep + zones, avoid + holes
+        declared = (lds, sup)
     material = (material or p.material).upper()
     pl = plastic(material, path)
     if pl is None:
@@ -224,7 +230,8 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
         "v": VERSION, "planar": planar, "symmetry": symmetry, "overhang": overhang, "volume": volume,
         "member": member, "print_down": print_down, "material": material, "E": young, "nu": nu,
         "xy": pl.xy, "z": pl.z_printed, "target": target, "min_wall": p.min_wall_mm,
-        "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir), l.case] for l in weighted],
+        "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir), l.case]
+                  + (list(l.contact) if l.contact else []) for l in weighted],
         "support": list(sup.sides) + [repr(r) for r in sup.regions], "cfg": cfg, "max_sag": max_sag,
     }
     if _plane_tag != "xy":
@@ -295,6 +302,72 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
     for n in notes:
         _note(n)
     return body
+
+
+def _contacts(lds, domain, p):
+    """(loads, zones, holes) for the loads that act through a contact zone (LOADS "contact"). Each zone
+    is kept solid, CONTACT_WALLS min walls thick, and the load is spread over it (Load.zone), so it
+    acts where the owner put it and has no point-load peak:
+    - "pad" (a board resting on the part): a strip `length` mm long centred on `at`, square to the load
+      and to the thin axis, across the whole thickness, reaching from `at` into the part along the load;
+    - "face" (a push on an end face or a screw seat): a `size` mm square patch centred on `at`, the same way;
+    - "eye" (a pin or a hook): a ring round `at` with a hole of the pin's Ø plus the hole clearance, its
+      axis the thin axis; the pin bears on the ring's loaded half.
+    The thin axis is the domain's thinnest axis square to the load (planar: the slab's thickness)."""
+    from build123d import Axis, Box, Cylinder, Pos
+
+    bb = domain.bounding_box()
+    lo, hi = np.array(tuple(bb.min)), np.array(tuple(bb.max))
+    t = CONTACT_WALLS * p.min_wall_mm
+    out, zones, holes = [], [], []
+    for ld in lds:
+        if not ld.contact:
+            out.append(ld)
+            continue
+        kind, extent = ld.contact
+        d = np.asarray(ld.dir, float)
+        square = [a for a in range(3) if abs(d[a]) < 0.5] or [int(np.argmin(np.abs(d)))]
+        thin = min(square, key=lambda a: hi[a] - lo[a])
+        e_t = np.eye(3)[thin]
+        u = np.cross(d, e_t)
+        u /= np.linalg.norm(u)
+        depth = float(hi[thin] - lo[thin])
+        mid = (lo[thin] + hi[thin]) / 2
+        if kind == "pad":
+            across = np.linspace(lo[thin] + t / 2, hi[thin] - t / 2, max(2, int(depth // ZONE_STEP_MM)))
+        elif kind == "face":
+            across = ld.at[thin] + np.linspace(-extent / 2, extent / 2, max(2, int(extent // ZONE_STEP_MM)))
+        else:
+            across = np.linspace(lo[thin] + t / 2, hi[thin] - t / 2, max(2, int(depth // ZONE_STEP_MM)))
+        if kind == "eye":
+            hole_r = (extent + p.hole_clearance_mm) / 2
+            centre = ld.at.copy()
+            centre[thin] = mid
+            turn = {0: Axis.Y, 1: Axis.X, 2: None}[thin]
+
+            def cyl(r, centre=centre, turn=turn):
+                c = Cylinder(r, depth)
+                return Pos(*centre) * (c.rotate(turn, 90) if turn is not None else c)
+
+            zones.append(cyl(hole_r + t) & domain)
+            holes.append(cyl(hole_r))
+            rim = hole_r + t / 2
+            line = [centre + rim * (np.cos(a) * d + np.sin(a) * u) for a in np.radians(np.linspace(-60, 60, 7))]
+        else:
+            n = max(2, int(round(extent / ZONE_STEP_MM)) + 1)
+            line = [ld.at + u * s for s in np.linspace(-extent / 2, extent / 2, n)]
+            size = np.abs(u) * extent + np.abs(d) * t + e_t * (depth if kind == "pad" else min(extent, depth))
+            centre = ld.at + d * t / 2
+            centre[thin] = mid if kind == "pad" else ld.at[thin]
+            zones.append(Pos(*centre) * Box(*np.maximum(size, 1e-3)) & domain)
+        zone = []
+        for q in line:
+            for c in across:
+                r = np.array(q, float)
+                r[thin] = c
+                zone.append(r)
+        out.append(replace(ld, zone=np.array(zone)))
+    return out, zones, holes
 
 
 def _body(design, rho, domain, keep, avoid, planar: bool, result=None):

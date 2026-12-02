@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 from build123d import Align, Box, Cylinder, Pos, Rot
@@ -40,13 +42,17 @@ def test_frame_round_trip_and_sides():
 
 
 @pytest.mark.slow
-def test_plain_skin_is_the_optimised_outline(tmp_path):
+def test_plain_skin_draws_smooth_members(tmp_path):
+    """7e: styled plain is the optimised layout drawn as a few smooth, load-sized members (not the raw
+    outline, which tp.optimize still gives)."""
+    from cadlib.style.log import drain
+
     domain, holes, loads, support = _plate_xy()
-    a = tp.optimize(domain, _profile(), loads, support, avoid=holes, print_down="-z", planar=True,
-                    frozen=tmp_path / "t.npz")
+    drain()
     b = tp.styled("plain", domain, _profile(), loads, support, avoid=holes, print_down="-z", planar=True,
                   frozen=tmp_path / "t.npz")
-    assert b.volume == pytest.approx(a.volume, rel=1e-6)
+    assert b.is_valid and len(b.solids()) == 1 and not b.is_inside((4, 5, 3))
+    assert any("smooth members" in n.message for n in drain())
     with pytest.raises(ValueError, match="skin"):
         tp.styled("rococo", domain, _profile(), loads, support, planar=True, frozen=tmp_path / "t.npz")
 
@@ -114,8 +120,8 @@ def test_lattice_skins_cut_cells_inside_the_outline(tmp_path, style):
     plain = tp.styled("plain", domain, _profile(), loads, support, **kw)
     drain()
     body = tp.styled(style, domain, _profile(), loads, support, **kw)
-    note = next(n.message for n in drain() if n.message.startswith(f"{style}:"))
-    cells = int(note.split(":")[1].split()[0])
+    note = next(n.message for n in drain() if n.message.startswith(f"{style}:") and " cells" in n.message)
+    cells = int(re.search(r"(\d+) (?:lattice )?cells", note).group(1))
     assert cells > 0
     assert body.is_valid and len(body.solids()) == 1
     assert not body.is_inside((5, 8, 3))
