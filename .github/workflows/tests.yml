@@ -11,7 +11,7 @@ jobs:
     # (no Arial, no libGL, case-sensitive paths). The logo data is private, so its tests skip here.
     # The tests marked slow run in their own job beside this one, so neither hits the time limit.
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60    # the suite runs 36-40 min on a GitHub runner; 40 cancelled runs that would pass
     steps:
       - uses: actions/checkout@v4
       - name: System libraries
