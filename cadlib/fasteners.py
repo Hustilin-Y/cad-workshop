@@ -14,6 +14,9 @@ Printing (opt-in, today's shapes stay the default):
   the bed: the first layer above the pocket keeps a slot as wide as the screw hole, the next a
   square, so every layer bridges straight between solid edges. `"sacrificial"` leaves a two-layer
   membrane to pierce after printing instead.
+- `vent=True` on blind holes something is pressed into (`insert_hole`, and `locate.press_holes`,
+  `magnets.pocket`, `shafts.bore`): a groove down the hole's wall to the bottom lets the trapped air
+  out, so the pin, magnet or shaft goes all the way in. `vent_groove` is the groove alone.
 """
 
 from __future__ import annotations
@@ -298,8 +301,21 @@ def self_tap_hole(size: str, depth: float, up: Up = None) -> Part:
     return _down_cylinder(d, depth, up) + chamfer_ring(d, 0.3)
 
 
+def vent_width(p: Profile) -> float:
+    """A vent groove's width and depth into the wall: two lines, at least 1 mm, so it stays open."""
+    return max(1.0, 2 * p.nozzle_mm)
+
+
+def vent_groove(d: float, depth: float, p: Profile, angle: float = 0.0) -> Part:
+    """A square groove down the wall of a Ø`d` hole, `depth` deep, at `angle` degrees from +X about Z:
+    the air under a pressed-in part escapes up it. Top at Z = 0, to subtract with the hole."""
+    w = vent_width(p)
+    groove = Pos(d / 2 + w / 2 - EPS, 0, (EPS - depth) / 2) * Box(w + 2 * EPS, w, depth + EPS)
+    return Rot(0, 0, angle) * groove
+
+
 def insert_hole(size: str, p: Profile, hole_d: float | None = None, length: float | None = None, extra: float = 1.0,
-                up: Up = None) -> Part:
+                up: Up = None, vent: bool = False) -> Part:
     """Hole for a heat-set insert: the maker's diameter, depth = insert length + `extra` for displaced plastic.
 
     No printer clearance is added: the makers' D3 is meant for a printed hole, and the insert has to
@@ -310,4 +326,5 @@ def insert_hole(size: str, p: Profile, hole_d: float | None = None, length: floa
     length = m.insert_l if length is None else length
     if d is None or length is None:
         raise ValueError(f"insert size for {size} isn't described: measure the insert and pass hole_d and length")
-    return _down_cylinder(d, length + extra, up) + chamfer_ring(d, 0.4)
+    hole = _down_cylinder(d, length + extra, up) + chamfer_ring(d, 0.4)
+    return hole + vent_groove(d, length + extra, p) if vent else hole
