@@ -87,6 +87,7 @@ For snaps, locating features, kits, mechanisms, parts people handle, or changes 
 ```python
 from build123d import Box, Cylinder, Pos, Rot, fillet, chamfer, Axis, extrude, SlotCenterToCenter
 from cadlib import fasteners as f   # clearance_hole, counterbore_hole, countersunk_hole, wood_screw_countersunk_hole, nut_pocket, insert_hole, chamfer_ring
+                                    # checks: f.check_engagement(size, depth) (≥ 2 × d into plastic); f.check_screw_access(body, mouth, into, size) (16 mm for a screwdriver, see example-bracket)
                                     # sizes with the clearance in (never add it by hand): clearance_d, cbore_d, csk_d, nut_flats, nut_corners, wood_clearance_d, wood_head_d
                                     # a hole along the bed: up=(0, 1, 0) in the tool's axes before Rot (45° roof); a pocket opening onto the bed: bridge="stepped"
                                     # a blind hole a pin, magnet or shaft is pressed into: vent=True (insert_hole, lc.press_holes, pocket, bore)
@@ -101,6 +102,8 @@ from cadlib.threads import internal_thread_tube   # threads for printing; down=-
                                     # under M8 or pitch < 1 mm: a report warning; print `cad.py coupon thread --size M6` first, then tested=True
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation; a skipped edge is noted with where it is; strict=True for an edge that does a job (a lead-in on a fit) stops the build instead
 from cadlib import flexure as fx    # a hinge blade: part, b = fx.blade(p, L, w, t); fx.check_blade(b, material, angle, length_axis=, print_down=PRINT_DOWN); a limit stop at fx.stop_gap(b, angle, p); never a blade standing on its end
+from cadlib import ratchet as rt    # one-way: g = rt.layout(12, 20, 3, p); rt.ratchet_wheel(g, t); rt.pawl(g, p, arm, w, t); rt.check_ratchet(g); big teeth, several pawls for fine steps
+from cadlib.mechanisms import knuckle_hinge   # print-in-place hinge: a, b = knuckle_hinge(p, length, d); fuse leaves to a's -Y bar and b's +Y bar; EXPECTED_BODIES = 2
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
 from cadlib import locate as lc     # pin pair: pair = lc.PinPair(30, 4, 6, d2=5); a += lc.pins(pair, p); b -= lc.sockets(pair, p) (B turned over about X); bought: lc.press_holes; lc.seat_bumps([(x1, y1), (x2, y2), (x3, y3)], p)
 from cadlib import mounts as mt       # board_clamp(t, p, screw=) | pipe_clamp(d, p, kind="snap"|"split") | bolt_pattern("vesa-75"|"vesa-100"|"amps"|"camera", depth, p) | ball("1in"|"1.5in", p) | opengrid_plate(cx, cy, p)
