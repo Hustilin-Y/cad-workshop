@@ -9,10 +9,10 @@ round: the cones hold the halves together on the axis, and a 45° cone prints wi
 a bridge, lying sideways. Each half gets a flat tab on the bed (A towards -Y, B towards +Y) to fuse
 its own leaf or arm to; keep a leaf more than d/2 + gap from the axis so the other half clears it.
 
-The gap is at least `p.slide_fit_mm` (the book's rule for print-in-place) and at least two layers,
-since the gap over a horizontal axis is vertical in print and a thinner one fuses. It is an
-UNVERIFIED starting point: print a test hinge first. Free it after printing by working it a few
-times; PETG frees more easily than PLA.
+The gap is `p.print_in_place_gap_mm` (printer.toml), never under one layer. Found by a hinge
+series, 2026-12-02, PLA at 0.16 mm layers: 0.40 and 0.30 turned with a lot of play, 0.25 a little
+loose, 0.20 ideal, 0.15 had to be pushed free first. The book's rule (at least `slide_fit_mm`) is
+looser than these prints need. Work a new hinge a few times after printing.
 """
 
 from __future__ import annotations
@@ -25,12 +25,12 @@ from .config import Profile
 
 EPS = 0.01
 PIN_SHARE = 0.5          # a cone pin's base radius as a share of the knuckle's radius
-GAP_LAYERS = 2           # the gap is at least this many layers
+GAP_LAYERS = 1           # the gap is at least this many layers
 
 
 def hinge_gap(p: Profile) -> float:
-    """The print-in-place gap: the slide fit, but never under two layers."""
-    return max(p.slide_fit_mm, GAP_LAYERS * p.layer_mm)
+    """The print-in-place gap from the profile, never under one layer."""
+    return max(p.print_in_place_gap_mm, GAP_LAYERS * p.layer_mm)
 
 
 def _along_x(part: Part, x0: float, z: float) -> Part:

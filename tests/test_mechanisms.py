@@ -11,9 +11,9 @@ from cadlib.mechanisms import hinge_gap, knuckle_hinge
 P = load_profile()          # 0.4 nozzle, 0.2 mm layers
 
 
-def test_gap_is_the_slide_fit_but_at_least_two_layers():
-    assert hinge_gap(P) == pytest.approx(max(P.slide_fit_mm, 2 * P.layer_mm))
-    assert hinge_gap(load_profile(nozzle=0.8)) >= 2 * 0.4
+def test_gap_comes_from_the_profile_but_is_at_least_a_layer():
+    assert hinge_gap(P) == pytest.approx(P.print_in_place_gap_mm) == pytest.approx(0.2)   # the hinge series
+    assert hinge_gap(load_profile(nozzle=0.8)) >= 0.4                           # one 0.4 mm layer
 
 
 @pytest.mark.parametrize("knuckles", [3, 5])
