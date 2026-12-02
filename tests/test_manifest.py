@@ -263,3 +263,12 @@ def test_goal_reason_length():
         validate_hints({"goal_reason": "x" * 201}, load_profile())
     with pytest.raises(ValueError, match="goal_reason"):
         validate_hints({"goal_reason": 5}, load_profile())
+
+
+def test_config_is_the_one_reader_of_the_plastics():
+    from cadlib.config import material, material_names
+
+    names = material_names()
+    assert names[:4] == ["PLA", "PETG", "ABS", "ASA"]
+    assert material("pla") == material("PLA") and "clearance_add_mm" in material("PLA")
+    assert material("nylon") == {}

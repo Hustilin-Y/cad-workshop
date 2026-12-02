@@ -6,7 +6,10 @@ also hides the elephant's foot); top edges, any rounding.
 
 On a complex body OCCT often refuses to round an edge. So edges
 are done one by one: if the radius fails, half of it is tried, otherwise the edge
-is skipped: the part doesn't break over cosmetics.
+is skipped: the part doesn't break over cosmetics. The report names where the skipped edges are.
+
+An edge that does a job (a lead-in chamfer on a fit, a rounding a mating part sits in) is not
+cosmetics: pass `strict=True` and a skipped or halved edge stops the build instead.
 """
 
 from __future__ import annotations
@@ -30,7 +33,15 @@ def _accept(body: Solid, result, edges, size: float) -> Solid | None:
     return solids[0]
 
 
-def _apply(op, body: Solid, edges: list[Edge], size: float, label: str = "finish") -> tuple[Solid, int]:
+def _where(edges: list[Edge], limit: int = 3) -> str:
+    """Edge midpoints, rounded to 0.1 mm, at most `limit` of them."""
+    pts = [f"({e.center().X:.1f}, {e.center().Y:.1f}, {e.center().Z:.1f})" for e in edges[:limit]]
+    more = f" and {len(edges) - limit} more" if len(edges) > limit else ""
+    return ", ".join(pts) + more
+
+
+def _apply(op, body: Solid, edges: list[Edge], size: float, label: str = "finish",
+           strict: bool = False) -> tuple[Solid, int]:
     # First all edges in one operation: OCCT rounds a face's outline (a chain of tangent edges)
     # only as a whole; one by one, neighbouring edges change length and can no longer be found.
     for s in (size, size / 2):
@@ -38,12 +49,15 @@ def _apply(op, body: Solid, edges: list[Edge], size: float, label: str = "finish
             accepted = _accept(body, op(edges, s), edges, s)
             if accepted is not None:
                 if s != size:
-                    note("finish", f"{label} {size:g} mm: {len(edges)} of {len(edges)} edges at half size, 0 skipped")
+                    _report(label, size, len(edges), list(edges), [], strict)
                 return accepted, len(edges)
         except Exception:  # noqa: BLE001
             pass
-    done = halved = 0
+    done = 0
+    halved: list[Edge] = []
+    skipped: list[Edge] = []
     for edge in edges:
+        ok = False
         for s in (size, size / 2):
             # After each operation the body's edges are recreated: find the current edge by position.
             current = _find_edge(body, edge)
@@ -54,14 +68,28 @@ def _apply(op, body: Solid, edges: list[Edge], size: float, label: str = "finish
                 if accepted is not None:
                     body = accepted
                     done += 1
-                    halved += s != size
+                    ok = True
+                    if s != size:
+                        halved.append(edge)
                     break
             except Exception:  # noqa: BLE001  OCCT raises various exceptions on a failed rounding
                 continue
-    skipped = len(edges) - done
+        if not ok:
+            skipped.append(edge)
     if halved or skipped:
-        note("finish", f"{label} {size:g} mm: {halved} of {len(edges)} edges at half size, {skipped} skipped")
+        _report(label, size, len(edges), halved, skipped, strict)
     return body, done
+
+
+def _report(label: str, size: float, total: int, halved: list[Edge], skipped: list[Edge], strict: bool) -> None:
+    msg = f"{label} {size:g} mm: {len(halved)} of {total} edges at half size, {len(skipped)} skipped"
+    if skipped:
+        msg += f" (at {_where(skipped)})"
+    elif halved and len(halved) < total:
+        msg += f" (halved at {_where(halved)})"
+    if strict:
+        raise ValueError(f"{msg}: strict=True, these edges do a job. Make room for them or use a smaller size")
+    note("finish", msg)
 
 
 def _find_edge(body: Solid, edge: Edge, tol: float = 1e-4):
@@ -72,11 +100,13 @@ def _find_edge(body: Solid, edge: Edge, tol: float = 1e-4):
     return None
 
 
-def soften(body: Solid, edges: list[Edge], radius: float) -> tuple[Solid, int]:
-    """Round edges one by one; returns (body, how many edges were rounded)."""
-    return _apply(lambda e, r: fillet(e, r), body, edges, radius, "rounding")
+def soften(body: Solid, edges: list[Edge], radius: float, *, strict: bool = False) -> tuple[Solid, int]:
+    """Round edges one by one; returns (body, how many edges were rounded). `strict`: raise instead
+    of halving or skipping an edge."""
+    return _apply(lambda e, r: fillet(e, r), body, edges, radius, "rounding", strict)
 
 
-def bevel(body: Solid, edges: list[Edge], size: float) -> tuple[Solid, int]:
-    """Chamfer edges one by one; returns (body, how many edges were done)."""
-    return _apply(lambda e, s: chamfer(e, s), body, edges, size, "chamfer")
+def bevel(body: Solid, edges: list[Edge], size: float, *, strict: bool = False) -> tuple[Solid, int]:
+    """Chamfer edges one by one; returns (body, how many edges were done). `strict`: raise instead
+    of halving or skipping an edge."""
+    return _apply(lambda e, s: chamfer(e, s), body, edges, size, "chamfer", strict)
