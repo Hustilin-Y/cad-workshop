@@ -1,0 +1,2 @@
+### Added
+- `vent=True` on blind holes something is pressed into: `fasteners.insert_hole`, `locate.press_holes` (grooves on the side away from the other pin), `magnets.pocket` and `shafts.bore`. A square groove two lines wide (`fasteners.vent_width`, at least 1 mm) runs down the wall from the mouth to the bottom and lets the trapped air out. `fasteners.vent_groove(d, depth, p, angle)` is the groove alone. Off by default. From the book proposals (DFMA).

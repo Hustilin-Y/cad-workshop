@@ -75,3 +75,21 @@ def test_soften_notes_dropped_edges():
     assert body.is_valid and len(body.solids()) == 1
     notes = log.drain()
     assert notes and notes[0].tool == "finish" and "skipped" in notes[0].message
+
+
+def test_the_note_says_where_the_skipped_edges_are():
+    from cadlib.style import log
+
+    log.drain()
+    soften(block(), vertical_edges(block()), 50.0)
+    (n,) = log.drain()
+    assert "4 skipped (at (" in n.message and "10.0" in n.message
+
+
+def test_strict_raises_instead_of_halving_or_skipping():
+    with pytest.raises(ValueError, match="strict=True"):
+        soften(block(), vertical_edges(block()), 12.0, strict=True)     # would halve
+    with pytest.raises(ValueError, match="skipped"):
+        soften(block(), vertical_edges(block()), 50.0, strict=True)     # would skip
+    body, done = soften(block(), vertical_edges(block()), 2.0, strict=True)
+    assert done == 4

@@ -173,10 +173,12 @@ def apply_overrides(module: ModuleType, items: list[str] | None):
     hanger.ROUND_R) for one run. Values are Python literals (45, 0.3, False, "text", (1, 2));
     anything else is taken as text. Returns a function that puts the old values back.
 
-    Only what build(p) reads at run time changes: a value computed from parameters at import
-    (TOTAL = WIDTH + 2 * WALL at module level) keeps its old value.
+    A value computed from a set parameter at import (TOTAL = WIDTH + 2 * WALL at module level) is
+    computed again from the new value, its line run once more in source order; a name also given
+    with --set keeps the given value.
     """
     saved = []
+    names: dict[ModuleType, set[str]] = {}
     try:
         for item in items or []:
             name, sep, raw = item.partition("=")
@@ -197,13 +199,77 @@ def apply_overrides(module: ModuleType, items: list[str] | None):
             except (ValueError, SyntaxError):
                 value = raw.strip()
             saved.append((target, attr, getattr(target, attr, _ABSENT)))
+            names.setdefault(target, set()).add(attr)
             setattr(target, attr, value)
             was = "not set" if saved[-1][2] is _ABSENT else repr(saved[-1][2])
             print(f"  set {name} = {value!r} (was {was})")
+        for target, attrs in names.items():
+            _recompute(target, attrs, saved)
     except Exception:
         _restore(saved)
         raise
     return lambda: _restore(saved)
+
+
+def _recompute(target: ModuleType, attrs: set[str], saved: list) -> None:
+    """Runs again the module-level lines that compute an UPPER_CASE name from the set ones."""
+    given = {a: getattr(target, a) for a in attrs}
+    for node, names in _derived(target, attrs):
+        old = {n: getattr(target, n, _ABSENT) for n in names}
+        saved.extend((target, n, v) for n, v in old.items())
+        try:
+            exec(compile(ast.Module([node], type_ignores=[]), str(target.__file__), "exec"), target.__dict__)
+        except Exception as e:
+            where = getattr(target, "__name__", "the model")
+            raise UserError(f"--set: {where} line {node.lineno} computes {', '.join(names)} from a set value "
+                            f"and failed on the new one ({type(e).__name__}: {e}); set {', '.join(names)} too") from e
+        for a, v in given.items():  # a line like `A, B = ...` must not undo a value given with --set
+            setattr(target, a, v)
+        for n in names:
+            was = "not set" if old[n] is _ABSENT else repr(old[n])
+            print(f"  recomputed {n} = {getattr(target, n)!r} (was {was})")
+
+
+def derived_from(module: ModuleType, changed: set[str]) -> dict[str, tuple[int, set[str]]]:
+    """UPPER_CASE module-level names whose value is computed at import from one of `changed`, directly
+    or through another such name: {name: (line, the changed names behind it)}. Read from the source."""
+    found: dict[str, tuple[int, set[str]]] = {}
+    _derived(module, changed, found)
+    return found
+
+
+def _derived(module: ModuleType, changed: set[str], found: dict | None = None) -> list[tuple[ast.stmt, list[str]]]:
+    """The module-level statements behind derived_from, in source order, each with its UPPER_CASE names."""
+    found = {} if found is None else found
+    out: list[tuple[ast.stmt, list[str]]] = []
+    try:
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, TypeError, ValueError):
+        return out
+    for node in tree.body:  # in source order, so a chain A -> B -> C resolves in one pass
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        uses = {n.id for n in ast.walk(value) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            uses.add(node.target.id)
+        src = set(uses & changed)
+        for u in uses & found.keys():
+            src |= found[u][1]
+        if not src:
+            continue
+        hit = []
+        for t in targets:
+            for n in ast.walk(t):
+                if isinstance(n, ast.Name) and n.id.isupper() and n.id not in changed:
+                    found[n.id] = (node.lineno, src)
+                    hit.append(n.id)
+        if hit:
+            out.append((node, hit))
+    return out
 
 
 def _restore(saved) -> None:
@@ -1105,6 +1171,12 @@ def cmd_kit(args) -> int:
     kits = getattr(kit_module, "KITS", None)
     if not isinstance(kits, dict) or not kits:
         raise UserError("kit.py needs KITS = {name: [plate, ...]}, a plate being [(part folder, count), ...]")
+    from cadlib import dfa
+
+    try:
+        bought = dfa.fasteners(getattr(kit_module, "FASTENERS", None), list(kits), "kit.py: ")
+    except ValueError as e:
+        raise UserError(str(e)) from e
     profile = _profile(args)
     bed_xy = profile.build_volume_mm[:2]
     out_dir = folder / "out"
@@ -1128,6 +1200,11 @@ def cmd_kit(args) -> int:
             service = _service(module, f"{_rel(path)}: ")
             declared = _loads(module, f"{_rel(path)}: ")
             source, source_hash = _source(module, path, f"{_rel(path)}: ")
+            try:
+                reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), f"{_rel(path)}: ")
+                told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), f"{_rel(path)}: ")
+            except ValueError as e:
+                raise UserError(str(e)) from e
             from cadlib.layers import drain_locks
             from cadlib.style.log import drain
 
@@ -1148,6 +1225,8 @@ def cmd_kit(args) -> int:
                 "hints": hints,
                 "report": report,
                 "locks": locks,
+                "reasons": reasons,
+                "distinct_by": told,
             }
         return built[path]
 
@@ -1155,11 +1234,13 @@ def cmd_kit(args) -> int:
         manifest_path = out_dir / f"{kit_name}.print.json"
         plates = []
         plate_parts = []  # per plate: the built part behind each object
+        counts: dict[str, int] = {}  # part folder -> copies in the whole kit, in kit.py's order
         for plate in plate_list:
             objects = []
             used = []
             for rel, count in plate:
                 info = part(rel)
+                counts[info["folder"]] = counts.get(info["folder"], 0) + count
                 name = info["name"]
                 objects += [(name if count == 1 else f"{name}#{k + 1}", info["mesh"]) for k in range(count)]
                 used += [info] * count
@@ -1192,6 +1273,12 @@ def cmd_kit(args) -> int:
                              f"{kit_name}: the plates as in the 3MF")
         print(f"  PNG  {_rel(png)}")
         _write_web_preview([(m, None, n) for m, n in zip(placed, placed_plates)], out_dir / f"{kit_name}.preview.bin")
+        by_folder = {i["folder"]: i for i in built.values()}
+        dfa_report = dfa.summary([
+            dfa.KitPart(f, by_folder[f]["name"], c, by_folder[f]["mesh"], by_folder[f]["reasons"], by_folder[f]["distinct_by"])
+            for f, c in counts.items()], bought.get(kit_name))
+        for line in dfa_report.format().splitlines():
+            print(f"  {line}")
         failed = sorted({i["folder"] for used in plate_parts for i in used if i["report"].failed})
         if failed:
             verb = "fails its" if len(failed) == 1 else "fail their"
