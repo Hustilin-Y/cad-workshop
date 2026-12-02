@@ -117,3 +117,14 @@ def test_seat_bumps_need_a_triangle():
         lc.seat_bumps([(0, 0), (10, 0)], P)
     with pytest.raises(ValueError, match="line"):
         lc.seat_bumps([(0, 0), (10, 0), (20, 0.01)], P)
+
+
+def test_vented_press_holes_put_the_grooves_away_from_the_other_pin():
+    from cadlib import fasteners as f
+
+    pair = lc.PinPair(pitch=30.0, d=3.0, length=6.0, kind="bought")
+    plain, vented = lc.press_holes(pair, P), lc.press_holes(pair, P, vent=True)
+    assert vented.volume > plain.volume
+    bb, pb = vented.bounding_box(), plain.bounding_box()
+    assert bb.min.X < pb.min.X - f.vent_width(P) / 2 and bb.max.X > pb.max.X + f.vent_width(P) / 2
+    assert bb.min.Y == pytest.approx(pb.min.Y) and bb.max.Y == pytest.approx(pb.max.Y)
