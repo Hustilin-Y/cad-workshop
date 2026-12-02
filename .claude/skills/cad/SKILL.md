@@ -87,6 +87,7 @@ For snaps, locating features, kits, mechanisms, parts people handle, or changes 
 ```python
 from build123d import Box, Cylinder, Pos, Rot, fillet, chamfer, Axis, extrude, SlotCenterToCenter
 from cadlib import fasteners as f   # clearance_hole, counterbore_hole, countersunk_hole, wood_screw_countersunk_hole, nut_pocket, insert_hole, chamfer_ring
+                                    # checks: f.check_engagement(size, depth) (≥ 2 × d into plastic); f.check_screw_access(body, mouth, into, size) (16 mm for a screwdriver, see example-bracket)
                                     # sizes with the clearance in (never add it by hand): clearance_d, cbore_d, csk_d, nut_flats, nut_corners, wood_clearance_d, wood_head_d
                                     # a hole along the bed: up=(0, 1, 0) in the tool's axes before Rot (45° roof); a pocket opening onto the bed: bridge="stepped"
                                     # a blind hole a pin, magnet or shaft is pressed into: vent=True (insert_hole, lc.press_holes, pocket, bore)

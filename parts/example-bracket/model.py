@@ -59,4 +59,7 @@ def build(p):
     tool = f.clearance_hole(SCREW, THICKNESS, p) + f.chamfer_ring(hole_d, ENTRY_CHAMFER)
     body -= Pos(_hole_center(LEG_X), 0, THICKNESS) * tool                  # shelf: entry from above
     body -= Pos(THICKNESS, 0, _hole_center(LEG_Z)) * Rot(0, 90, 0) * tool  # post: entry from the inside
+    # a screwdriver needs room: the other leg must not stand too close to either screw's axis
+    f.check_screw_access(body, (_hole_center(LEG_X), 0, THICKNESS), (0, 0, -1), SCREW, name="shelf")
+    f.check_screw_access(body, (THICKNESS, 0, _hole_center(LEG_Z)), (-1, 0, 0), SCREW, name="post")
     return body
