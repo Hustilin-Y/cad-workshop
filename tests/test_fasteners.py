@@ -253,3 +253,40 @@ def test_vent_groove_runs_from_the_mouth_to_the_bottom(make):
 def test_vent_width_is_two_lines_at_least_a_millimetre():
     assert f.vent_width(P) == pytest.approx(1.0)
     assert f.vent_width(load_profile(nozzle=0.8)) == pytest.approx(1.6)
+# --- checks for _validate --------------------------------------------------------------
+
+
+def test_check_engagement_wants_two_diameters():
+    f.check_engagement("M3", 6.0)
+    with pytest.raises(ValueError, match="engages 5 mm: at least 6"):
+        f.check_engagement("M3", 5.0)
+
+
+def test_short_self_tap_pilot_is_noted():
+    from cadlib.style.log import drain
+
+    drain()
+    f.self_tap_hole("M3", 6.0)
+    assert drain() == []
+    f.self_tap_hole("M3", 4.0)
+    (n,) = drain()
+    assert n.level == "warn" and "under 2 × d = 6 mm" in n.message
+
+
+def test_screw_access_finds_the_nearest_wall_on_the_drivers_way():
+    # a plate with a wall 10 mm tall standing 9 mm from the screw's axis, screw going down (-Z) at the origin
+    plate = Pos(0, 0, -2.5) * Box(60, 60, 5)
+    wall = Pos(9 + 1.5, 0, 5) * Box(3, 60, 10)
+    body = plate + wall
+    free = f.screw_clearance(body, (0, 0, 0), (0, 0, -1))
+    assert free == pytest.approx(9.0, abs=0.3)
+    with pytest.raises(ValueError, match="a wall 9.0 mm from its axis"):
+        f.check_screw_access(body, (0, 0, 0), (0, 0, -1), "M3")
+    f.check_screw_access(plate, (0, 0, 0), (0, 0, -1), "M3")          # open plate: fine
+    f.check_screw_access(Pos(20, 0, 0) * body, (0, 0, 0), (0, 0, -1), "M3")   # wall 29 mm away: fine
+
+
+def test_a_counterbore_below_the_mouth_is_not_in_the_way():
+    plate = Pos(0, 0, -5) * Box(60, 60, 10)
+    body = plate - f.counterbore_hole("M3", 10, P)
+    f.check_screw_access(body, (0, 0, 0), (0, 0, -1), "M3")

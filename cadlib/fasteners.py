@@ -17,6 +17,13 @@ Printing (opt-in, today's shapes stay the default):
 - `vent=True` on blind holes something is pressed into (`insert_hole`, and `locate.press_holes`,
   `magnets.pocket`, `shafts.bore`): a groove down the hole's wall to the bottom lets the trapped air
   out, so the pin, magnet or shaft goes all the way in. `vent_groove` is the groove alone.
+
+Checks for a model's `_validate` (they raise ValueError with what to change):
+- `check_engagement(size, depth)`: a screw holds in plastic when it goes in at least 2 × its
+  diameter; `self_tap_hole` notes it in the report when its pilot is shorter.
+- `check_screw_access(body, at, into, size)`: a screwdriver needs `ACCESS_MM` from the screw's
+  axis to the nearest wall along its way in, or a tool channel. `at` is the hole's mouth on the
+  part's surface, so a counterbore below it is not in the way (a recessed entry helps).
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from build123d import (Box, CenterArc, Cone, Cylinder, Face, Line, Part, Pos, Re
                        extrude, loft)
 
 from .config import Profile
+from .style.log import note
 
 EPS = 0.01  # tools stick out of the surface this much so the boolean leaves no skin
 
@@ -298,6 +306,9 @@ def self_tap_hole(size: str, depth: float, up: Up = None) -> Part:
     if key not in SELF_TAP_D:
         raise ValueError(f"Пилот под {size} не описан, есть: {', '.join(SELF_TAP_D)}")
     d = SELF_TAP_D[key]
+    if depth < ENGAGE_D * nominal_d(key) - 1e-9:
+        note("fasteners", f"self_tap_hole {key} {depth:g} mm deep: under {ENGAGE_D:g} × d = "
+                          f"{ENGAGE_D * nominal_d(key):g} mm, the screw may strip the plastic")
     return _down_cylinder(d, depth, up) + chamfer_ring(d, 0.3)
 
 
@@ -328,3 +339,74 @@ def insert_hole(size: str, p: Profile, hole_d: float | None = None, length: floa
         raise ValueError(f"insert size for {size} isn't described: measure the insert and pass hole_d and length")
     hole = _down_cylinder(d, length + extra, up) + chamfer_ring(d, 0.4)
     return hole + vent_groove(d, length + extra, p) if vent else hole
+
+
+# --- checks for _validate ------------------------------------------------------------
+
+ENGAGE_D = 2.0          # a screw into plastic engages at least this many diameters (Smyth)
+ACCESS_MM = 16.0        # from a screw's axis to the nearest wall along the driver's way in (DFMA)
+ACCESS_REACH = 50.0     # how far out from the entry the driver's way is looked at, mm
+
+
+def nominal_d(size: str) -> float:
+    """A metric screw's nominal diameter: "M3" -> 3.0."""
+    try:
+        return float(size.upper().lstrip("M"))
+    except ValueError:
+        raise ValueError(f"{size!r} is not a metric size like M3") from None
+
+
+def check_engagement(size: str, depth: float, name: str = "") -> None:
+    """Raise if a screw goes into plastic less than ENGAGE_D × its diameter (it strips)."""
+    need = ENGAGE_D * nominal_d(size)
+    if depth < need - 1e-9:
+        what = f"{name} " if name else ""
+        raise ValueError(f"{what}{size} screw engages {depth:g} mm: at least {need:g} ({ENGAGE_D:g} × d), "
+                         "or use a heat-set insert or a nut")
+
+
+def screw_clearance(body: Part, at: Sequence[float], into: Sequence[float], *, core_d: float = 0.0,
+                    reach: float = ACCESS_REACH, need: float = ACCESS_MM) -> float:
+    """The free radius round a screw's axis along the driver's way in: from `at` (the hole's mouth on
+    the part) back out against `into` (the direction the screw goes), `reach` long. The way widens at
+    45° from the mouth to the tested radius, then runs straight: the driver's shaft is thin at the
+    tip and the hand is higher, so a low fillet beside the mouth is no obstacle but a tall wall is.
+    Nothing of `body` inside `core_d` counts. Capped at `need`; to 0.25 mm."""
+    import numpy as np
+    from build123d import Plane
+
+    a, d = np.asarray(at, float), np.asarray(into, float)
+    d = d / np.linalg.norm(d)
+    out = Plane(origin=tuple(a), z_dir=tuple(-d))          # +Z of this plane points out of the part
+
+    r0 = max(core_d / 2, 1.0)                              # the way's radius at the mouth
+
+    def hit(r: float) -> bool:
+        if r <= r0:
+            return False
+        flare = r - r0                                       # 45°: as high as it widens
+        way = out * (Pos(0, 0, EPS + flare / 2) * Cone(r0, r, flare)
+                     + Pos(0, 0, EPS + flare + (reach - flare) / 2) * Cylinder(r, max(reach - flare, EPS)))
+        if core_d > 0:
+            way -= out * Pos(0, 0, reach / 2) * Cylinder(core_d / 2, reach + 2 * EPS)
+        return (body & way).volume > 1e-6
+
+    if not hit(need):
+        return need
+    lo, hi = core_d / 2, need
+    while hi - lo > 0.25:
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if hit(mid) else (mid, hi)
+    return lo
+
+
+def check_screw_access(body: Part, at: Sequence[float], into: Sequence[float], size: str,
+                       *, core_d: float = 0.0, need: float = ACCESS_MM, name: str = "") -> None:
+    """Raise if a wall stands nearer than `need` to a screw's axis on the driver's way in, from the
+    hole's mouth `at` (on the part's surface) back out against `into`. `core_d`: a Ø round the axis
+    to ignore (a boss the driver goes through)."""
+    free = screw_clearance(body, at, into, core_d=core_d, need=need)
+    if free < need:
+        what = f"{name} " if name else ""
+        raise ValueError(f"{what}{size} screw at {tuple(round(float(v), 2) for v in at)}: a wall {free:.1f} mm "
+                         f"from its axis, a screwdriver wants {need:g}. Move the screw or open a tool channel")
