@@ -317,3 +317,18 @@ def test_bore_springs_leave_rotation_round_the_screw_free():
     slide[comp == 0] = 1.0
     assert abs(turn @ (s @ turn)) < 1e-6 * (slide @ (s @ slide))
     assert slide @ (s @ slide) > 0
+
+
+@needs_fea
+def test_a_loose_piece_is_refused_not_solved_forever():
+    """A piece not connected to the support makes the stiffness singular: CG would never converge.
+    The check names the loose piece instead (a lattice skin once cut a body apart and FEA hung)."""
+    from cadlib.export import shape_to_mesh as to_mesh
+
+    body = to_mesh(Pos(50, 0, 5) * Box(100, 10, 10) + Pos(150, 0, 5) * Box(20, 10, 10))
+    r = Report()
+    out = fea.check_fea(r, _declared(LOADS=[{"n": 10, "at": (100, 0, 5), "dir": "-z"}], SUPPORT="-x"),
+                        body, "PLA", cache=None)
+    assert out is None
+    level, message = _lines(r)["FEA"]
+    assert level == "fail" and "not connected to the support" in message and "2.00 cm³" in message
