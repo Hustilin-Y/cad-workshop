@@ -92,6 +92,7 @@ class Design:
     symmetry: tuple[int, ...] = field(default_factory=tuple)   # grid axes mirrored about the domain's middle
     springs: list = field(default_factory=list)                 # (node, unit direction): a stiff spring each
     spans: list[tuple[int, int]] = field(default_factory=list)  # per axis the cells covering the domain's box
+    probes: list = field(default_factory=list)                  # per case [(nodes, load direction, lever mm)]
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -205,12 +206,16 @@ def build_design(domain, keep, avoid, loads, support, h: float, *, print_down=No
         raise ValueError("SUPPORT: one screw alone lets the part turn round it; add a second screw or a "
                          "face or box the part rests on")
 
-    # loads: spread over the material nodes near their point, a solid pad round it
+    # loads: spread over the material nodes near their point, a solid pad round it; each also a probe
+    # for the sag at its point, with its lever (the distance to the nearest held node)
+    support_nodes = np.union1d(np.flatnonzero(held) // dim, np.array([i for i, _ in springs], int))
     groups = cases_of(loads)
     forces = []
+    probes = []
     radius = max(LOAD_RADIUS_VOXELS * h, 2.0)
     for name, group in groups:
         f = np.zeros(grid.n_dofs)
+        case_probes = []
         for ld in group:
             at = ld.at[:dim]
             if planar and abs(ld.dir[2]) > 1e-6:
@@ -226,17 +231,20 @@ def build_design(domain, keep, avoid, loads, support, h: float, *, print_down=No
                 near = np.array([nearest])
             for c in range(dim):
                 f[dim * near + c] += ld.force_n * ld.dir[c] / len(near)
+            lever = float(np.linalg.norm(n3[support_nodes] - ld.at, axis=1).min())
+            case_probes.append((near, np.asarray(ld.dir, float)[:dim], lever))
             dist = np.linalg.norm(c3 - ld.at, axis=1)
             keep_mask |= (dist <= radius + PAD_VOXELS * h) & inside & ~avoid_mask
             pad |= (dist <= radius + max(QUIET_MM, QUIET_VOXELS * h)) & inside & ~avoid_mask
         forces.append(f)
+        probes.append(case_probes)
 
     sym = tuple("xyz".index(a) for a in symmetry.lower()) if symmetry else ()
     if any(a >= dim for a in sym):
         raise ValueError(f"symmetry {symmetry!r}: a planar part mirrors about x or y only")
     return Design(grid, inside, keep_mask, avoid_mask, np.flatnonzero(held), forces,
                   [n for n, _ in groups], pad, up_axis, sign, up,
-                  float(hi3[2] - lo3[2]) if planar else 1.0, (float(lo3[2]), float(hi3[2])), sym, springs, spans, notes)
+                  float(hi3[2] - lo3[2]) if planar else 1.0, (float(lo3[2]), float(hi3[2])), sym, springs, spans, probes, notes)
 
 
 def _regions(support):
