@@ -29,10 +29,10 @@ import numpy as np
 DATA = Path(__file__).with_name("logo_shiba.json")
 SEGMENTS = 32
 SIMPLIFY_MM = 0.04      # contour precision: anything finer doesn't exist for a 0.4 nozzle
-# Defaults without a profile: nozzle 0.4, layer 0.2. With a profile (place_logo(..., p=p)) everything
-# below is derived from its nozzle and layer, so the logo's walls stay printable with a 0.6–0.8 nozzle.
+# Sizes below are drawn for a 0.4 nozzle (NOZZLE_DEFAULT, the scale reference) and derived from the
+# profile's nozzle and layer, so the logo's walls stay printable with a 0.6–0.8 nozzle. Without a
+# profile, place_logo takes printer.toml's default one.
 NOZZLE_DEFAULT = 0.4
-LAYER_DEFAULT = 0.2
 MIN_LINE_LINES = 2      # rims, walls and the margin to an edge: no thinner than 2 nozzle lines
 BASE_LAYERS = 4         # the relief's base: 4 layers
 STEP_LAYERS = 2         # each next level: 2 layers
@@ -239,8 +239,11 @@ def place_logo(body, origin, normal, up=(0, 0, 1), height: float = 20.0, mode: s
     """
     from .mesh import from_manifold, to_manifold
 
-    nozzle = p.nozzle_mm if p is not None else NOZZLE_DEFAULT
-    layer = p.layer_mm if p is not None else LAYER_DEFAULT
+    if p is None:
+        from .config import load_profile
+
+        p = load_profile()
+    nozzle, layer = p.nozzle_mm, p.layer_mm
     base = BASE_LAYERS * layer if base is None else base
     step = STEP_LAYERS * layer if step is None else step
     margin = MIN_LINE_LINES * nozzle if margin is None else margin
