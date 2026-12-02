@@ -1,0 +1,2 @@
+### Added
+- `cad.py kit` prints a design-for-assembly summary per kit (`cadlib.dfa`): the printed part count against N_min (the base part and the parts whose model says in `SEPARATE_BECAUSE` why they are separate: `moves`, `material`, `assembly`, `print`), bought parts from `FASTENERS` in `kit.py`, and a warning on look-alike parts (nearly the same size and volume) unless `DISTINCT_BY` says what tells them apart. The example hanger kit's arms declare both. From the book proposals (DFMA, Norman).

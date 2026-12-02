@@ -1105,6 +1105,12 @@ def cmd_kit(args) -> int:
     kits = getattr(kit_module, "KITS", None)
     if not isinstance(kits, dict) or not kits:
         raise UserError("kit.py needs KITS = {name: [plate, ...]}, a plate being [(part folder, count), ...]")
+    from cadlib import dfa
+
+    try:
+        bought = dfa.fasteners(getattr(kit_module, "FASTENERS", None), list(kits), "kit.py: ")
+    except ValueError as e:
+        raise UserError(str(e)) from e
     profile = _profile(args)
     bed_xy = profile.build_volume_mm[:2]
     out_dir = folder / "out"
@@ -1128,6 +1134,11 @@ def cmd_kit(args) -> int:
             service = _service(module, f"{_rel(path)}: ")
             declared = _loads(module, f"{_rel(path)}: ")
             source, source_hash = _source(module, path, f"{_rel(path)}: ")
+            try:
+                reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), f"{_rel(path)}: ")
+                told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), f"{_rel(path)}: ")
+            except ValueError as e:
+                raise UserError(str(e)) from e
             from cadlib.layers import drain_locks
             from cadlib.style.log import drain
 
@@ -1148,6 +1159,8 @@ def cmd_kit(args) -> int:
                 "hints": hints,
                 "report": report,
                 "locks": locks,
+                "reasons": reasons,
+                "distinct_by": told,
             }
         return built[path]
 
@@ -1155,11 +1168,13 @@ def cmd_kit(args) -> int:
         manifest_path = out_dir / f"{kit_name}.print.json"
         plates = []
         plate_parts = []  # per plate: the built part behind each object
+        counts: dict[str, int] = {}  # part folder -> copies in the whole kit, in kit.py's order
         for plate in plate_list:
             objects = []
             used = []
             for rel, count in plate:
                 info = part(rel)
+                counts[info["folder"]] = counts.get(info["folder"], 0) + count
                 name = info["name"]
                 objects += [(name if count == 1 else f"{name}#{k + 1}", info["mesh"]) for k in range(count)]
                 used += [info] * count
@@ -1192,6 +1207,12 @@ def cmd_kit(args) -> int:
                              f"{kit_name}: the plates as in the 3MF")
         print(f"  PNG  {_rel(png)}")
         _write_web_preview([(m, None, n) for m, n in zip(placed, placed_plates)], out_dir / f"{kit_name}.preview.bin")
+        by_folder = {i["folder"]: i for i in built.values()}
+        dfa_report = dfa.summary([
+            dfa.KitPart(f, by_folder[f]["name"], c, by_folder[f]["mesh"], by_folder[f]["reasons"], by_folder[f]["distinct_by"])
+            for f, c in counts.items()], bought.get(kit_name))
+        for line in dfa_report.format().splitlines():
+            print(f"  {line}")
         failed = sorted({i["folder"] for used in plate_parts for i in used if i["report"].failed})
         if failed:
             verb = "fails its" if len(failed) == 1 else "fail their"
