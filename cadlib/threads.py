@@ -27,6 +27,10 @@ the part (`marked=True`): put `left_mark(size)` (an "L") on a face that stays vi
 winds N turns side by side: the teeth keep the pitch apart, one turn advances N pitches (the lead),
 so a lid closes in a fraction of a turn. Both parts of a pair take the same hand and starts.
 
+Small threads: under M8 or with a pitch under 1 mm, printed threads are unreliable (Smyth calls
+them impractical under 10 mm; our M8 fit test passed). Such a thread builds, with a warning in the
+report to print the `thread` coupon at that size first; `tested=True` says the coupon passed.
+
 A printed thread always needs clearance: pass the diameter with the clearance included
 (pass `p=` to internal_thread_tube and it adds p.thread_clearance_mm). Take the clearance from the printer profile.
 """
@@ -38,6 +42,7 @@ import math
 from build123d import Box, Cylinder, Helix, Plane, Polygon, Pos, Rot, Sketch, Solid, sweep
 
 from .config import Profile
+from .style.log import note
 from .text import label
 
 ISO_THREAD_H = 0.541266   # ISO thread height as a share of the pitch (5H/8, H = 0.866P)
@@ -90,6 +95,20 @@ def _check_turns(hand: str, starts: int, marked: bool) -> None:
                          'an "L" on a visible face) and pass marked=True')
 
 
+SMALL_D = 8.0          # thread Ø under this (mm) is unproven in print without the coupon
+SMALL_PITCH = 1.0      # nor a pitch under this
+
+
+def _check_small(major_d: float, pitch: float, tested: bool, what: str) -> None:
+    """A warning in the build report for a thread too small to trust without the coupon."""
+    if tested or (major_d >= SMALL_D - 0.1 and pitch >= SMALL_PITCH):
+        return
+    why = " and ".join(x for x in (f"Ø{major_d:g} under {SMALL_D:g}" if major_d < SMALL_D - 0.1 else "",
+                                   f"pitch {pitch:g} under {SMALL_PITCH:g}" if pitch < SMALL_PITCH else "") if x)
+    note("threads", f"{what} {why}: small printed threads often bind or strip. Print the thread coupon "
+                    f"at this size first (cad.py coupon thread), then pass tested=True")
+
+
 def _margin(pitch: float, starts: int) -> float:
     """How far past each end the body is built before trimming: every start's turns must cover it."""
     return 2 * pitch * starts + (starts - 1) * pitch
@@ -118,14 +137,15 @@ def _fuse(body: Solid, ridges: list[Solid], what: str) -> Solid:
 
 
 def external_thread_rod(major_d: float, pitch: float, length: float, down: int | None = -1, *,
-                        hand: str = "right", starts: int = 1, marked: bool = False) -> Solid:
+                        hand: str = "right", starts: int = 1, marked: bool = False, tested: bool = False) -> Solid:
     """A rod with an external thread Ø major_d over its whole height, `length` high (from Z = 0).
 
     The core is the minor diameter; the turns reach major_d. For a printed pair, give the internal
     thread the clearance (internal_thread_tube(..., major_d, ..., p=p) adds thread_clearance_mm) and
-    keep this one nominal. `down`, `hand`, `starts`, `marked`: see the module docstring.
+    keep this one nominal. `down`, `hand`, `starts`, `marked`, `tested`: see the module docstring.
     """
     _check_turns(hand, starts, marked)
+    _check_small(major_d, pitch, tested, "external thread")
     margin = _margin(pitch, starts)
     z0, z1 = -margin, length + margin
     h = thread_height(pitch, down)
@@ -147,13 +167,14 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
 
 def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: float,
                          down: int | None = -1, p: Profile | None = None, *, hand: str = "right",
-                         starts: int = 1, marked: bool = False) -> Solid:
+                         starts: int = 1, marked: bool = False, tested: bool = False) -> Solid:
     """A tube Ø outer_d, `length` high (from Z = 0), with an internal thread Ø major_d over its whole height.
 
     Give the printer profile `p` and major_d is the nominal size: `thread_clearance_mm` is added here.
     Without it major_d is taken as given (the clearance already in). `down`, `hand`, `starts`,
-    `marked`: see the module docstring.
+    `marked`, `tested`: see the module docstring.
     """
+    _check_small(major_d, pitch, tested, "internal thread")
     if p is not None:
         major_d += p.thread_clearance_mm
     if outer_d <= major_d:
