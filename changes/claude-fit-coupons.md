@@ -1,0 +1,2 @@
+### Changed
+- `press_fit_mm` 0.05 → 0.10, `slide_fit_mm` 0.3 → 0.15 and `thread_clearance_mm` 0.35 → 0.20 from the press, slide and M8 thread coupons in PLA (2026-12-02). The slide coupon now runs .05-.40 and the thread coupon .10-.40, so the new values sit inside their ranges. Fits built on them (locating pins, joints, mounts, print-in-place gaps that use the slide fit) get tighter. The coupons README lists the coupons still waiting for hardware or their own print.
