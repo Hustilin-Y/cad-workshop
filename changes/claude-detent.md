@@ -1,0 +1,2 @@
+### Added
+- `cadlib.detent`: swivel detents and stops. `Detent(r, angles, p)`, `notches(d)` (45° trapezoid notches), `detent_arm(d, length, width)` (a `cadlib.snaps` arm with a 45°/45° bump placed tangent to the rim, two walls thick by default, refused when its root would run into the rim) and `lockout(r_in, r_out, turn, p, height)` (a lug and the block that limits its travel). Notch depth defaults to the slide fit plus the hook bite, unverified until a coupon. From the book proposals (Norman).
