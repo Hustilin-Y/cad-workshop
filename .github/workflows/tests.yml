@@ -9,6 +9,7 @@ jobs:
   pytest:
     # Linux like the home server the workshop also runs on: catches what Windows hides
     # (no Arial, no libGL, case-sensitive paths). The logo data is private, so its tests skip here.
+    # The tests marked slow run in their own job beside this one, so neither hits the time limit.
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -21,6 +22,22 @@ jobs:
       - name: Install
         run: uv sync --frozen
       - name: Tests
-        run: uv run pytest -q
+        run: uv run pytest -q -m "not slow"
       - name: Build every model
         run: uv run cad.py build --all
+
+  pytest-slow:
+    # The heavy style and topology tests (pytest -m slow), in parallel with the job above.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgl1
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --frozen
+      - name: Slow tests
+        run: uv run pytest -q -m slow

@@ -39,6 +39,7 @@ def test_frame_round_trip_and_sides():
     assert (bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z) == pytest.approx((20, 30, 10))
 
 
+@pytest.mark.slow
 def test_plain_skin_is_the_optimised_outline(tmp_path):
     domain, holes, loads, support = _plate_xy()
     a = tp.optimize(domain, _profile(), loads, support, avoid=holes, print_down="-z", planar=True,
@@ -50,6 +51,7 @@ def test_plain_skin_is_the_optimised_outline(tmp_path):
         tp.styled("rococo", domain, _profile(), loads, support, planar=True, frozen=tmp_path / "t.npz")
 
 
+@pytest.mark.slow
 def test_planar_mode_in_the_yz_plane_is_the_xy_result_turned(tmp_path):
     domain, holes, loads, support = _plate_xy()
     flat = tp.optimize(domain, _profile(), loads, support, avoid=holes, print_down="-z", planar=True,
@@ -82,6 +84,7 @@ def test_hitech_layout_is_michells_two_bars():
     assert strut[2] > tie[2]                           # the strut is sized for buckling too
 
 
+@pytest.mark.slow
 def test_hitech_skin_on_a_plate(tmp_path):
     domain, holes, loads, support = _plate_xy()
     from cadlib.style.log import drain
@@ -97,6 +100,7 @@ def test_hitech_skin_on_a_plate(tmp_path):
                   [{"n": 10, "at": (29, 10, 18), "dir": "-z"}], tp.face("-x"), frozen=tmp_path / "u.npz")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("style", ["parametric", "biomech"])
 def test_lattice_skins_cut_cells_inside_the_outline(tmp_path, style):
     from cadlib.style.log import drain
@@ -130,6 +134,7 @@ def test_gaudi_arches_alone_carry_a_load_between_two_footings():
     assert bars and all(f <= 1e-9 for *_, f in bars)
 
 
+@pytest.mark.slow
 def test_gaudi_skins_on_a_plate(tmp_path):
     """With ties the skin builds; arches alone cannot carry a cantilever, so it adds ties and says so."""
     from cadlib.style.log import drain
@@ -170,6 +175,7 @@ def test_axis_branches_follow_an_L_with_its_width():
     assert ends[0][0] < 15 and ends[0][1] > 45 and ends[1][0] > 65 and ends[1][1] < 15
 
 
+@pytest.mark.slow
 def test_lattice_skin_widens_slender_members(tmp_path):
     """A slender bracket: the lattice skin widens its members to fit a row of cells and chains cells
     along them."""

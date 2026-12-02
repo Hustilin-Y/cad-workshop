@@ -240,6 +240,7 @@ def _profile():
     return load_profile()
 
 
+@pytest.mark.slow
 def test_planar_optimize_gives_a_solid_with_the_hole(tmp_path):
     from cadlib import topology as tp
     from cadlib.style.log import drain
@@ -308,6 +309,7 @@ def test_fix_needles_collapses_a_needle():
     assert out.volume == pytest.approx(8 / 3, rel=1e-4)
 
 
+@pytest.mark.slow
 def test_sag_limit_adds_material_for_a_light_load(tmp_path):
     """A light load sized by strength alone gives a thin, soft part; with a sag limit the volume grows
     until the sag at the load's point is within it."""

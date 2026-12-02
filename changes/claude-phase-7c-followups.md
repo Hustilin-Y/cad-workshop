@@ -9,6 +9,7 @@
 ### Changed
 - `cantilever_for_load` is deprecated (a style note says so) in favour of `tp.styled`; it stays one more phase.
 - The volume corrections of `--topo` never step below a volume already found unsafe; a body whose loaded part has come loose counts as unsafe.
+- CI runs the tests marked `slow` in their own job (`pytest-slow`) beside the main one, so the suite fits the time limit; the heaviest topology and skin tests are marked `slow`.
 
 ### Fixed
 - FEA hung for hours on a body with pieces not connected to the support (a singular stiffness): it now fails at once naming the pieces, and CG is capped with a residual check.
