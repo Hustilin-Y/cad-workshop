@@ -101,15 +101,18 @@ def pins(pair: PinPair, p: Profile, require_key: bool = False) -> Part:
     return out
 
 
-def press_holes(pair: PinPair, p: Profile, require_key: bool = False) -> Part:
-    """Part A's blind holes for bought pins, pressed in: a cutter from Z = 0 down."""
+def press_holes(pair: PinPair, p: Profile, require_key: bool = False, vent: bool = False) -> Part:
+    """Part A's blind holes for bought pins, pressed in: a cutter from Z = 0 down. `vent`: a groove
+    down each hole's wall lets the air out (fasteners.vent_groove), on the side away from the other pin."""
     if pair.kind != "bought":
         raise ValueError("printed pins are part of A: add pins() instead")
     _check(pair, p, require_key)
     depth = pair.length + 2 * p.layer_mm
     out = None
-    for (x, y), d in (((0.0, 0.0), pair.d), ((pair.pitch, pair.offset), pair.second_d)):
+    for (x, y), d, away in (((0.0, 0.0), pair.d, 180.0), ((pair.pitch, pair.offset), pair.second_d, 0.0)):
         hole = Pos(x, y, (EPS - depth) / 2) * Cylinder((d + p.press_fit_mm) / 2, depth + EPS)
+        if vent:
+            hole += Pos(x, y, 0) * f.vent_groove(d + p.press_fit_mm, depth, p, away)
         out = hole if out is None else out + hole
     return out
 
