@@ -96,7 +96,7 @@ def test_trapezoid_cradle_fits_profile():
     # The narrow bottom, the slope and the full width above the end all fit; the pocket is open on +Y.
     xc = x0 - spec.cradle_len / 2
     bottom = Pos(xc, 0, -spec.drop + 0.5) * Box(spec.cradle_len, 17, 1)
-    middle = Pos(xc, 0, -spec.drop + 8.25) * Box(spec.cradle_len, 17 + (32 - 17) / 2, 1)
+    middle = Pos(xc, 0, -spec.drop + 8.25) * Box(spec.cradle_len, 17 + (32 - 17) / 2, 0.2)   # thin: on the slope a 1 mm box pokes 0.23 out each side
     top = Pos(xc, 0, -spec.drop + 17) * Box(spec.cradle_len, 32, 1)
     for block in (bottom, middle, top):
         assert _common(arm, block) == pytest.approx(0, abs=1e-3)
