@@ -9,6 +9,9 @@ part always counts) against all parts (N) and lists the rest.
 Two different parts that look almost the same get swapped in assembly. The kit flags pairs whose
 volume and size agree closely (mirror pairs above all) unless one of them says in `DISTINCT_BY`
 what tells them apart (a mark from cadlib.marks, a colour).
+
+A separate part under 6 mm in its largest size, or under 2 mm in its smallest, takes tweezers or a
+fingernail to pick up and place: the kit warns, to join it to a larger part or make it bigger.
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ REASONS = {
 }
 ALIKE_VOLUME = 0.03     # look-alike parts: volumes within 3 %
 ALIKE_SIZE_MM = 0.5     # and each sorted bounding-box side within 0.5 mm
+GRAB_MIN_MM = 6.0       # a part shorter than this in its largest size is hard to pick up (DFMA 3.7)
+GRAB_THIN_MM = 2.0      # one thinner than this in its smallest size too
 
 
 @dataclass
@@ -128,4 +133,12 @@ def summary(parts: Sequence[KitPart], bought: Mapping[str, int] | None = None) -
         how = "; ".join(f"{x.name}: {x.distinct_by}" for x in (a, b) if x.distinct_by)
         report.add("DFA look-alike", "info", f"{a.name} and {b.name} look alike, told apart by {how}",
                    id="dfa_look_alike_marked", data={"pair": [a.folder, b.folder]})
+    small = [(p, sorted(p.mesh.extents)) for p in parts]
+    small = [(p, e) for p, e in small if e[-1] < GRAB_MIN_MM or e[0] < GRAB_THIN_MM]
+    if small:
+        what = "; ".join(f"{p.name} {e[-1]:.1f} × {e[0]:.1f} mm" for p, e in small)
+        report.add("DFA handling", "warn",
+                   f"{what}: under {GRAB_MIN_MM:g} mm long or {GRAB_THIN_MM:g} mm thick, hard to pick up and place. "
+                   "Join it to a larger part or make it bigger",
+                   id="dfa_handling", data={"parts": [p.folder for p, _ in small]})
     return report

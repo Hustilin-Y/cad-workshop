@@ -60,3 +60,12 @@ def test_kit_prints_the_dfa_lines(capsys):
     assert main(["kit", "parts/example-hanger-kit"]) == 0
     out = capsys.readouterr().out
     assert "DFA parts: 3 printed (3 kinds)" in out and "told apart by" in out and "[WARN] DFA" not in out
+
+
+def test_parts_too_small_or_thin_to_grab_warn():
+    r = dfa.summary([_part("base", (40, 40, 5)), _part("pin", (3, 3, 5), reasons=["assembly"]),
+                     _part("shim", (20, 10, 1.2), reasons=["print"]), _part("knob", (12, 12, 8), reasons=["moves"])])
+    h = r.get("dfa_handling")
+    assert h.level == "warn" and h.data["parts"] == ["pin", "shim"]
+    assert "pin 5.0 × 3.0 mm" in h.message and "shim 20.0 × 1.2 mm" in h.message
+    assert dfa.summary([_part("base", (40, 40, 5))]).get("dfa_handling") is None
