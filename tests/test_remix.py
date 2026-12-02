@@ -15,6 +15,7 @@ from build123d import Box, Cylinder, Pos, export_step
 import cad
 from cad import main
 from cadlib import mesh as m
+from cadlib.config import load_profile
 from cadlib.meshio import load_mesh
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -131,7 +132,7 @@ def test_new_remix_step_flow(workshop, capsys):
     from build123d import import_step
 
     result = import_step(folder / "out" / "plate-holes.step")
-    hole_d = 3.2 + 0.2
+    hole_d = 3.2 + load_profile().hole_clearance_mm
     assert result.volume == pytest.approx(40 * 40 * 6 - math.pi * hole_d**2 / 4 * 6, rel=1e-6)
 
 

@@ -231,7 +231,7 @@ def _thread(cs: list[float], p: Profile, size: str = "M8", **_) -> Coupon:
     xy = _grid(len(cs), cell_w, cell_d, p)
     rings = []
     for c, (x, y) in zip(cs, xy):
-        ring = Pos(x, y, 0) * internal_thread_tube(outer, d + c, pitch, length)
+        ring = Pos(x, y, 0) * internal_thread_tube(outer, d + c, pitch, length, tested=True)  # the coupon is the test
         tab_y = y - outer / 2 - TAB_L / 2 + 1
         ring += Pos(x, tab_y, TAB_T / 2) * Box(3 * LABEL_SIZE, TAB_L + 2, TAB_T)
         ring += _labels([c], [(x, tab_y - 0.5)], TAB_T, p)

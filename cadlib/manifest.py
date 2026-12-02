@@ -10,12 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import tomllib
 from pathlib import Path
 from typing import Callable, Final
 
 from .checks import Report
-from .config import PRINTER_TOML, ROOT, Profile
+from .config import PRINTER_TOML, ROOT, Profile, material_names
 
 SCHEMA: Final = 1
 INFILL_PATTERNS: Final = (
@@ -67,11 +66,6 @@ HINT_KEYS: Final[dict[str, tuple[Callable[[object], bool], str]]] = {
 }
 
 
-def _material_names(printer_toml: Path) -> list[str]:
-    data = tomllib.loads(printer_toml.read_text(encoding="utf-8"))
-    return list(data.get("materials", {}))
-
-
 def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER_TOML) -> dict:
     """Check a part's PRINT_HINTS and return a cleaned copy; ValueError names the bad key and the allowed values.
 
@@ -89,7 +83,7 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
         if not ok(value):
             raise ValueError(f"PRINT_HINTS: {key} must be {allowed}, got {value!r}")
         if key == "material":
-            names = _material_names(printer_toml)
+            names = material_names(printer_toml)
             if value not in names:
                 raise ValueError(
                     f"PRINT_HINTS: material {value!r} isn't described in printer.toml, there are: {', '.join(names)}"

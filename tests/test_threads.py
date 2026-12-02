@@ -162,3 +162,33 @@ def test_left_mark_is_lettering():
     from cadlib.threads import left_mark
 
     assert left_mark(5).area > 1.0
+
+
+def test_small_threads_warn_until_tested():
+    from cadlib.config import load_profile
+    from cadlib.style.log import drain
+
+    p = load_profile()
+    drain()
+    internal_thread_tube(10.0, 6.0, 1.0, 4.0, p=p)
+    external_thread_rod(10.0, 0.8, 4.0)
+    notes = drain()
+    assert [n.level for n in notes] == ["warn", "warn"]
+    assert "Ø6 under 8" in notes[0].message and "pitch 0.8 under 1" in notes[1].message
+    assert "Ø10" not in notes[1].message                      # the diameter is fine, only the pitch
+    internal_thread_tube(10.0, 6.0, 1.0, 4.0, p=p, tested=True)
+    external_thread_rod(8.0, 1.25, 4.0)
+    assert drain() == []
+
+
+def test_small_thread_warning_reaches_the_build_report(tmp_path, capsys):
+    from cad import main
+
+    folder = tmp_path / "nut"
+    folder.mkdir()
+    (folder / "model.py").write_text(
+        "from cadlib.threads import internal_thread_tube\n"
+        "def build(p):\n"
+        "    return internal_thread_tube(12.0, 6.0, 1.0, 6.0, p=p)\n", encoding="utf-8")
+    assert main(["build", str(folder)]) == 0
+    assert "[WARN] Style: threads: internal thread Ø6 under 8" in capsys.readouterr().out

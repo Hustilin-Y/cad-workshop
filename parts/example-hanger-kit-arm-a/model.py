@@ -17,6 +17,8 @@ STYLE = params.STYLE    # gothic, gaudi, hitech, parametric or biomech
 NAME = "example-hanger-kit-arm-a"
 EXPECTED_BODIES = 1
 PRINT_DOWN = "-y"       # lying on its side: every opening is a vertical through-cut, the tenon stands up
+SEPARATE_BECAUSE = "assembly"   # the mount is screwed to the ceiling first, the arm slides in after
+DISTINCT_BY = "a 16 mm cradle"
 
 
 def build(p):

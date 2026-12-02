@@ -1,5 +1,6 @@
 """Stage 1: a 20 mm cube builds, the checks pass, the PNG is made."""
 
+import pytest
 from build123d import Box, Pos
 
 from cadlib.checks import check_mesh
@@ -43,4 +44,4 @@ def test_3mf_is_plain_core(tmp_path):
 def test_profile_nozzle_and_material():
     p = load_profile(nozzle=0.6, material="petg")
     assert p.min_wall_mm == 1.8
-    assert p.hole_clearance_mm == 0.2 + 0.05
+    assert p.hole_clearance_mm == pytest.approx(load_profile().hole_clearance_mm + 0.05)   # PLA's value plus PETG's addition

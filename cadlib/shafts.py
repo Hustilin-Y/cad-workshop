@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from build123d import Circle, Cone, Cylinder, Face, Part, Plane, Polygon, Pos, Rectangle, Rot, extrude
 
 from .config import Profile
-from .fasteners import EPS, clearance_hole, nut_flats, nut_pocket, thread
+from .fasteners import EPS, clearance_hole, nut_flats, nut_pocket, thread, vent_groove
 
 LEAD_IN = 0.5        # the bore's 45° lead-in and the stub's tip chamfer, mm
 FITS = ("press", "slide")
@@ -97,16 +97,19 @@ def _check_fit(fit: str) -> None:
 
 
 def bore(s: Shaft, p: Profile, depth: float, fit: str = "press", *, set_screw: str | None = None,
-         hub_r: float | None = None, c: float | None = None) -> Part:
+         hub_r: float | None = None, c: float | None = None, vent: bool = False) -> Part:
     """A cutter for a hole the real shaft `s` goes into, `depth` deep, with a lead-in at the mouth.
 
     `c` overrides the fit's clearance (the coupon steps it). `set_screw` ("M3"): a screw hole along +Y
     onto the flat at mid-depth, out through a hub of radius `hub_r`, and a nut pocket in the hub's wall
-    with a slot up to the mouth to drop the nut in."""
+    with a slot up to the mouth to drop the nut in. `vent`: a groove down the wall on -X lets the air
+    out of a blind bore as the shaft goes in (a D shaft's flat on +Y vents it partly already)."""
     c = clearance(p, fit) if c is None else c
     hole = Pos(0, 0, -depth) * extrude(section(s, c / 2), amount=depth + EPS)
     # the lead-in follows the profile: grown by LEAD_IN at the mouth, narrowing at 45° to the bore
     hole += Pos(0, 0, EPS) * extrude(section(s, c / 2 + LEAD_IN), amount=LEAD_IN + EPS, dir=(0, 0, -1), taper=45)
+    if vent:
+        hole += vent_groove(s.d + c, depth, p, 180.0)
     if set_screw is None:
         return hole
     if s.kind != "d":

@@ -47,6 +47,26 @@ class Profile:
         return (x - 2 * m, y - 2 * m, z - m)
 
 
+def printer_data(path: Path = PRINTER_TOML) -> dict:
+    """printer.toml as a dict: the one place it is read (load_profile and the per-plastic tables)."""
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def materials(path: Path = PRINTER_TOML) -> dict[str, dict]:
+    """printer.toml's [materials.*] tables by name (PLA, PETG, ...)."""
+    return printer_data(path).get("materials", {})
+
+
+def material_names(path: Path = PRINTER_TOML) -> list[str]:
+    """The plastics printer.toml describes, in its order."""
+    return list(materials(path))
+
+
+def material(name: str, path: Path = PRINTER_TOML) -> dict:
+    """One plastic's table ({} when printer.toml has none): any case, "pla" is PLA."""
+    return materials(path).get(name.upper(), {})
+
+
 def _nozzle_key(nozzle: float) -> str:
     return f"{nozzle:g}"
 
@@ -57,7 +77,7 @@ def load_profile(
     path: Path = PRINTER_TOML,
 ) -> Profile:
     """The profile from printer.toml; nozzle/material override the defaults."""
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data = printer_data(path)
     printer = data["printer"]
     tol = data["tolerances"]
 
