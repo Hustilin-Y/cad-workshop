@@ -42,7 +42,7 @@ The first run after installing can take a few minutes on Windows while Defender 
 
 Build flags:
 - `--nozzle 0.6`, `--material petg`: another nozzle or plastic for one build.
-- `--set NAME=VALUE` changes a model parameter for one run without editing the file: `--set WIDTH=45 --set LOGO=False`, or a shared module's, `--set hanger.ROUND_R=2`. Only what `build(p)` reads at run time changes.
+- `--set NAME=VALUE` changes a model parameter for one run without editing the file: `--set WIDTH=45 --set LOGO=False`, or a shared module's, `--set hanger.ROUND_R=2`. A parameter computed from a set one at import (`OUTER_FILLET = INNER_FILLET + THICKNESS` at the top of the model) is computed again, and the build prints `recomputed OUTER_FILLET = ...`; one also given with `--set` keeps the given value.
 - `--print-ready` exports STL and 3MF turned so the `PRINT_DOWN` side lies on the bed: open them in the slicer and print as they are. STEP keeps the design orientation.
 
 ## Adding a part
