@@ -102,6 +102,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
    - no ceilings: flat undersides (within 20° of facing down) over air, wider than twice `max_bridge_mm` both ways. A slab that sticks out sideways from a wall is no island and can be a small share of the area, yet it prints only on supports.
 6. Share of overhangs steeper than 45°; above 25% it's a warning.
    Round ceilings: the top of a hole lying along the bed, steeper than 45° (a cylinder's inside, found by its concave edges, so rounded undersides don't count). Up to Ø6 it's mentioned (screw holes bridge with a little sag), wider it's a warning. A teardrop roof (`up=` on the `cadlib.fasteners` tool) clears it. Shown only when found, judged in the print orientation.
+   Open shell: a box-like tray, as printed, with only a rim at one end and a floor at the other (round cups are left out: a closed ring is stiff in twist). An open box twists easily, so it's mentioned with the cures: a lid that locates on it, X ribs, corner gussets or an inner flange at three corners. Shown only when found.
 7. For a remix: the change in volume and size against the original, and the original's hash.
 
 Checks 3, 5 and 6 are judged in the print orientation. If a model is printed on a side other than its bottom in the file, `model.py` sets `PRINT_DOWN = "-y"` (the side that goes on the bed); for someone else's file use `check <file> --down -y`. The files themselves are not turned (unless you build with `--print-ready`).
