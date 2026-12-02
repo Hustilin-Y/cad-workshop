@@ -67,8 +67,10 @@ def _smooth_fine(a: np.ndarray, h: float, fine: float) -> tuple[np.ndarray, floa
     return out, h / zoom, min(max(level, LEVEL_RANGE[0]), LEVEL_RANGE[1])
 
 
-def mesh_3d(design: Design, rho: np.ndarray, domain, keep, avoid):
-    """The 3D result as a trimesh mesh and the notes."""
+def mesh_3d(design: Design, rho: np.ndarray, domain, keep, avoid, infill=None):
+    """The 3D result as a trimesh mesh and the notes. `infill(x, y, z, e) -> value`: a skin's field
+    inside the envelope, given e (the envelope's density over its surface level, > 0 inside); the
+    surface is where it crosses 0 (default: e itself, the plain envelope)."""
     import manifold3d as mf
 
     from ..mesh import from_manifold
@@ -87,7 +89,7 @@ def mesh_3d(design: Design, rho: np.ndarray, domain, keep, avoid):
             fx, fy, fz = (x - ox) * inv, (y - oy) * inv, (z - oz) * inv
             i, j, k = int(fx // 1), int(fy // 1), int(fz // 1)
             if i < 0 or j < 0 or k < 0 or i >= nx - 1 or j >= ny - 1 or k >= nz - 1:
-                return -lvl
+                return -lvl if infill is None else min(-lvl, infill(x, y, z, -lvl))
             tx, ty, tz = fx - i, fy - j, fz - k
             b = (i * ny + j) * nz + k
             c00 = flat[b] * (1 - tz) + flat[b + 1] * tz
@@ -95,7 +97,8 @@ def mesh_3d(design: Design, rho: np.ndarray, domain, keep, avoid):
             b2 = b + ny * nz
             c10 = flat[b2] * (1 - tz) + flat[b2 + 1] * tz
             c11 = flat[b2 + nz] * (1 - tz) + flat[b2 + nz + 1] * tz
-            return (c00 * (1 - ty) + c01 * ty) * (1 - tx) + (c10 * (1 - ty) + c11 * ty) * tx - lvl
+            e = (c00 * (1 - ty) + c01 * ty) * (1 - tx) + (c10 * (1 - ty) + c11 * ty) * tx - lvl
+            return e if infill is None else infill(x, y, z, e)
         return f
 
     lo = o
@@ -142,7 +145,38 @@ def _assemble(body, domain, keep, avoid, from_manifold):
     if len(kept) > 1:
         notes.append(f"{len(kept)} separate bodies remain: a keep region is not reached by the load path")
     body = body.simplify(SIMPLIFY_MM)
-    return fix_needles(from_manifold(body)), notes
+    mesh = fix_needles(_separated(body))
+    pieces = mesh.split(only_watertight=False)
+    if len(pieces) > 1:                                # slivers and flat leftovers under CRUMB go
+        total = abs(float(mesh.volume))
+        kept_pieces = [q for q in pieces if abs(float(q.volume)) >= CRUMB * total]
+        if len(kept_pieces) < len(pieces):
+            import trimesh
+
+            mesh = trimesh.util.concatenate(kept_pieces)
+    return mesh, notes
+
+
+SEPARATE_MM = 2e-3          # coincident vertices of a level set are moved apart by this along their normals
+
+
+def _separated(body):
+    """The Manifold as a trimesh mesh with its coincident vertices moved apart. Manifold's level set
+    snaps grid points onto the surface, so two thin features passing one grid point share a position
+    under different vertex numbers: topologically fine, but a pinched edge once an STL is read back and
+    its equal positions merged. Each such vertex moves SEPARATE_MM inward along its normal."""
+    import trimesh
+
+    out = body.to_mesh()
+    v = np.asarray(out.vert_properties[:, :3], dtype=float)
+    f = np.asarray(out.tri_verts, dtype=np.int64)
+    mesh = trimesh.Trimesh(v, f, process=False)
+    _, inverse, counts = np.unique(np.round(v, 6), axis=0, return_inverse=True, return_counts=True)
+    shared = counts[inverse.ravel()] > 1
+    if shared.any():
+        v = v.copy()
+        v[shared] -= SEPARATE_MM * mesh.vertex_normals[shared]
+    return trimesh.Trimesh(v, f, process=True)
 
 
 def fix_needles(mesh, height: float = 1e-3, rounds: int = 20):

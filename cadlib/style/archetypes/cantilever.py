@@ -833,9 +833,14 @@ def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down
     "shelf"). gaudi and hitech: the bracing from the layout, then the arm's root_t raised
     (TUNE_ROUNDS times at most, within its Tunable) until the beam estimate reaches the safety
     factor. parametric and biomech: the lattice graded by the FEA stress (_lattice_for_load). The
-    final safety goes into the style notes."""
+    final safety goes into the style notes.
+
+    Deprecated (roadmap 7d): `cadlib.topology.styled(style, ...)` lays out any part by its load and
+    draws it in the dialect; this bracket-only layout stays one more phase as a fallback."""
     from cadlib.loads import safety_target
 
+    note("cantilever", "cantilever_for_load is deprecated: tp.styled(style, domain, p, LOADS, SUPPORT, "
+                       "planar=True, ...) lays out any part by its load in the dialect (cadlib.topology)", "info")
     if style in LATTICE_STYLES:
         return _lattice_for_load(style, spec, p, print_down, printer)
     if style not in DRIVEN_STYLES:
