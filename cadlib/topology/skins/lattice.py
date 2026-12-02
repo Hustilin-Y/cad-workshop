@@ -23,6 +23,8 @@ TARGET_FACTOR = 3.0         # the envelope is sized for this many times the safe
 WIDEN_ROUNDS = 3
 SLIVER_MM = 0.15            # material thinner than twice this is dropped from the lattice outline
 STRIP_CELL_WALLS = 4.0      # the smallest cell chained along a slender member / min_wall
+PANEL_BAR_WALLS = 1.0       # a panel cell's bar / min_wall (stepped up to the members' width step)
+PANEL_CELL_FLOORS = 1.2     # a panel's cell: this many member floors (8.4 mm on the 60 N bracket)
 SOLID = 0.8                 # cells that need more than this relative density stay solid
 EDGE_MM = 0.5               # sampling of curved hole edges
 
@@ -54,6 +56,79 @@ class LatticeSkin(Skin):
             if self.name != "parametric":
                 raise ValueError(f"{self.name} skin: planar parts only; in 3D the parametric skin is a gyroid")
             return gyroid(result, self.target_factor)
+        panelled = self._panels(result)
+        if panelled is not None:
+            return panelled
+        return self._members(result)
+
+    def _panels(self, result: TopoResult):
+        """(body, notes) of the roadmap 7e look: the few load-sized members of the plain skin as a frame,
+        and every panel the frame encloses (with the kept solids, a wall plate) filled with an even
+        lattice, like the old cantilever gusset; None when the frame encloses nothing."""
+        from dataclasses import replace
+
+        import manifold3d as mf
+        from build123d import Face
+
+        from ...style.lattice import lattice
+        from ..domain import to_manifold
+        from ..surface import solid_2d
+        from .hitech import WIDTH_STEP, Smooth, smooth, style_floor
+
+        d, p = result.design, result.p
+        try:
+            frame_skin = Smooth()
+            frame_skin.name = self.name                     # its notes under this skin's name
+            # the members are solid and carry the whole load: sized for the plain target, not the
+            # raised one the lattice envelope is optimised for (target_factor)
+            base = replace(result, target=result.target / self.target_factor)
+            bars, _, notes, _ = frame_skin.bars(base)
+        except ValueError:
+            return None
+        z = 0.5 * (d.z_range[0] + d.z_range[1])
+        frame = mf.CrossSection([lp.tolist() for lp in smooth(bars)], mf.FillRule.EvenOdd)
+        for k in result.keep:
+            frame = frame + to_manifold(k).slice(float(z))
+        loops = [np.asarray(lp, float) for lp in frame.to_polygons() if len(lp) >= 3]
+        floor = style_floor(result)
+        cell = max(self.cell_walls * p.min_wall_mm, PANEL_CELL_FLOORS * floor)
+        panels = [lp[::-1] for lp in loops if _area(lp) < 0 and -_area(lp) > (2 * cell) ** 2]
+        if not panels:
+            return None
+        # The members are sized for the whole load (the least-volume truss): the panels carry none of it
+        # and take one even bar, the print minimum stepped up to WIDTH_STEP.
+        bar = math.ceil(PANEL_BAR_WALLS * p.min_wall_mm / WIDTH_STEP) * WIDTH_STEP
+        up = None if d.up_axis is None else tuple(float(v) for v in (np.eye(2)[d.up_axis] * d.up_sign))
+        holes, kept = [], 0
+        for panel in panels:
+            cut = lattice(Face(_wire(panel)), p, kind=self.kind, cell=cell, bar_min=bar, bar_max=bar, up=up,
+                          topology="voronoi", even=True)
+            if cut.tool is not None:
+                holes += [_polygon(h) for h in cut.tool.faces()]
+                kept += cut.kept
+        outer = [lp for lp in loops if _area(lp) > 0]
+        body = mf.CrossSection([lp.tolist() for lp in outer], mf.FillRule.EvenOdd)
+        if holes:
+            body = body - mf.CrossSection.batch_boolean([mf.CrossSection([h.tolist()]) for h in holes], mf.OpType.Add)
+        body = body.offset(-SLIVER_MM, mf.JoinType.Round).offset(SLIVER_MM, mf.JoinType.Round).simplify(0.05)
+        out = [np.asarray(lp, float) for lp in body.to_polygons() if len(lp) >= 3]
+        notes.append(f"{self.name}: {len(bars)} members as a frame, {len(holes)} cells in the "
+                     f"{len(panels)} panel(s) it encloses (cell {cell:.1f} mm, bars {bar:.1f} mm: the members carry the "
+                     "load, the panels none)")
+        return solid_2d(d, out, result.domain, result.keep, result.avoid), notes
+
+    def _members(self, result: TopoResult):
+        """(body, notes) of the 7d look: cells cut in the optimised outline and chained along its
+        slender members (a frame that encloses no panel: a post, an arm)."""
+        import manifold3d as mf
+        from build123d import Face, Plane, Wire
+        from scipy.spatial import cKDTree
+
+        from ...lattice_field import C_BENDING, C_STRETCH, N_BENDING, N_STRETCH, required_density
+        from ...style.lattice import lattice
+        from ..surface import outline_2d, solid_2d
+        from .. import _stage
+
         d, p = result.design, result.p
         from .. import _stage
 
@@ -78,7 +153,7 @@ class LatticeSkin(Skin):
 
         def need(x, y):
             _, i = tree.query([x, y])
-            return float(required_density(np.array([mag[i]]), strength, safety=result.target / self.target_factor, c=c, n=n)[0])
+            return float(required_density(np.array([mag[i]]), strength, safety=result.target, c=c, n=n)[0])
 
         def field(x, y, z):
             return min(max(need(x, y) / SOLID, 0.0), 1.0)
@@ -337,3 +412,4 @@ def gyroid(result: TopoResult, target_factor: float):
                  f"stress, solid where it needs more than {SOLID:.0%} density ({100 * solid_share:.0f}% of the "
                  f"envelope's voxels), a skin with a window into every channel (Gibson-Ashby UNVERIFIED for prints)")
     return mesh, notes
+

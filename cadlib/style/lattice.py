@@ -31,6 +31,8 @@ ORGANIC_SPREAD = 2.5  # organic: seed spacing runs from `cell` (field 1) to this
 ORGANIC_ROUND = 0.7  # organic: corner radius / the shrunk cell's inner radius
 ORGANIC_TRIES = 20  # organic: random seed candidates per cell² of the region
 ORGANIC_EDGE = 0.4  # organic: seeds keep this share of their spacing from the region's edge
+ORGANIC_RELAX = 12  # organic `even`: Lloyd steps that even the seeds out
+EVEN_PHASES = 5  # hex/tri `even`: grid shifts tried per lattice vector, the one keeping most whole cells wins
 ORGANIC_ROOF_DEG = 46.0  # organic upright roofs: a degree steeper than 45, clear of rounding noise
 DELAUNAY_MIN_DEG = 20.0  # organic over triangles: a sliver triangle (an angle under this) stays solid
 
@@ -150,6 +152,7 @@ def lattice(
     direction: Direction | None = None,
     stretch: float = 1.0,
     topology: Literal["voronoi", "delaunay"] = "voronoi",
+    even: bool = False,
 ) -> LatticeCut:
     """Hex, triangle or organic cutters filling `region`, in the region's own plane (u, v = its x_dir, y_dir).
 
@@ -171,6 +174,9 @@ def lattice(
     "delaunay" cuts the triangles between the seeds, so the bars form a triangulated, stretch-dominated
     web that carries load as a truss (a clipped Voronoi or honeycomb is a mechanism). Sliver triangles
     (an angle under DELAUNAY_MIN_DEG) stay solid.
+    `even` (a tidy pattern): hex and tri shift the grid to keep the most whole cells; organic spreads
+    the seeds `cell` apart everywhere (the field then grades only the bars) and evens them out with
+    ORGANIC_RELAX Lloyd steps, so the cells come out of one size.
     """
     if kind not in ("hex", "tri", "organic"):
         raise ValueError(f"unknown lattice kind {kind!r}")
@@ -193,7 +199,8 @@ def lattice(
     if kind == "organic":
         if cell - bar_max <= 0:
             raise ValueError(f"bar_max {bar_max} mm leaves no hole in a {cell} mm cell")
-        return _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direction, stretch, topology)
+        return _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direction, stretch, topology,
+                        even)
     # Hole size (across flats for hex, side for tri) is cell minus the bar scaled to the shape.
     shrink = 1.0 if kind == "hex" else _SQRT3
     if cell - shrink * bar_max <= 0:
@@ -210,34 +217,56 @@ def lattice(
     lo, hi = np.minimum(ra.min(axis=0), rb.min(axis=0)), np.maximum(ra.max(axis=0), rb.max(axis=0))
     centre = (lo + hi) / 2
     rot_deg = 0.0 if up is None else math.degrees(math.atan2(up[1], up[0])) - 90.0
-    centres, kinds, _ = _cells(kind, cell, centre, float(np.linalg.norm(hi - lo)) / 2, rot_deg, flat)
+    f = _plane_field(field, plane)
 
-    # Candidates: cell centre inside the region (the rest is the empty margin, not a dropped cell).
-    cand = _inside(centres, ra, rb)
-    centres, kinds = centres[cand], kinds[cand]
-    if len(centres) == 0:
+    def grid(shift: np.ndarray):
+        """(holes, centres) of the grid moved by `shift`, or None when no centre falls inside."""
+        centres, kinds, _ = _cells(kind, cell, centre + shift, float(np.linalg.norm(hi - lo)) / 2, rot_deg, flat)
+
+        # Candidates: cell centre inside the region (the rest is the empty margin, not a dropped cell).
+        cand = _inside(centres, ra, rb)
+        centres, kinds = centres[cand], kinds[cand]
+        if len(centres) == 0:
+            return None
+
+        bar = bar_min + (bar_max - bar_min) * np.array([f(u, v) for u, v in centres])
+        size = cell - shrink * bar  # across flats (hex) or side (tri)
+        # Vertex angles, counter-clockwise, in the frame where `up` is +v, then turned into (u, v).
+        if kind == "hex":
+            base = 0.0 if flat else 90.0
+            angs = [np.radians(base + 60 * j) for j in range(6)]
+            radius = size / _SQRT3
+            ang_tab = np.tile(np.array(angs), (len(centres), 1))
+        else:
+            ang_tab = np.where(
+                kinds[:, None] == 0,
+                np.radians([90.0, 210.0, 330.0])[None],
+                np.radians([270.0, 30.0, 150.0])[None],
+            )
+            radius = size / _SQRT3
+        ang_tab = ang_tab + math.radians(rot_deg)
+        holes = centres[:, None, :] + radius[:, None, None] * np.stack([np.cos(ang_tab), np.sin(ang_tab)], axis=-1)
+        return holes, centres
+
+    shifts = [np.zeros(2)]
+    if even:
+        steps = np.arange(EVEN_PHASES) / EVEN_PHASES
+        shifts = [cell * np.array([a, b]) for a in steps for b in steps]
+    best, score = None, -1
+    for shift in shifts:
+        got = grid(shift)
+        if got is None:
+            continue
+        ok = _clear(got[0], ra, rb, bar_min)
+        for ko in keepout:
+            ka, kb = _segments(ko, plane)
+            ok &= _clear(got[0], ka, kb, bar_min) & ~_inside(got[1], ka, kb)
+        if int(ok.sum()) > score:
+            best, score = got, int(ok.sum())
+    if best is None:
         note("lattice", "panel too small for one cell: left solid")
         return LatticeCut(None, 0, 0)
-
-    f = _plane_field(field, plane)
-    bar = bar_min + (bar_max - bar_min) * np.array([f(u, v) for u, v in centres])
-    size = cell - shrink * bar  # across flats (hex) or side (tri)
-    # Vertex angles, counter-clockwise, in the frame where `up` is +v, then turned into (u, v).
-    if kind == "hex":
-        base = 0.0 if flat else 90.0
-        angs = [np.radians(base + 60 * j) for j in range(6)]
-        radius = size / _SQRT3
-        ang_tab = np.tile(np.array(angs), (len(centres), 1))
-    else:
-        ang_tab = np.where(
-            kinds[:, None] == 0,
-            np.radians([90.0, 210.0, 330.0])[None],
-            np.radians([270.0, 30.0, 150.0])[None],
-        )
-        radius = size / _SQRT3
-    ang_tab = ang_tab + math.radians(rot_deg)
-    holes = centres[:, None, :] + radius[:, None, None] * np.stack([np.cos(ang_tab), np.sin(ang_tab)], axis=-1)
-
+    holes, centres = best
     return _finish(holes, centres, region, plane, keepout, bar_min, 0)
 
 
@@ -470,8 +499,33 @@ def _narrowed(hole: np.ndarray, d: np.ndarray, stretch: float) -> np.ndarray:
     return _clip_convex(_narrow(hole, hole.mean(axis=0), d, stretch), _ccw(hole))
 
 
+def _relax(seeds: np.ndarray, ra, rb, hull: np.ndarray, ring: np.ndarray) -> np.ndarray:
+    """ORGANIC_RELAX Lloyd steps: each seed to the centroid of its Voronoi cell clipped to the hull,
+    a step that would leave the region is not taken."""
+    for _ in range(ORGANIC_RELAX):
+        vor = Voronoi(np.vstack([seeds, ring]))
+        moved = seeds.copy()
+        for i in range(len(seeds)):
+            ids = vor.regions[vor.point_region[i]]
+            if not ids or -1 in ids:
+                continue
+            poly = _clip_convex(_ccw(vor.vertices[ids]), hull)
+            if len(poly) < 3:
+                continue
+            x, y = poly[:, 0], poly[:, 1]
+            cr = x * np.roll(y, -1) - np.roll(x, -1) * y
+            a = cr.sum() / 2
+            if abs(a) < _EPS:
+                continue
+            c = np.array([((x + np.roll(x, -1)) * cr).sum(), ((y + np.roll(y, -1)) * cr).sum()]) / (6 * a)
+            if _inside(c[None], ra, rb)[0]:
+                moved[i] = c
+        seeds = moved
+    return seeds
+
+
 def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direction=None, stretch=1.0,
-             topology="voronoi") -> LatticeCut:
+             topology="voronoi", even=False) -> LatticeCut:
     plane = Plane(region.faces()[0])
     dirs = _plane_direction(direction, plane) if direction is not None and stretch > 1.0 else None
     ra, rb = _segments(region, plane)
@@ -480,7 +534,7 @@ def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direct
     f = _plane_field(field, plane)
 
     def spacing(u: float, v: float) -> float:
-        return cell * (1.0 + (ORGANIC_SPREAD - 1.0) * (1.0 - f(u, v)))
+        return cell if even else cell * (1.0 + (ORGANIC_SPREAD - 1.0) * (1.0 - f(u, v)))
 
     seeds = _seeds(lo, hi, ra, rb, spacing, cell, np.random.default_rng(seed))
     if len(seeds) == 0:
@@ -490,8 +544,10 @@ def _organic(region, p, cell, bar_min, bar_max, field, keepout, up, seed, direct
     span = float(np.linalg.norm(hi - lo)) * 3 + cell
     angles = np.linspace(0, 2 * np.pi, 16, endpoint=False)
     ring = (lo + hi) / 2 + span * np.column_stack([np.cos(angles), np.sin(angles)])
-    vor = Voronoi(np.vstack([seeds, ring]))
     hull_in = _shrink(_ccw(pts[ConvexHull(pts).vertices]), bar_min / 2)
+    if even and len(seeds) > 1:
+        seeds = _relax(seeds, ra, rb, _ccw(pts[ConvexHull(pts).vertices]), ring)
+    vor = Voronoi(np.vstack([seeds, ring]))
 
     holes, centres, dropped = [], [], 0
     if topology == "delaunay":

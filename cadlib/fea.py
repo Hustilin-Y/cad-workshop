@@ -158,7 +158,7 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
     def rhs(loads) -> np.ndarray:
         f = np.zeros(ib.N)
         for load in loads:
-            dist = np.linalg.norm(locs.T - load.at, axis=1)
+            dist = _to_load(locs.T, load)
             near = np.flatnonzero(dist < load_radius)
             if len(near) < 3:
                 near = np.argsort(dist)[:30]
@@ -168,6 +168,16 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
         return f
 
     return _solve_cases(m, ib, k, locs, comp, clamped, cases, rhs, lam, mu)
+
+
+def _to_load(points: np.ndarray, load) -> np.ndarray:
+    """Each point's distance to the load: its point, or the nearest point of its contact zone."""
+    zone = getattr(load, "zone", None)
+    if zone is None:
+        return np.linalg.norm(points - load.at, axis=1)
+    from scipy.spatial import cKDTree
+
+    return cKDTree(zone).query(points)[0]
 
 
 def _grow(r) -> float:
@@ -356,7 +366,7 @@ def _kept(points: np.ndarray, loads, support, band: float, radius: float, exclud
         if len(support.sides) == 2:
             keep &= s < s1 - band
     for load in loads:
-        keep &= np.linalg.norm(points - load.at, axis=1) > radius
+        keep &= _to_load(points, load) > radius
     for spot, r in exclude:
         keep &= np.linalg.norm(points - np.asarray(spot, float), axis=1) > r
     return keep
@@ -367,7 +377,9 @@ def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer) -> st
     h.update(np.ascontiguousarray(np.round(mesh.vertices, 6)).tobytes())
     h.update(np.ascontiguousarray(mesh.faces).tobytes())
     h.update(json.dumps({
-        "v": VERSION, "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir)] for l in weighted],
+        "v": VERSION, "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir)]
+                                + ([] if getattr(l, "zone", None) is None else np.round(l.zone, 4).ravel().tolist())
+                                for l in weighted],
         "cases": [l.case for l in weighted], "support": list(support.sides) + [repr(r) for r in support.regions], "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
         "exclude": [[*map(float, p), float(r)] for p, r in exclude], "layer": layer,
     }, sort_keys=True).encode())
