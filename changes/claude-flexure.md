@@ -1,0 +1,2 @@
+### Added
+- `cadlib.flexure`: flexure blades after Blanding. `blade(p, length, width, thickness, lay=)` with the thickness on the print grid and root fillets; `check_blade(...)` refuses overbending for the given cycles (strength along the layers × the fatigue share, unverified), a blade standing on its end in print and buckling; `stiffness_ratio`, `max_angle`, `stop_gap`, `euler_load` for `_validate`. From the book proposals (Blanding).
