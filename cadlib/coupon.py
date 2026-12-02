@@ -482,9 +482,9 @@ def _snap(cs: list[float], p: Profile, **_) -> Coupon:
 FEATURES: dict[str, Feature] = {
     "hole": Feature((0.0, 0.5, 0.1), "hole_clearance_mm", _hole, ("d",)),
     "press": Feature((0.0, 0.25, 0.05), "press_fit_mm", _pin_hole("press"), ("d",)),
-    "slide": Feature((0.15, 0.5, 0.05), "slide_fit_mm", _pin_hole("slide"), ("d",)),
+    "slide": Feature((0.05, 0.4, 0.05), "slide_fit_mm", _pin_hole("slide"), ("d",)),   # 2026-12-02: .15 already free
     "magnet": Feature((0.0, 0.3, 0.05), "magnet_fit_mm", _magnet, ("d", "h", "size")),
-    "thread": Feature((0.2, 0.5, 0.05), "thread_clearance_mm", _thread, ("size",)),
+    "thread": Feature((0.1, 0.4, 0.05), "thread_clearance_mm", _thread, ("size",)),   # 2026-12-02: .20 had a tiny play
     "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
     "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False),
     "shaft": Feature((0.0, 0.45, 0.05), "shaft_press_mm", _shaft, ("size",)),

@@ -92,7 +92,7 @@ def test_slide_defaults():
     c = cp.make("slide", P)
     assert c.key == "slide_fit_mm"
     plate = max(c.body.solids(), key=lambda s: s.volume)
-    assert len(_hole_diameters(plate, 1.0)) == 8              # 0.15 … 0.50
+    assert len(_hole_diameters(plate, 1.0)) == 8              # 0.05 … 0.40
 
 
 # --- magnet --------------------------------------------------------------------------------------
@@ -147,7 +147,7 @@ def test_magnet_fit_in_profile():
 
 def test_thread_rings():
     c = cp.make("thread", P)
-    cs = cp.values(0.2, 0.5, 0.05)
+    cs = cp.values(*cp.FEATURES["thread"].defaults)
     assert c.key == "thread_clearance_mm" and c.name == "coupon-thread-M8"
     solids = c.body.solids()
     assert len(solids) == c.bodies == len(cs)
