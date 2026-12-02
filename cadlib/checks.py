@@ -98,6 +98,7 @@ def check_mesh(
     _check_ceilings(printed, profile, report)
     _check_overhangs(printed, report)
     _check_round_ceilings(printed, report)
+    _check_open_shell(printed, report)
     return report
 
 
@@ -529,6 +530,76 @@ def _check_round_ceilings(mesh: trimesh.Trimesh, report: Report) -> None:
         report.add("6. Round ceilings", "info", data={"count": len(found), "wide": 0}, message=
                    f"small holes lying along the bed: {where}{more}. They bridge with a little sag; "
                    "up= on the cadlib.fasteners tool gives them a teardrop roof if they must fit")
+
+
+OPEN_RIM_SHARE = 0.35        # an open end: material under this share of the footprint at that end
+OPEN_FLOOR_SHARE = 0.7       # the other end closed: at least this share
+OPEN_MIN_H = 8.0             # shallower than this is a plate, not a box
+OPEN_RECT = 0.85             # footprint hull over its bounding box: a box, not a round cup
+
+
+def _loop_area(loop: np.ndarray) -> float:
+    x, y = loop[:, 0], loop[:, 1]
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+
+
+def _inside(pt: np.ndarray, loop: np.ndarray) -> bool:
+    """Even-odd ray cast: is pt inside the closed loop."""
+    x, y = pt
+    xs, ys = loop[:, 0], loop[:, 1]
+    xn, yn = np.roll(xs, -1), np.roll(ys, -1)
+    cross = (ys > y) != (yn > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xi = xs + (y - ys) * (xn - xs) / (yn - ys)
+    return bool(np.count_nonzero(cross & (x < xi)) % 2)
+
+
+def _section_area(mesh: trimesh.Trimesh, z: float) -> float:
+    """Material area of the section at height z: loops inside an odd number of others are holes."""
+    from .preview import section_loops
+
+    loops = section_loops(mesh, "z", z)
+    total = 0.0
+    for i, lp in enumerate(loops):
+        depth = sum(_inside(lp[0], other) for j, other in enumerate(loops) if j != i)
+        total += abs(_loop_area(lp)) * (-1 if depth % 2 else 1)
+    return max(total, 0.0)
+
+
+def open_shell(mesh: trimesh.Trimesh) -> str | None:
+    """"top" or "bottom" when the part, as printed, is a box-like tray open at that end (a rim there,
+    a floor at the other end), else None. Round cups are left alone: a closed ring is stiff in twist."""
+    lo, hi = mesh.bounds
+    h = float(hi[2] - lo[2])
+    if h < OPEN_MIN_H:
+        return None
+    pts = mesh.vertices[:, :2]
+    try:
+        from scipy.spatial import ConvexHull
+        hull = float(ConvexHull(pts).volume)
+    except Exception:  # noqa: BLE001
+        return None
+    box = float((hi[0] - lo[0]) * (hi[1] - lo[1]))
+    if box <= 0 or hull / box < OPEN_RECT:
+        return None
+    near = min(0.5, h * 0.05)
+    bottom, top = _section_area(mesh, lo[2] + near) / hull, _section_area(mesh, hi[2] - near) / hull
+    if top < OPEN_RIM_SHARE and bottom > OPEN_FLOOR_SHARE:
+        return "top"
+    if bottom < OPEN_RIM_SHARE and top > OPEN_FLOOR_SHARE:
+        return "bottom"
+    return None
+
+
+def _check_open_shell(mesh: trimesh.Trimesh, report: Report) -> None:
+    side = open_shell(mesh)
+    if side is None:
+        return
+    report.add("Open shell", "info",
+               f"a box open at the {side} as printed twists easily (an open box is a mechanism in twist). "
+               "If it must hold its shape, close the open face: a lid that locates on it, X ribs, "
+               "corner gussets or an inner flange at three corners",
+               id="open_shell", data={"side": side})
 
 
 def _check_overhangs(mesh: trimesh.Trimesh, report: Report) -> None:
