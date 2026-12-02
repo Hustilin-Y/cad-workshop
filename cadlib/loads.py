@@ -30,7 +30,6 @@ reads the real shape). The safety factor in printer.toml covers the rest.
 from __future__ import annotations
 
 import math
-import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -38,7 +37,7 @@ import numpy as np
 import trimesh
 
 from .checks import Report, down_vector
-from .config import PRINTER_TOML
+from .config import PRINTER_TOML, printer_data
 
 G = 9.81
 CLASSES = ("short", "repeated", "held", "cyclic")
@@ -82,8 +81,7 @@ class Support:
 
 
 def _data(path: Path = PRINTER_TOML) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return printer_data(path)
 
 
 @dataclass(frozen=True)
