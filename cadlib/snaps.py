@@ -23,7 +23,6 @@ frame that goes on the bed.
 from __future__ import annotations
 
 import math
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +31,8 @@ from build123d import Circle, Part, Polygon, Pos, Rectangle, extrude
 
 from .checks import Report, down_vector
 from .config import PRINTER_TOML, Profile
+from .config import material as plastic_table
+from .config import material_names
 
 FRICTION = 0.3          # plastic on plastic, unverified
 K_CONSTANT = 0.67
@@ -93,14 +94,9 @@ def forces(arm: Arm, young: float) -> Forces:
     return Forces(p_def, _over(p_def, arm.lead_deg), _over(p_def, arm.retain_deg))
 
 
-def _materials(path: Path) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f).get("materials", {})
-
-
 def allowable(material: str, *, repeat: bool = True, across: bool = False, path: Path = PRINTER_TOML) -> float | None:
     """The allowable snap strain of the plastic (a fraction), None without data (TPU)."""
-    mat = _materials(path).get(material.upper(), {})
+    mat = plastic_table(material, path)
     key = "snap_strain_repeat" if repeat else "snap_strain_once"
     if key not in mat:
         return None
@@ -126,7 +122,7 @@ def check_snap(report: Report, arm: Arm, material: str, *, repeat: bool = True, 
     level = "fail" if eps > allow else "warn" if eps > WARN_SHARE * allow else "ok"
     msg = f"strain {100 * eps:.2f}% against {100 * allow:.2f}% for {material} {use}{way}"
     if level != "ok":
-        better = [m for m in _materials(path)
+        better = [m for m in material_names(path)
                   if (a := allowable(m, repeat=repeat, across=across, path=path)) is not None and eps <= WARN_SHARE * a]
         msg += (f": a longer or thinner arm, a smaller undercut" +
                 (f", or {', '.join(better)}" if better else ""))

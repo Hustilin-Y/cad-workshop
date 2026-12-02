@@ -8,12 +8,11 @@ warning for plastics not marked `uv_resistant`.
 
 from __future__ import annotations
 
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 from .checks import Report
-from .config import PRINTER_TOML
+from .config import PRINTER_TOML, printer_data
 
 
 @dataclass(frozen=True)
@@ -23,11 +22,6 @@ class Service:
     sun: bool
 
 
-def _data(path: Path) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
-
-
 def service_of(module, path: Path = PRINTER_TOML) -> Service | None:
     """The model's declared environment, or None. ValueError for a bad declaration."""
     env = getattr(module, "ENVIRONMENT", None)
@@ -35,7 +29,7 @@ def service_of(module, path: Path = PRINTER_TOML) -> Service | None:
     if env is not None and temp is not None:
         raise ValueError("ENVIRONMENT and SERVICE_TEMP_C: give one, not both")
     if env is not None:
-        presets = _data(path).get("environments", {})
+        presets = printer_data(path).get("environments", {})
         if env not in presets:
             raise ValueError(f"ENVIRONMENT = {env!r}: no such preset, there are: {', '.join(presets)}")
         preset = presets[env]
@@ -53,7 +47,7 @@ def _limit(mat: dict, margin: float) -> float | None:
 
 def passing(temp_c: float, path: Path = PRINTER_TOML) -> list[str]:
     """Plastics whose HDT minus the margin is at least temp_c."""
-    data = _data(path)
+    data = printer_data(path)
     margin = float(data.get("service", {}).get("margin_c", 10))
     return [name for name, mat in data.get("materials", {}).items()
             if (lim := _limit(mat, margin)) is not None and lim >= temp_c - 1e-9]
@@ -63,7 +57,7 @@ def check_service(report: Report, service: Service, material: str, build_materia
                   path: Path = PRINTER_TOML) -> None:
     """Adds "Environment" (ok, fail or warn), "UV" for sun presets on a non-UV plastic, and
     "Plastic" when the plastic checked is not the one the build's fits were computed for."""
-    data = _data(path)
+    data = printer_data(path)
     margin = float(data.get("service", {}).get("margin_c", 10))
     material, build_material = material.upper(), build_material.upper()
     mat = data.get("materials", {}).get(material, {})
