@@ -30,6 +30,9 @@ class Profile:
     infill_share: float = 0.15       # infill the weight estimate assumes
     magnet_fit_mm: float = 0.1       # added to a disc magnet's measured diameter for its pocket
     gridfinity_joint_mm: float = 0.1  # per joint between Gridfinity plate pieces in a drawer
+    print_in_place_gap_mm: float = 0.2  # between parts printed together that must move
+    shaft_press_mm: float = 0.05     # a real shaft pressed into a printed bore (cadlib.shafts)
+    shaft_slide_mm: float = 0.3      # a real shaft sliding in a printed bore
     clearance_add_mm: float = 0.0    # the plastic's addition, already inside the fits above
     max_bridge_mm: float = 10.0      # longest bridge the style tools rely on
     watertight_lines: int = 4        # wall perimeters (even) a vessel needs to hold water (leak coupon)
@@ -44,6 +47,26 @@ class Profile:
         return (x - 2 * m, y - 2 * m, z - m)
 
 
+def printer_data(path: Path = PRINTER_TOML) -> dict:
+    """printer.toml as a dict: the one place it is read (load_profile and the per-plastic tables)."""
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def materials(path: Path = PRINTER_TOML) -> dict[str, dict]:
+    """printer.toml's [materials.*] tables by name (PLA, PETG, ...)."""
+    return printer_data(path).get("materials", {})
+
+
+def material_names(path: Path = PRINTER_TOML) -> list[str]:
+    """The plastics printer.toml describes, in its order."""
+    return list(materials(path))
+
+
+def material(name: str, path: Path = PRINTER_TOML) -> dict:
+    """One plastic's table ({} when printer.toml has none): any case, "pla" is PLA."""
+    return materials(path).get(name.upper(), {})
+
+
 def _nozzle_key(nozzle: float) -> str:
     return f"{nozzle:g}"
 
@@ -54,7 +77,7 @@ def load_profile(
     path: Path = PRINTER_TOML,
 ) -> Profile:
     """The profile from printer.toml; nozzle/material override the defaults."""
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data = printer_data(path)
     printer = data["printer"]
     tol = data["tolerances"]
 
@@ -91,6 +114,9 @@ def load_profile(
         infill_share=float(data.get("estimate", {}).get("infill_share", 0.15)),
         magnet_fit_mm=float(tol.get("magnet_fit_mm", 0.1)) + add,
         gridfinity_joint_mm=float(tol.get("gridfinity_joint_mm", 0.1)) + add,
+        print_in_place_gap_mm=float(tol.get("print_in_place_gap_mm", 0.2)) + add,
+        shaft_press_mm=float(tol.get("shaft_press_mm", tol["press_fit_mm"])) + add,
+        shaft_slide_mm=float(tol.get("shaft_slide_mm", tol["slide_fit_mm"])) + add,
         clearance_add_mm=add,
         max_bridge_mm=float(printer.get("max_bridge_mm", 10)),
         watertight_lines=int(tol.get("watertight_lines", 4)),

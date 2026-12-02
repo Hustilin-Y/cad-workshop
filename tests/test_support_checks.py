@@ -124,3 +124,69 @@ def test_a_bridged_hole_is_not_a_ceiling():
     block = Box(40, 20, 20, align=low) - Pos(15, -1, 5) * Box(8, 22, 8, align=low)   # an 8 mm tunnel
     report = check_mesh(shape_to_mesh(block), load_profile())
     assert "5. Ceilings" not in {c.name for c in report.checks}
+
+
+# --- sealed cavities and round ceilings of holes lying along the bed ---------------------------------
+
+def _report(shape, print_down=None):
+    from cadlib.checks import check_mesh
+    from cadlib.config import load_profile
+    from cadlib.export import shape_to_mesh
+
+    return {c.name: (c.level, c.message) for c in check_mesh(shape_to_mesh(shape), load_profile(), 1, print_down).checks}
+
+
+def test_a_sealed_cavity_warns_and_is_not_a_second_body():
+    from build123d import Box, Pos
+
+    shut = Pos(0, 0, 10) * Box(30, 30, 20) - Pos(0, 0, 10) * Box(10, 10, 10)
+    lines = _report(shut)
+    assert lines["2. Cavities"][0] == "warn" and "1000" in lines["2. Cavities"][1]
+    assert lines["2. Bodies"][0] == "ok"
+    vented = shut - Pos(0, 0, 18) * Box(2, 2, 8)
+    assert "2. Cavities" not in _report(vented)
+
+
+def _tunnel(d, roof=False):
+    """A block with a hole of diameter d along X, 10 mm above the bed; with roof: a 45° teardrop."""
+    import math
+
+    from build123d import Box, Cylinder, Pos, Rot
+
+    r = d / 2
+    tool = Cylinder(r, 60)
+    if roof:   # a square standing on a corner, its upper half: two 45° faces meeting r·√2 above the axis
+        square = Rot(0, 0, 45) * Box(2 * r, 2 * r, 60)              # half-diagonal r·√2: the apex
+        tool += square & Pos(0, r, 0) * Box(4 * r, 2 * r, 60)
+    return Pos(0, 0, 10) * Box(40, 30, 20) - Pos(0, 0, 10) * Rot(0, 90, 0) * Rot(0, 0, 90) * tool
+
+
+def test_round_ceiling_of_a_wide_hole_along_the_bed_warns():
+    level, msg = _report(_tunnel(10))["6. Round ceilings"]
+    assert level == "warn" and "Ø10" in msg and "up=" in msg
+
+
+def test_round_ceiling_of_a_screw_hole_is_info():
+    level, msg = _report(_tunnel(4.5))["6. Round ceilings"]
+    assert level == "info" and "Ø4" in msg
+
+
+def test_a_teardrop_hole_has_no_round_ceiling():
+    assert "6. Round ceilings" not in _report(_tunnel(10, roof=True))
+
+
+def test_vertical_holes_threads_and_rounded_undersides_are_not_round_ceilings():
+    from build123d import Box, Cylinder, Pos, fillet
+
+    from cadlib.threads import internal_thread_tube
+
+    assert "6. Round ceilings" not in _report(Pos(0, 0, 10) * Box(30, 30, 20) - Pos(0, 0, 10) * Cylinder(5, 30))
+    assert "6. Round ceilings" not in _report(internal_thread_tube(20.0, 12.3, 1.75, 10.0))
+    rounded = Pos(0, 0, 10) * Box(30, 30, 20)
+    rounded = fillet(rounded.edges(), 4)
+    assert "6. Round ceilings" not in _report(Pos(0, 0, 3) * rounded + Pos(0, 0, 1.5) * Box(10, 10, 3))
+
+
+def test_round_ceilings_follow_print_down():
+    # the same tunnel printed standing on its end: the hole is vertical, nothing to report
+    assert "6. Round ceilings" not in _report(_tunnel(10), print_down="-x")

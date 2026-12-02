@@ -20,15 +20,30 @@ height. If the turns are trimmed beforehand or stick out past the end, fuse sile
 returns two bodies. So the tube is built 2 pitches longer at each end,
 the turns are fused, and then the finished body is trimmed to height.
 
+Hand and starts (keywords of both builders): `hand="left"` winds the turns the other way, for
+parts that must not loosen as they turn (a pedal, a left-hand spindle) or a turnbuckle's second end.
+A left-hand thread turned the usual way strips, so it is refused unless the model says it marks
+the part (`marked=True`): put `left_mark(size)` (an "L") on a face that stays visible. `starts=N`
+winds N turns side by side: the teeth keep the pitch apart, one turn advances N pitches (the lead),
+so a lid closes in a fraction of a turn. Both parts of a pair take the same hand and starts.
+
+Small threads: under M8 or with a pitch under 1 mm, printed threads are unreliable (Smyth calls
+them impractical under 10 mm; our M8 fit test passed). Such a thread builds, with a warning in the
+report to print the `thread` coupon at that size first; `tested=True` says the coupon passed.
+
 A printed thread always needs clearance: pass the diameter with the clearance included
-(THREAD_D + p.thread_clearance_mm for an internal one). Take the clearance from the printer profile.
+(pass `p=` to internal_thread_tube and it adds p.thread_clearance_mm). Take the clearance from the printer profile.
 """
 
 from __future__ import annotations
 
 import math
 
-from build123d import Box, Cylinder, Helix, Plane, Polygon, Pos, Solid, sweep
+from build123d import Box, Cylinder, Helix, Plane, Polygon, Pos, Rot, Sketch, Solid, sweep
+
+from .config import Profile
+from .style.log import note
+from .text import label
 
 ISO_THREAD_H = 0.541266   # ISO thread height as a share of the pitch (5H/8, H = 0.866P)
 ISO_FLANK_DEG = 30.0      # ISO flank angle from the radial plane
@@ -39,6 +54,7 @@ PRINT_CREST_W = 0.125     # printable internal tooth: width at the crest; sets t
 EMBED = 0.2               # the turn's root goes into the wall: a volume merge, not a touch
 # ISO metric coarse pitches, ISO 261:1998 (series 1), mm.
 ISO_COARSE_PITCH = {"M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25, "M10": 1.5, "M12": 1.75}
+HANDS = ("right", "left")
 FLANK_PAST = 0.05         # the flanks run this far into the wall before the root turns square: a corner
                           # exactly on the wall's cylinder sweeps into a tangent edge and the fuse drops the turns
 
@@ -64,21 +80,73 @@ def minor_diameter(major_d: float, pitch: float, down: int | None = -1) -> float
     return major_d - 2 * thread_height(pitch, down)
 
 
-def _ridge(points: list[tuple[float, float]], radius: float, pitch: float, z0: float, z1: float) -> Solid:
-    """Turns of a right-hand thread: the (r, z) profile swept along a helix, roughly from z0 to z1."""
+def left_mark(size_mm: float) -> Sketch:
+    """The "L" that marks a left-hand thread, size_mm high: extrude it as a relief or cut it in."""
+    return label("L", size_mm)
+
+
+def _check_turns(hand: str, starts: int, marked: bool) -> None:
+    if hand not in HANDS:
+        raise ValueError(f"hand {hand!r}: {' or '.join(HANDS)}")
+    if not isinstance(starts, int) or starts < 1:
+        raise ValueError(f"starts {starts!r}: a whole number of turns side by side, 1 or more")
+    if hand == "left" and not marked:
+        raise ValueError('a left-hand thread turned the usual way strips: mark the part (cadlib.threads.left_mark, '
+                         'an "L" on a visible face) and pass marked=True')
+
+
+SMALL_D = 8.0          # thread Ø under this (mm) is unproven in print without the coupon
+SMALL_PITCH = 1.0      # nor a pitch under this
+
+
+def _check_small(major_d: float, pitch: float, tested: bool, what: str) -> None:
+    """A warning in the build report for a thread too small to trust without the coupon."""
+    if tested or (major_d >= SMALL_D - 0.1 and pitch >= SMALL_PITCH):
+        return
+    why = " and ".join(x for x in (f"Ø{major_d:g} under {SMALL_D:g}" if major_d < SMALL_D - 0.1 else "",
+                                   f"pitch {pitch:g} under {SMALL_PITCH:g}" if pitch < SMALL_PITCH else "") if x)
+    note("threads", f"{what} {why}: small printed threads often bind or strip. Print the thread coupon "
+                    f"at this size first (cad.py coupon thread), then pass tested=True")
+
+
+def _margin(pitch: float, starts: int) -> float:
+    """How far past each end the body is built before trimming: every start's turns must cover it."""
+    return 2 * pitch * starts + (starts - 1) * pitch
+
+
+def _ridges(points: list[tuple[float, float]], radius: float, pitch: float, z0: float, z1: float,
+            hand: str, starts: int) -> list[Solid]:
+    """The turns: the (r, z) profile swept along a helix of lead starts × pitch, roughly from z0 to
+    z1, once per start, the starts spread evenly round the axis."""
     profile = Plane.XZ * Polygon(*points, align=None)
-    ridge = Pos(0, 0, z0) * sweep(profile, path=Helix(pitch=pitch, height=z1 - z0, radius=radius), is_frenet=True)
-    return ridge.solids()[0]
+    helix = Helix(pitch=pitch * starts, height=z1 - z0, radius=radius, lefthand=hand == "left")
+    turn = (Pos(0, 0, z0) * sweep(profile, path=helix, is_frenet=True)).solids()[0]
+    return [turn if k == 0 else Rot(0, 0, 360 * k / starts) * turn for k in range(starts)]
 
 
-def external_thread_rod(major_d: float, pitch: float, length: float, down: int | None = -1) -> Solid:
+def _fuse(body: Solid, ridges: list[Solid], what: str) -> Solid:
+    fused = body
+    for ridge in ridges:
+        fused = fused.fuse(ridge)
+        if len(fused.solids()) != 1:
+            raise RuntimeError(f"the turns did not fuse with the {what}")
+        fused = fused.solids()[0]
+    if fused.volume < body.volume + 0.5 * sum(r.volume for r in ridges):
+        raise RuntimeError(f"the turns did not fuse with the {what}")   # OCCT may drop turns silently
+    return fused
+
+
+def external_thread_rod(major_d: float, pitch: float, length: float, down: int | None = -1, *,
+                        hand: str = "right", starts: int = 1, marked: bool = False, tested: bool = False) -> Solid:
     """A rod with an external thread Ø major_d over its whole height, `length` high (from Z = 0).
 
     The core is the minor diameter; the turns reach major_d. For a printed pair, give the internal
-    thread the clearance (internal_thread_tube(..., major_d + p.thread_clearance_mm, ...)) and keep
-    this one nominal. `down`: see the module docstring.
+    thread the clearance (internal_thread_tube(..., major_d, ..., p=p) adds thread_clearance_mm) and
+    keep this one nominal. `down`, `hand`, `starts`, `marked`, `tested`: see the module docstring.
     """
-    margin = 2 * pitch
+    _check_turns(hand, starts, marked)
+    _check_small(major_d, pitch, tested, "external thread")
+    margin = _margin(pitch, starts)
     z0, z1 = -margin, length + margin
     h = thread_height(pitch, down)
     lo, hi = _flanks(down)
@@ -89,12 +157,8 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
     points = [(core_r - EMBED, z_lo), (core_r - f, z_lo), (crest_r, -c),
               (crest_r, c), (core_r - f, z_hi), (core_r - EMBED, z_hi)]
     tall = Pos(0, 0, (z0 + z1) / 2) * Cylinder(core_r, z1 - z0)
-    ridge = _ridge(points, core_r, pitch, z0 + pitch, z1 - pitch)
-
-    fused = tall.solids()[0].fuse(ridge)
-    if len(fused.solids()) != 1 or fused.volume < tall.volume + 0.5 * ridge.volume:
-        raise RuntimeError("the turns did not fuse with the rod")
-    trimmed = fused.solids()[0].intersect(Pos(0, 0, length / 2) * Box(major_d + 2, major_d + 2, length))
+    fused = _fuse(tall.solids()[0], _ridges(points, core_r, pitch, z0 + pitch, z1 - pitch, hand, starts), "rod")
+    trimmed = fused.intersect(Pos(0, 0, length / 2) * Box(major_d + 2, major_d + 2, length))
     solids = trimmed.solids()
     if len(solids) != 1:
         raise RuntimeError(f"after trimming the threaded rod fell apart into {len(solids)} bodies")
@@ -102,14 +166,21 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
 
 
 def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: float,
-                         down: int | None = -1) -> Solid:
+                         down: int | None = -1, p: Profile | None = None, *, hand: str = "right",
+                         starts: int = 1, marked: bool = False, tested: bool = False) -> Solid:
     """A tube Ø outer_d, `length` high (from Z = 0), with an internal thread Ø major_d over its whole height.
 
-    `down`: see the module docstring.
+    Give the printer profile `p` and major_d is the nominal size: `thread_clearance_mm` is added here.
+    Without it major_d is taken as given (the clearance already in). `down`, `hand`, `starts`,
+    `marked`, `tested`: see the module docstring.
     """
+    _check_small(major_d, pitch, tested, "internal thread")
+    if p is not None:
+        major_d += p.thread_clearance_mm
     if outer_d <= major_d:
         raise ValueError(f"outer Ø{outer_d} must be larger than the thread Ø{major_d}")
-    margin = 2 * pitch
+    _check_turns(hand, starts, marked)
+    margin = _margin(pitch, starts)
     z0, z1 = -margin, length + margin
     h = thread_height(pitch, down)
     lo, hi = _flanks(down)
@@ -120,12 +191,8 @@ def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: f
     points = [(root_r + EMBED, z_lo), (root_r + f, z_lo), (crest_r, -w + h * lo),
               (crest_r, w - h * hi), (root_r + f, z_hi), (root_r + EMBED, z_hi)]
     tall = Pos(0, 0, (z0 + z1) / 2) * (Cylinder(outer_d / 2, z1 - z0) - Cylinder(major_d / 2, z1 - z0))
-    ridge = _ridge(points, root_r, pitch, z0 + pitch, z1 - pitch)
-
-    fused = tall.solids()[0].fuse(ridge)
-    if len(fused.solids()) != 1 or fused.volume < tall.volume + 0.5 * ridge.volume:
-        raise RuntimeError("the turns did not fuse with the tube")  # guard against OCCT silently dropping turns
-    trimmed = fused.solids()[0].intersect(Pos(0, 0, length / 2) * Box(outer_d + 2, outer_d + 2, length))
+    fused = _fuse(tall.solids()[0], _ridges(points, root_r, pitch, z0 + pitch, z1 - pitch, hand, starts), "tube")
+    trimmed = fused.intersect(Pos(0, 0, length / 2) * Box(outer_d + 2, outer_d + 2, length))
     solids = trimmed.solids()
     if len(solids) != 1:
         raise RuntimeError(f"after trimming the threaded tube fell apart into {len(solids)} bodies")

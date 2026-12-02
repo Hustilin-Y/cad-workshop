@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
-import tomllib
 from pathlib import Path
 from typing import Callable, Final
 
 from .checks import Report
-from .config import PRINTER_TOML, ROOT, Profile
+from .config import PRINTER_TOML, ROOT, Profile, material_names
 
 SCHEMA: Final = 1
 INFILL_PATTERNS: Final = (
@@ -68,11 +66,6 @@ HINT_KEYS: Final[dict[str, tuple[Callable[[object], bool], str]]] = {
 }
 
 
-def _material_names(printer_toml: Path) -> list[str]:
-    data = tomllib.loads(printer_toml.read_text(encoding="utf-8"))
-    return list(data.get("materials", {}))
-
-
 def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER_TOML) -> dict:
     """Check a part's PRINT_HINTS and return a cleaned copy; ValueError names the bad key and the allowed values.
 
@@ -90,7 +83,7 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
         if not ok(value):
             raise ValueError(f"PRINT_HINTS: {key} must be {allowed}, got {value!r}")
         if key == "material":
-            names = _material_names(printer_toml)
+            names = material_names(printer_toml)
             if value not in names:
                 raise ValueError(
                     f"PRINT_HINTS: material {value!r} isn't described in printer.toml, there are: {', '.join(names)}"
@@ -98,35 +91,31 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
     return dict(hints)
 
 
-_ISLANDS_RE = re.compile(r"in the air: (\d+)")
-_BODIES_RE = re.compile(r"^(\d+) of the bodies")
-
-
-def _count(report: Report, name: str, pattern: re.Pattern[str]) -> int:
+def _count(report: Report, id: str) -> int:
+    """The count a warning check carries in its data; matched by id, never by its wording."""
     for c in report.checks:
-        if c.name == name and c.level == "warn":
-            m = pattern.search(c.message)
-            if not m:
-                raise ValueError(f"cannot read the count from check {name!r}: {c.message!r}")
-            return int(m.group(1))
+        if c.id == id and c.level == "warn":
+            if "count" not in c.data:
+                raise ValueError(f"check {c.name!r} ({id}) warns without its count in data")
+            return int(c.data["count"])
     return 0
 
 
-def _warns(report: Report, name: str) -> bool:
-    return any(c.name == name and c.level == "warn" for c in report.checks)
+def _warns(report: Report, id: str) -> bool:
+    return any(c.id == id and c.level == "warn" for c in report.checks)
 
 
 def checks_summary(report: Report) -> dict:
     """The few check results the slicing connector needs (a missing check counts as 0 / False)."""
-    islands = _count(report, "5. Islands", _ISLANDS_RE)
-    bodies = _count(report, "5. Bodies above the bed", _BODIES_RE)
-    overhang = _warns(report, "6. Overhangs")
+    islands = _count(report, "islands")
+    bodies = _count(report, "bodies_above_the_bed")
+    overhang = _warns(report, "overhangs")
     return {
         "failed": report.failed,
         "islands": islands,
         "bodies_above_bed": bodies,
         "overhang_warn": overhang,
-        "base_warn": _warns(report, "5. Base"),
+        "base_warn": _warns(report, "base"),
         "supports_suggested": islands > 0 or bodies > 0 or overhang,
     }
 
@@ -191,7 +180,10 @@ def build_manifest(
     estimate_g: float,
     hints: dict,
     original_sha256: str | None,
+    layer_locked: list[str] | None = None,
 ) -> dict:
+    """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
+    slicing side keeps `profile.layer_mm` when the list is not empty."""
     model_sha = _sha256(model_path)
     commit = _git_commit()
     return {
@@ -206,10 +198,14 @@ def build_manifest(
         "profile": {
             "material": profile.material,
             "nozzle_mm": profile.nozzle_mm,
+            "layer_mm": profile.layer_mm,
+            "layer_locked": sorted(set(layer_locked or [])),
             "tolerances": {
                 "hole_mm": profile.hole_clearance_mm,
                 "press_mm": profile.press_fit_mm,
                 "slide_mm": profile.slide_fit_mm,
+                "shaft_press_mm": profile.shaft_press_mm,
+                "shaft_slide_mm": profile.shaft_slide_mm,
                 "thread_mm": profile.thread_clearance_mm,
             },
         },

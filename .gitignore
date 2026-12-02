@@ -16,5 +16,8 @@ remix/*/source/
 assets/logo/
 cadlib/logo_shiba.json
 
+# notes from the owner's purchased books stay local: paid content is not republished
+.claude/skills/cad/references/books/
+
 # test scratch files
 tests/_tmp/

@@ -94,3 +94,101 @@ def test_sphere_export_has_no_degenerate_triangles(tmp_path):
         mesh = load_mesh(files[fmt])
         assert mesh.is_watertight and len(mesh.split(only_watertight=False)) == 1
         assert np.all(mesh.area_faces > 1e-10)
+
+
+def test_internal_thread_takes_the_profiles_clearance():
+    from cadlib.config import load_profile
+
+    p = load_profile()
+    with_p = internal_thread_tube(20.0, 12.0, 1.75, 6.0, p=p)
+    by_hand = internal_thread_tube(20.0, 12.0 + p.thread_clearance_mm, 1.75, 6.0)
+    assert with_p.volume == pytest.approx(by_hand.volume, rel=1e-6)
+
+
+# --- left-hand and multi-start threads -----------------------------------------------------------
+
+def _pair_clash(rod_kw, nut_kw) -> float:
+    # half a pitch apart along the axis: half a turn on one start, 180° / starts on several
+    turn = 180 / nut_kw.get("starts", 1)
+    rod = Rot(0, 0, turn) * external_thread_rod(46.0, 3.0, 6.0, None, **rod_kw)
+    nut = internal_thread_tube(52.0, 46.0 + 0.3, 3.0, 6.0, None, **nut_kw)
+    clash = rod & nut
+    return 0.0 if clash is None else sum(s.volume for s in clash.solids())
+
+
+LEFT = {"hand": "left", "marked": True}
+
+
+def test_left_hand_pair_fits_and_does_not_take_a_right_hand_part():
+    assert _pair_clash(LEFT, LEFT) < 1e-3
+    assert _pair_clash({}, LEFT) > 1.0
+
+
+def test_left_hand_rod_is_the_mirror_of_the_right_hand_one():
+    from build123d import Plane, mirror
+
+    right = external_thread_rod(12.0, 1.75, 8.0)
+    left = external_thread_rod(12.0, 1.75, 8.0, hand="left", marked=True)
+    assert left.volume == pytest.approx(right.volume, rel=1e-3)
+    mirrored = mirror(right, Plane.XZ)     # y -> -y keeps the helices' common start on +X
+    diff = (left - mirrored).volume + (mirrored - left).volume
+    assert diff < 0.01 * right.volume
+
+
+def test_left_hand_must_be_marked():
+    with pytest.raises(ValueError, match="marked"):
+        external_thread_rod(12.0, 1.75, 8.0, hand="left")
+    with pytest.raises(ValueError, match="marked"):
+        internal_thread_tube(20.0, 12.3, 1.75, 8.0, hand="left")
+    with pytest.raises(ValueError, match="hand"):
+        external_thread_rod(12.0, 1.75, 8.0, hand="up")
+
+
+def test_two_start_pair_fits_and_does_not_take_a_single_start_part():
+    two = {"starts": 2}
+    assert _pair_clash(two, two) < 1e-3
+    assert _pair_clash({}, two) > 1.0
+
+
+def test_starts_keep_the_tooth_spacing():
+    one = external_thread_rod(20.0, 2.0, 10.0)
+    two = external_thread_rod(20.0, 2.0, 10.0, starts=2)
+    assert two.volume == pytest.approx(one.volume, rel=0.02)      # the same teeth per length, a steeper lead
+    with pytest.raises(ValueError, match="starts"):
+        external_thread_rod(20.0, 2.0, 10.0, starts=0)
+
+
+def test_left_mark_is_lettering():
+    from cadlib.threads import left_mark
+
+    assert left_mark(5).area > 1.0
+
+
+def test_small_threads_warn_until_tested():
+    from cadlib.config import load_profile
+    from cadlib.style.log import drain
+
+    p = load_profile()
+    drain()
+    internal_thread_tube(10.0, 6.0, 1.0, 4.0, p=p)
+    external_thread_rod(10.0, 0.8, 4.0)
+    notes = drain()
+    assert [n.level for n in notes] == ["warn", "warn"]
+    assert "Ø6 under 8" in notes[0].message and "pitch 0.8 under 1" in notes[1].message
+    assert "Ø10" not in notes[1].message                      # the diameter is fine, only the pitch
+    internal_thread_tube(10.0, 6.0, 1.0, 4.0, p=p, tested=True)
+    external_thread_rod(8.0, 1.25, 4.0)
+    assert drain() == []
+
+
+def test_small_thread_warning_reaches_the_build_report(tmp_path, capsys):
+    from cad import main
+
+    folder = tmp_path / "nut"
+    folder.mkdir()
+    (folder / "model.py").write_text(
+        "from cadlib.threads import internal_thread_tube\n"
+        "def build(p):\n"
+        "    return internal_thread_tube(12.0, 6.0, 1.0, 6.0, p=p)\n", encoding="utf-8")
+    assert main(["build", str(folder)]) == 0
+    assert "[WARN] Style: threads: internal thread Ø6 under 8" in capsys.readouterr().out

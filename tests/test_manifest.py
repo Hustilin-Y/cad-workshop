@@ -97,14 +97,15 @@ def test_validate_hints_returns_a_copy():
 def _report(*checks):
     r = Report()
     for c in checks:
-        r.add(*c)
+        r.add(*c[:3], data=c[3] if len(c) > 3 else None)
     return r
 
 
 def test_checks_summary_from_report():
     r = _report(
         ("5. Islands", "warn",
-         "places where printing starts in the air: 2: Z 3.0 mm at (1, 2); Z 4.0 mm at (5, 6). Needs supports or another orientation"),
+         "places where printing starts in the air: 2: Z 3.0 mm at (1, 2); Z 4.0 mm at (5, 6). Needs supports or another orientation",
+         {"count": 2}),
         ("6. Overhangs", "warn", "40.0% of the area overhangs steeper than 45°: it won't print without supports, or turn the part"),
         ("5. Base", "ok", "10.0 mm² on the bed (50% of the footprint)"),
     )
@@ -118,7 +119,8 @@ def test_checks_summary_from_report():
 def test_checks_summary_bodies_base_and_failed():
     r = _report(
         ("1. Manifold", "fail", "open edges"),
-        ("5. Bodies above the bed", "warn", "3 of the bodies don't touch the bed (bottom at 1.0, 2.0, 3.0 mm): they print only on supports"),
+        ("5. Bodies above the bed", "warn", "3 of the bodies don't touch the bed (bottom at 1.0, 2.0, 3.0 mm): they print only on supports",
+         {"count": 3}),
         ("5. Base", "warn", "almost no flat base (0.00 mm²): turn the part"),
         ("6. Overhangs", "info", "3.0% of the area overhangs steeper than 45°"),
     )
@@ -138,10 +140,24 @@ def test_checks_summary_clean_and_missing():
     assert checks_summary(r)["supports_suggested"] is False
 
 
-def test_checks_summary_unparsable_warning_is_an_error():
+def test_checks_summary_warning_without_its_count_is_an_error():
     r = _report(("5. Islands", "warn", "something unexpected"))
     with pytest.raises(ValueError, match="Islands"):
         checks_summary(r)
+
+
+def test_checks_summary_reads_ids_and_data_not_wording():
+    r = _report(("5. Islands", "warn", "reworded: three spots float", {"count": 3}))
+    assert checks_summary(r)["islands"] == 3
+
+
+def test_check_ids_from_names_and_explicit():
+    c = Report()
+    c.add("5. Bodies above the bed", "warn", "x", data={"count": 1})
+    c.add("Weight", "info", "y")
+    c.add("3MF 1. Mesh", "fail", "z", id="3mf_mesh")
+    assert [x.id for x in c.checks] == ["bodies_above_the_bed", "weight", "3mf_mesh"]
+    assert c.get("bodies_above_the_bed").data == {"count": 1} and c.get("nothing") is None
 
 
 def _manifest(tmp_path, **over):
@@ -247,3 +263,12 @@ def test_goal_reason_length():
         validate_hints({"goal_reason": "x" * 201}, load_profile())
     with pytest.raises(ValueError, match="goal_reason"):
         validate_hints({"goal_reason": 5}, load_profile())
+
+
+def test_config_is_the_one_reader_of_the_plastics():
+    from cadlib.config import material, material_names
+
+    names = material_names()
+    assert names[:4] == ["PLA", "PETG", "ABS", "ASA"]
+    assert material("pla") == material("PLA") and "clearance_add_mm" in material("PLA")
+    assert material("nylon") == {}
