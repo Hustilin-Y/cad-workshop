@@ -101,6 +101,7 @@ from cadlib.threads import internal_thread_tube   # threads for printing; down=-
                                     # hand="left" needs marked=True and threads.left_mark(size) (an "L") on a visible face; starts=N: N turns side by side, lead N × pitch (quick lids); both parts of a pair alike
                                     # under M8 or pitch < 1 mm: a report warning; print `cad.py coupon thread --size M6` first, then tested=True
 from cadlib.finish import soften, bevel           # roundings and chamfers that respect the print orientation; a skipped edge is noted with where it is; strict=True for an edge that does a job (a lead-in on a fit) stops the build instead
+from cadlib import detent as dt     # swivel clicks and stops: d = dt.Detent(r, angles, p); rotor -= dt.notches(d); stator += dt.detent_arm(d, L, w)[0]; lug, block = dt.lockout(r_in, r_out, (a0, a1), p, h)
 from cadlib import linkage as lk    # four-bar in _validate: swing = lk.check_crank_rocker(lk.FourBar(ground, crank, coupler, rocker)); lk.kind(fb) for the Grashof class
 from cadlib import flexure as fx    # a hinge blade: part, b = fx.blade(p, L, w, t); fx.check_blade(b, material, angle, length_axis=, print_down=PRINT_DOWN); a limit stop at fx.stop_gap(b, angle, p); never a blade standing on its end
 from cadlib import ratchet as rt    # one-way: g = rt.layout(12, 20, 3, p); rt.ratchet_wheel(g, t); rt.pawl(g, p, arm, w, t); rt.check_ratchet(g); big teeth, several pawls for fine steps
