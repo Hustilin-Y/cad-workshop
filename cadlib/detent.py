@@ -12,10 +12,15 @@ the plastic's snap strain for parts opened often (fatigue, `snap_strain_repeat`)
     lug, block = lockout(r_in=20, r_out=26, turn=(0, 90), p=p, height=6)   # a hard stop beyond the notches
     rotor += lug; stator += block
 
-The notch depth is the arm's undercut: by default the slide fit plus the bite `snaps` asks of any
-hook (MIN_BITE), an UNVERIFIED starting point a detent coupon should set. Lockout: the rotor's lug can only travel `turn` (degrees, from..to); the stator's
-block fills the rest of the circle. Make the stop strong enough for the abuse it invites, or the
-owner removes it (Norman).
+The notch depth is the arm's undercut: `p.detent_depth_mm` (printer.toml), never under the slide fit
+plus the bite `snaps` asks of any hook (MIN_BITE). Detent coupon 2026-12-03, PLA: .60 to .90 click
+after a first break-in turn (the bump yields a little), .45 felt stiff, 1.05 jams; 0.75 is the middle.
+The rotor turns on a pin with the print-in-place gap, not the slide fit: a slide-fit bore needed
+grease to turn.
+
+Lockout: the rotor's lug can only travel `turn` (degrees, from..to); the stator's block fills the
+rest of the circle. Make the stop strong enough for the abuse it invites, or the owner removes it
+(Norman).
 """
 
 from __future__ import annotations
@@ -38,12 +43,12 @@ class Detent:
     r: float                              # the rim's radius, mm
     angles: tuple[float, ...]             # notch positions, degrees from +X, counter-clockwise
     p: Profile = field(repr=False)
-    depth: float | None = None            # notch depth = the arm's undercut; default slide fit + MIN_BITE
+    depth: float | None = None            # notch depth = the arm's undercut; default p.detent_depth_mm
     height: float = 6.0                   # the rim's height along Z (the notches run its full height)
 
     def __post_init__(self):
         if self.depth is None:
-            object.__setattr__(self, "depth", round(self.p.slide_fit_mm + MIN_BITE, 3))
+            object.__setattr__(self, "depth", max(self.p.detent_depth_mm, round(self.p.slide_fit_mm + MIN_BITE, 3)))
 
 
 def _bump(d: Detent, length: float, width: float, thickness: float | None) -> tuple[Part, Arm]:

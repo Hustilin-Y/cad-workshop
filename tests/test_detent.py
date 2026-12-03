@@ -43,4 +43,4 @@ def test_a_thick_arm_that_would_run_into_the_rim_is_refused():
     d = dt.Detent(r=20, angles=(0, 45), p=P)
     with pytest.raises(ValueError, match="into the rim"):
         dt.detent_arm(d, length=14, width=6, thickness=8.0)
-    assert d.depth == pytest.approx(P.slide_fit_mm + 0.3)                      # the default notch depth
+    assert d.depth == pytest.approx(P.detent_depth_mm) == pytest.approx(0.75)    # the default: the detent coupon

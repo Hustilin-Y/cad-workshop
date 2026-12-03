@@ -51,6 +51,14 @@ uv run cad.py coupon bend --material petg --series B
   coupon's smallest value, it turns by hand all the way with a tiny play. `thread_clearance_mm`
   0.35 → 0.20 (the fit-test rings with the ISO profile wanted 0.4; the coupon's printable 45° profile
   takes much less). The thread coupon now runs .10 to .40.
+- 2026-12-03, `friction`, PLA (ELEGOO grey), 0.4 nozzle: at 15° the block slides only when touched, at
+  17.5° it slides off by itself from rest. `[materials.PLA]` `friction_mu` = tan 17.5° = 0.32.
+- 2026-12-03, `pilot --size M3`, PLA (ELEGOO grey), an M3 screw: 2.8 tight self-tapping, 2.9 freer.
+  `fasteners.SELF_TAP_D["M3"]` 2.6 → 2.8.
+- 2026-12-03, `detent`, PLA (ELEGOO grey), 0.4 nozzle, five rotors turned by hand: every bump needs a
+  first break-in turn (it yields a little, then turns easier). .45 stiff, .60 .75 .90 click, 1.05 jams
+  even after break-in. The rotors' slide-fit bore needed silicone grease to turn on the printed pin, so
+  the coupon's bore now takes the print-in-place gap. New `detent_depth_mm` = 0.75, the middle.
 
 ## Waiting
 

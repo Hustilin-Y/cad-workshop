@@ -461,3 +461,33 @@ def test_snap_coupon_arms_have_the_root_fillets():
     h = cp.SNAP_ARM_H
     assert c.body.is_inside(Vector(0.05, h + 0.05, cp.SNAP_WIDTH / 2))
     assert c.body.is_inside(Vector(0.05, -0.05, cp.SNAP_WIDTH / 2))
+
+
+# --- friction, detent, pilot ---------------------------------------------------------------------
+
+
+def test_friction_ramps_and_block():
+    c = cp.make("friction", P)
+    cs = cp.values(*cp.FEATURES["friction"].defaults)
+    assert c.bodies == len(cs) + 1 == len(c.body.solids())
+    assert "friction_mu" in c.goes_into
+    bb = c.body.bounding_box()
+    assert bb.max.X - bb.min.X <= P.usable_volume_mm[0] and bb.max.Z - bb.min.Z == pytest.approx(cp.RAMP_T, abs=0.01)
+
+
+def test_detent_stators_and_rotors_with_a_turning_bore():
+    c = cp.make("detent", P)
+    cs = cp.values(*cp.FEATURES["detent"].defaults)
+    assert c.bodies == 2 * len(cs) == len(c.body.solids())
+    rotors = [s for s in c.body.solids() if s.bounding_box().max.Z <= cp.DETENT_H + 0.01]
+    assert len(rotors) == len(cs)
+    hole = min(section_loops(shape_to_mesh(rotors[0]), "z", 1.0), key=lambda lp: np.ptp(lp[:, 0]))
+    assert np.ptp(hole[:, 0]) == pytest.approx(cp.DETENT_PIN_D + P.print_in_place_gap_mm + 0.1, abs=0.1)
+
+
+def test_pilot_holes_at_their_diameters():
+    c = cp.make("pilot", P)
+    cs = cp.values(*cp.FEATURES["pilot"].defaults)
+    plate = c.body.solids()[0]
+    assert len(_hole_diameters(plate, cp.PILOT_DEPTH / 2 + 2.0)) == len(cs)
+    assert "SELF_TAP_D" in c.goes_into

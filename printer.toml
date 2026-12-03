@@ -47,10 +47,12 @@ thread_clearance_mm = 0.2    # on the major Ø of a printed nut; thread coupon M
 watertight_lines = 4         # wall lines (perimeters, an even count) of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it
 gridfinity_joint_mm = 0.1    # per joint between Gridfinity plate pieces laid in a drawer (printed pieces come out a little over size)
 print_in_place_gap_mm = 0.2  # between parts printed together that must move (cadlib.mechanisms); hinge series 2026-12-02, PLA at 0.16 layers: .15 freed after a first push, .20 ideal, .25 a little loose, .30 and .40 loose
+detent_depth_mm = 0.75       # a swivel detent's notch depth (cadlib.detent); detent coupon 2026-12-03 (PLA grey): .45 stiff, .60 .75 .90 click after a first break-in turn, 1.05 jams
 
 # Per-plastic additions to the tolerances (added to [tolerances]) and hints.
 [materials.PLA]
 clearance_add_mm = 0.0
+friction_mu = 0.32           # on itself, wall on wall: friction coupon 2026-12-03 (ELEGOO PLA grey): at 17.5° the block slides by itself (tan 17.5° = 0.32), at 15° only when touched
 density_g_cm3 = 1.24
 # price_per_kg = 0          # spool price in [estimate] currency; set it to see the cost in the build report
 hdt_c = 57                  # HDT ISO 75 at 0.45 MPa, Bambu PLA Basic TDS V3.0
