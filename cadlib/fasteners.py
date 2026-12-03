@@ -297,7 +297,9 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
 # Пилотное отверстие, чтобы метрический винт сам нарезал резьбу в пластике: ≈ внутренний
 # диаметр резьбы d − 1.0825·P (ISO 724) с округлением вверх, чтобы печатная стенка не трескалась.
 # Для мягкого пластика (PETG) держит хорошо; на частую разборку лучше термовставка.
-SELF_TAP_D: dict[str, float] = {"M2": 1.7, "M2.5": 2.1, "M3": 2.6, "M4": 3.4, "M5": 4.3}
+# M3 from the pilot coupon 2026-12-03 (PLA): 2.8 tight self-tapping, 2.9 freer; 2.6 was too tight.
+# The other sizes are not measured yet (they stay at about 0.87 d, which is tight in PLA).
+SELF_TAP_D: dict[str, float] = {"M2": 1.7, "M2.5": 2.1, "M3": 2.8, "M4": 3.4, "M5": 4.3}
 
 
 def self_tap_hole(size: str, depth: float, up: Up = None) -> Part:
