@@ -546,3 +546,17 @@ def test_a_load_outside_the_part_is_named_by_its_place_in_loads():
                       {"kg": 1, "at": (150, 0, 10), "dir": "-z", "case": "b"}], SUPPORT="-x")
     with pytest.raises(ValueError, match=r"LOADS\[1\]"):
         _lines(_bar(), mod)
+
+
+def test_a_contact_zone_is_parsed_and_checked():
+    def one(**kw):
+        (load,), _ = ld.loads_of(_mod(LOADS=[{"kg": 1, "at": (100, 0, 10), "dir": "-z", **kw}], SUPPORT="-x"))
+        return load
+
+    assert one().contact is None                                   # a point, as before
+    assert one(contact={"length": 80}).contact == ("pad", 80.0)    # pad is the default kind
+    assert one(contact={"kind": "eye", "d": 5}).contact == ("eye", 5.0)
+    assert one(contact={"kind": "face", "size": 12}).contact == ("face", 12.0)
+    for bad in ({"kind": "hook", "d": 5}, {"kind": "eye", "length": 5}, {"length": 0}, {"length": True}, "pad"):
+        with pytest.raises(ValueError, match="contact"):
+            one(contact=bad)

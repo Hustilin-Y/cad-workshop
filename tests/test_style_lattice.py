@@ -296,3 +296,18 @@ def test_direction_or_topology_on_a_grid_lattice_is_refused():
         lattice(Rectangle(80, 50), P, kind="hex", direction=lambda x, y, z: (1, 0, 0), stretch=1.5)
     with pytest.raises(ValueError, match="organic"):
         lattice(Rectangle(80, 50), P, kind="tri", topology="delaunay")
+
+
+def test_an_even_hex_grid_keeps_at_least_as_many_whole_cells():
+    tri = Plane.XY * __import__("build123d").Polygon((0, 0), (70, 0), (0, 50), align=None)
+    plain, even = lattice(tri, P, cell=7.0), lattice(tri, P, cell=7.0, even=True)
+    assert even.kept >= plain.kept and even.kept > 10
+
+
+def test_even_organic_cells_are_of_one_size():
+    region = Rectangle(80, 50)
+    field = lambda x, y, z: 1.0 if x > 0 else 0.0     # graded seeds would spread 2.5x wider on the left
+    areas = lambda cut: np.array([f.area for f in cut.tool.faces()])
+    graded = areas(lattice(region, P, kind="organic", cell=8.0, field=field))
+    even = areas(lattice(region, P, kind="organic", cell=8.0, field=field, even=True))
+    assert even.std() / even.mean() < 0.5 * graded.std() / graded.mean()

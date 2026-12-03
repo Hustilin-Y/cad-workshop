@@ -85,11 +85,17 @@ class Skin:
 def skin_for(style: str) -> Skin:
     style = style.lower()
     if style == "plain":
-        return Skin()
+        from .hitech import Smooth
+
+        return Smooth()
     if style == "hitech":
         from .hitech import Hitech
 
         return Hitech()
+    if style == "hitech-warren":
+        from .hitech import Warren
+
+        return Warren()
     if style in ("parametric", "biomech"):
         from .lattice import LatticeSkin
 
@@ -98,5 +104,5 @@ def skin_for(style: str) -> Skin:
         from .gaudi import Gaudi
 
         return Gaudi(ties=style == "gaudi")
-    known = ("plain", "hitech", "parametric", "biomech", "gaudi", "gaudi-arches")
+    known = ("plain", "hitech", "hitech-warren", "parametric", "biomech", "gaudi", "gaudi-arches")
     raise ValueError(f"skin {style!r}: one of {', '.join(known)}")
