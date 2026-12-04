@@ -19,7 +19,8 @@ BASE_D = 20.0           # base Y
 BASE_T = 1.0            # base thickness
 LABEL_SIZE = 3.5        # label font height
 LABEL_RELIEF = 0.6      # label relief on the base (3 layers of 0.2)
-TICK_STRIP_W = 2.0      # width of the tick strip on the left of the +Y face
+TICK_STRIP_W = 2.0      # width of the tick strip at the -X end of the +Y face
+TICK_INSET = 1.0        # from the column's -X face to the strip
 TICK_DEPTH = 0.4        # groove depth into the column
 TICK_H = 0.6            # groove height (3 layers of 0.2)
 TICK_PITCH = 5.0        # between grooves
@@ -27,7 +28,7 @@ TICK_Z0 = 5.0           # first groove's lower edge, Z from the bed
 TICK_Z1 = 40.0          # last groove's lower edge (the strip stops 0.4 mm under the top at Z = 41)
 
 COL_Y1 = COL_D / 2                  # the +Y face of the column
-TICK_X0 = -COL_W / 2 + 1.0          # the strip's left edge, 1 mm in from the column's left face
+TICK_X0 = -COL_W / 2 + TICK_INSET   # the strip's -X edge
 
 NAME = "quality-small"
 EXPECTED_BODIES = 1     # the column sits on the base
@@ -39,7 +40,7 @@ def _validate(p) -> None:
     """Printability before building: a clear ValueError instead of strange geometry."""
     if COL_W - TICK_DEPTH < p.min_wall_mm or COL_D - TICK_DEPTH < p.min_wall_mm:
         raise ValueError("the column is too thin for the tick grooves")
-    if TICK_STRIP_W > COL_W - 2 * 1.0:
+    if TICK_STRIP_W > COL_W - 2 * TICK_INSET:
         raise ValueError("the tick strip does not fit on the column's face")
 
 

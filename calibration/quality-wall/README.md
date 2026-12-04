@@ -10,7 +10,7 @@ Three coupons for the print-quality measurement program. The owner prints them, 
 
 ## Tick strip
 
-`quality-wall` and `quality-small` carry horizontal grooves on the +Y face, 0.4 mm deep and 0.6 mm tall (3 layers of 0.2), every 5.0 mm. Their lower edges are at Z = 5, 10, ... (55 on the wall, 40 on the small column), Z counted from the bed. The strip is on the left 4 mm of the wall's face and 2 mm of the small column's face. Scan that face: the grooves are the ruler and also mark where to read the banding.
+`quality-wall` and `quality-small` carry horizontal grooves on the +Y face, 0.4 mm deep and 0.6 mm tall (3 layers of 0.2), every 5.0 mm. Their lower edges are at Z = 5, 10, ... (55 on the wall, 40 on the small column), Z counted from the bed. The strip is at the -X end of the +Y face: 4 mm wide on the wall, 2 mm wide on the small column. Scan that face: the grooves are the ruler and also mark where to read the banding. The scan analysis finds the ticks at either side of the image, so the coupon may lie either way round as long as the layers run horizontally.
 
 ## Build
 

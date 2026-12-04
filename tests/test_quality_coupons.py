@@ -46,6 +46,20 @@ def _empty_z_intervals(mesh, x, y, z0, z1, step=0.05):
     return runs
 
 
+def _tick_probes(mesh, x0, strip_w, y1, depth_z, solid_at_minus_x=True):
+    """Depth and strip extent at one groove: [(point, expected_inside), ...] checked with mesh.contains."""
+    xm = x0 + strip_w / 2
+    cases = [
+        ((xm, y1 - 0.3, depth_z), False),                 # shallower than the groove depth: empty
+        ((xm, y1 - 0.5, depth_z), True),                  # deeper than 0.4 mm: solid
+        ((x0 + 0.1, y1 - 0.3, depth_z), False),           # just inside the strip ends
+        ((x0 + strip_w - 0.1, y1 - 0.3, depth_z), False),
+        ((x0 - 0.2, y1 - 0.3, depth_z), solid_at_minus_x),  # just outside the strip: solid (air past the box's edge)
+        ((x0 + strip_w + 0.2, y1 - 0.3, depth_z), True),
+    ]
+    assert list(mesh.contains(np.array([c[0] for c in cases]))) == [c[1] for c in cases]
+
+
 def test_quality_wall_builds():
     mod, mesh = _mesh("quality-wall")
     assert mod.EXPECTED_BODIES == 1
@@ -59,6 +73,8 @@ def test_quality_wall_builds():
     for (a, b), z in zip(grooves, range(5, 60, 5)):
         assert a == pytest.approx(z, abs=0.1)
         assert b - a == pytest.approx(0.6, abs=0.1)
+    for z in (5, 30, 55):
+        _tick_probes(mesh, mod.BOX_X0, mod.TICK_STRIP_W, mod.BOX_Y1, z + 0.3, solid_at_minus_x=False)
     # outside the strip the wall is solid at the same depth
     assert not _empty_z_intervals(mesh, mod.BOX_X0 + 10.0, y, mod.BASE_T + 1.0, 60.0)
 
@@ -80,6 +96,16 @@ def test_quality_seam_has_channel():
         )
     )
     assert list(inside) == [False, True, True, True]
+    # the channel runs the full height: empty just above the base and just under the top
+    ends = mesh.contains(
+        np.array(
+            [
+                [cx, y0 + 0.6, mod.BASE_T + 0.1],
+                [cx, y0 + 0.6, mod.BASE_T + mod.HEIGHT - 0.1],
+            ]
+        )
+    )
+    assert list(ends) == [False, False]
 
 
 def test_quality_small_builds():
@@ -90,6 +116,8 @@ def test_quality_small_builds():
     y = mod.COL_Y1 - 0.2
     x = mod.TICK_X0 + mod.TICK_STRIP_W / 2
     assert len(_empty_z_intervals(mesh, x, y, mod.BASE_T + 1.0, 41.0)) == 8
+    for z in (5, 20, 40):
+        _tick_probes(mesh, mod.TICK_X0, mod.TICK_STRIP_W, mod.COL_Y1, z + 0.3)
 
 
 @pytest.mark.parametrize(

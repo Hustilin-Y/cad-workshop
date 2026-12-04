@@ -7,7 +7,7 @@ default one.
 Build: uv run cad.py build calibration/quality-seam --print-ready
 """
 
-from build123d import Box, Cylinder, Pos, edges, extrude, fillet, Axis
+from build123d import Box, Cylinder, Pos, extrude, fillet, Axis
 
 from cadlib.text import label
 
