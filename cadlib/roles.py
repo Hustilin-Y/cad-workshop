@@ -53,6 +53,8 @@ BED_ANGLE_DEG = 1.0        # a bed face's normal is this close to `down`
 OVERRIDE_ANGLE_DEG = 5.0   # an overridden face's normal is this close to the marked face's
 RAY_OFFSET_MM = 0.01       # hidden-face rays start this far off the face, along its normal
 THREAD_UV_SAMPLES = 9      # a thread tool's helical faces are sampled on this grid for their radial span
+RAY_PAIR_BATCH = 250_000   # ray-triangle pairs tested at once by the hidden-face rays: ~75 MB of temporaries
+RAY_PROBE_RAYS = 64        # the first block of rays per segment round, before the candidates per ray are known
 
 
 @dataclass(frozen=True)
@@ -528,6 +530,9 @@ def _blocked(mesh, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
     ray along a wide plate tests most of its triangles; here each ray walks out in segments that double
     in length, the triangles near each segment come from the mesh's r-tree, and a ray stops at its
     first hit or where it leaves the mesh's box.
+
+    Memory stays bounded: the rays go to the r-tree in blocks sized from the candidates per ray seen so
+    far (RAY_PROBE_RAYS first, at most doubling), and the pairs are tested RAY_PAIR_BATCH at a time.
     """
     lo, hi = mesh.bounds
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -540,14 +545,34 @@ def _blocked(mesh, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
     t0, step = 0.0, max(float(np.linalg.norm(hi - lo)) / 64, RAY_OFFSET_MM)
     while len(active):
         t1 = t0 + step
-        a = origins[active] + dirs[active] * t0
-        b = origins[active] + dirs[active] * np.minimum(t1, far[active])[:, None]
-        ids, counts = tree.intersection_v(np.minimum(a, b) - RAY_OFFSET_MM, np.maximum(a, b) + RAY_OFFSET_MM)
-        rays = np.repeat(active, counts.astype(np.int64))
-        hit[np.unique(rays[_ray_hits(origins[rays], dirs[rays], triangles[ids])])] = True
+        start, size = 0, RAY_PROBE_RAYS
+        while start < len(active):
+            block = active[start:start + size]
+            start += len(block)
+            a = origins[block] + dirs[block] * t0
+            b = origins[block] + dirs[block] * np.minimum(t1, far[block])[:, None]
+            ids, counts = tree.intersection_v(np.minimum(a, b) - RAY_OFFSET_MM, np.maximum(a, b) + RAY_OFFSET_MM)
+            _test_pairs(hit, block, counts.astype(np.int64), ids, origins, dirs, triangles)
+            per_ray = max(len(ids) / len(block), 1.0)
+            size = int(min(2 * size, max(RAY_PAIR_BATCH / per_ray, 1)))
         active = active[~hit[active] & (far[active] > t1)]
         t0, step = t1, 2 * step
     return hit
+
+
+def _test_pairs(hit: np.ndarray, block: np.ndarray, counts: np.ndarray, ids: np.ndarray,
+                origins: np.ndarray, dirs: np.ndarray, triangles: np.ndarray) -> None:
+    """Mark the rays of `block` that hit one of their candidates (`counts[k]` ids each, in order),
+    RAY_PAIR_BATCH pairs at a time (a single ray with more candidates goes alone)."""
+    ends = np.cumsum(counts)
+    i = 0
+    while i < len(block):
+        first = ends[i - 1] if i else 0
+        j = max(int(np.searchsorted(ends, first + RAY_PAIR_BATCH, side="right")), i + 1)
+        rays = np.repeat(block[i:j], counts[i:j])
+        ok = _ray_hits(origins[rays], dirs[rays], triangles[ids[first:ends[j - 1]]])
+        hit[rays[ok]] = True
+        i = j
 
 
 def _ray_hits(origin: np.ndarray, direction: np.ndarray, tri: np.ndarray) -> np.ndarray:

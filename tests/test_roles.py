@@ -2,7 +2,9 @@
 
 import math
 import time
+import tracemalloc
 
+import numpy
 import pytest
 import trimesh
 from build123d import Axis, Box, Cylinder, Pos, Rot
@@ -15,6 +17,19 @@ def a_plate_with_400_holes():
     """A 200 x 200 x 3 mm plate with a 20 x 20 grid of Ø2 through holes: about 400 B-rep faces."""
     holes = [Pos(-95 + 10 * i, -95 + 10 * j, 0) * Cylinder(1, 3) for i in range(20) for j in range(20)]
     return Box(200, 200, 3) - holes
+
+
+def a_hollow_box(subdivisions: int) -> trimesh.Trimesh:
+    """A 40 mm cube with a sealed spherical cavity R15 inside (the sphere's triangles face inwards)."""
+    ball = trimesh.creation.icosphere(subdivisions=subdivisions, radius=15)
+    ball.invert()
+    return trimesh.util.concatenate([trimesh.creation.box(extents=(40, 40, 40)), ball])
+
+
+def random_rays(count: int, spread: float, seed: int = 1) -> tuple[numpy.ndarray, numpy.ndarray]:
+    rng = numpy.random.default_rng(seed)
+    dirs = rng.normal(size=(count, 3))
+    return rng.uniform(-spread, spread, (count, 3)), dirs / numpy.linalg.norm(dirs, axis=1)[:, None]
 
 
 def test_bed_cosmetic_and_helper_hole():
@@ -73,8 +88,34 @@ def test_mesh_part_override_by_position():
 
 def test_many_faces_within_budget(within_budget):
     part = a_plate_with_400_holes()                  # helper in the test file
-    t = time.perf_counter(); roles.classify(part, tessellate(part), [], down=(0, 0, -1))
+    fm = tessellate(part)                            # 203k triangles, ~7-8 s: Task 1's cost, outside the budget
+    t = time.perf_counter(); roles.classify(part, fm, [], down=(0, 0, -1))
     within_budget(time.perf_counter() - t, 10.0)
+
+
+def test_hidden_rays_agree_with_trimesh(monkeypatch):
+    mesh = a_hollow_box(3)
+    origins, dirs = random_rays(2000, 30)            # inside the cavity, in the wall, outside the cube
+    expected = mesh.ray.intersects_any(origins, dirs)
+    assert 0 < expected.sum() < len(expected)
+    assert (roles._blocked(mesh, origins, dirs) == expected).all()
+    monkeypatch.setattr(roles, "RAY_PAIR_BATCH", 7)    # tiny batches: rays split, single rays over the batch
+    monkeypatch.setattr(roles, "RAY_PROBE_RAYS", 1)
+    assert (roles._blocked(mesh, origins, dirs) == expected).all()
+
+
+def test_hidden_rays_memory_is_bounded():
+    mesh = a_hollow_box(6)                           # 82k triangles
+    origins, dirs = random_rays(4800, 5)             # all from inside the cavity: each crosses it
+    mesh.triangles_tree, mesh.triangles              # built once per mesh, not part of the ray pass
+    tracemalloc.start()
+    try:
+        hit = roles._blocked(mesh, origins, dirs)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert hit.all()
+    assert peak < 150e6, f"peak {peak / 1e6:.0f} MB"   # unbatched: ~300 MB here, linear in rays x triangles
 
 
 def test_boss_mark_matches_convex_faces_only():
