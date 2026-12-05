@@ -118,20 +118,27 @@ def _check(role: str, fit: str | None) -> None:
         raise ValueError(f"unknown fit {fit!r}: one of {', '.join(FITS)}")
 
 
-def mark_tool(tool: Shape, role: str, fit: str | None = None, *, source: str, boss: bool = False) -> Shape:
+def mark_tool(tool: Shape, role: str, fit: str | None = None, *, source: str, boss: bool = False,
+              helical_only: bool = False) -> Shape:
     """Register the signatures of the tool's curved faces under `role` and return `tool` unchanged.
 
     A hole tool (the default) is cut from the part, so its faces end up concave; `boss=True` for a tool
     that is added (a pin, a threaded rod). With `role="thread"` the tool's helical faces register one
     `thread` signature: their radial span about the Z axis (the thread helpers build along Z at the origin).
+    `helical_only=True` (with `role="thread"`) registers that signature alone, not the tool's cylinders
+    and cones: a threaded tube's outer wall is no thread and would match any plain hole of its radius.
     """
     _check(role, fit)
+    if helical_only and role != "thread":
+        raise ValueError(f"helical_only marks a thread's helical faces: role {role!r} is not thread")
     concave = not boss
     found: list[Signature] = []
     spans: list[float] = []
     for face in tool.faces():
         surface = BRepAdaptor_Surface(face.wrapped)
         kind = surface.GetType()
+        if kind in (GeomAbs_Cylinder, GeomAbs_Cone) and helical_only:
+            continue
         if kind == GeomAbs_Cylinder:
             found.append(Signature("cylinder", surface.Cylinder().Radius(), concave))
         elif kind == GeomAbs_Cone:

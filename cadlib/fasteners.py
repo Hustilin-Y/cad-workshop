@@ -6,6 +6,9 @@ For a side face turn the tool: `Pos(...) * Rot(0, 90, 0) * ...` (the entry faces
 
 Tolerances come from the printer profile (printer.toml), not from code.
 
+Every hole tool registers its round faces as `mating` faces (cadlib.roles): `free` for screw holes and
+nut pockets, `press` for heat-set inserts. A nut pocket's faces are planes, which no signature matches.
+
 Printing (opt-in, today's shapes stay the default):
 - `up=(x, y, 0)`: the direction that is up on the bed, in the tool's own axes before you turn it.
   A hole lying along the bed then gets a 45° roof (a teardrop), a nut pocket a 45° roof over its
@@ -35,6 +38,7 @@ from dataclasses import dataclass
 from build123d import (Box, CenterArc, Cone, Cylinder, Face, Line, Part, Pos, RegularPolygon, Rot, Wire,
                        extrude, loft)
 
+from . import roles
 from .config import Profile
 from .style.log import note
 
@@ -179,6 +183,11 @@ def _down_cylinder(d: float, depth: float, up: Up = None) -> Part:
     return Pos(0, 0, -depth) * extrude(_teardrop(d, angle), amount=depth + EPS)
 
 
+def _mating(tool: Part, fit: str, name: str) -> Part:
+    """Register the tool's round faces as `mating` with `fit` (cadlib.roles) and return it unchanged."""
+    return roles.mark_tool(tool, "mating", fit, source=f"fasteners.{name}")
+
+
 def _check_bridge(bridge: str | None, up: Up) -> None:
     if bridge is None:
         return
@@ -199,7 +208,7 @@ def _stepped_layers(top: float, span: float, hole_d: float, layer: float) -> Par
 
 def clearance_hole(size: str, depth: float, p: Profile, up: Up = None) -> Part:
     """Through or blind hole for a screw: ISO 273 fine (ASME close fit for inch) + the printer's clearance."""
-    return _down_cylinder(clearance_d(size, p), depth, up)
+    return _mating(_down_cylinder(clearance_d(size, p), depth, up), "free", "clearance_hole")
 
 
 def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | None = None,
@@ -214,16 +223,17 @@ def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | No
     head = _down_cylinder(cb_d, head_depth, up)
     if bridge == "sacrificial":
         membrane = head_depth + 2 * p.layer_mm
-        return head + Pos(0, 0, -membrane) * _down_cylinder(hole_d, depth - membrane)
-    hole = _down_cylinder(hole_d, depth, up) + head
+        hole = head + Pos(0, 0, -membrane) * _down_cylinder(hole_d, depth - membrane)
+    else:
+        hole = _down_cylinder(hole_d, depth, up) + head
     if bridge == "stepped":
         hole += _stepped_layers(head_depth, cb_d, hole_d, p.layer_mm)
-    return hole
+    return _mating(hole, "free", "counterbore_hole")
 
 
 def countersunk_hole(size: str, depth: float, p: Profile, up: Up = None) -> Part:
     """Hole for a 90° countersunk screw: a cone from the head diameter down to the hole."""
-    return _countersink(clearance_d(size, p), csk_d(size, p), depth, up)
+    return _mating(_countersink(clearance_d(size, p), csk_d(size, p), depth, up), "free", "countersunk_hole")
 
 
 # Countersunk wood/plug screws with a 90° head: d → head diameter dk.
@@ -236,7 +246,8 @@ WOOD_SCREW_CLEARANCE = 0.4  # added to the thread diameter, like ISO 273 fine, s
 def wood_screw_countersunk_hole(d: float, depth: float, p: Profile, head_d: float | None = None,
                                 up: Up = None) -> Part:
     """Through hole for a countersunk wood screw of diameter d (mm): the thread passes freely, the head sits flush."""
-    return _countersink(wood_clearance_d(d, p), wood_head_d(d, p, head_d), depth, up)
+    return _mating(_countersink(wood_clearance_d(d, p), wood_head_d(d, p, head_d), depth, up), "free",
+                   "wood_screw_countersunk_hole")
 
 
 def _countersink(hole_d: float, head_d: float, depth: float, up: Up = None) -> Part:
@@ -291,7 +302,7 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
         pocket += Pos(slot / 2, 0, (EPS - depth) / 2) * Box(slot, s, depth + EPS)
     if bridge == "stepped":
         pocket += _stepped_layers(depth, nut_corners(size, p), clearance_d(size, p), p.layer_mm)
-    return pocket
+    return _mating(pocket, "free", "nut_pocket")
 
 
 # Пилотное отверстие, чтобы метрический винт сам нарезал резьбу в пластике: ≈ внутренний
@@ -309,7 +320,7 @@ def self_tap_hole(size: str, depth: float, up: Up = None) -> Part:
     if depth < ENGAGE_D * nominal_d(key) - 1e-9:
         note("fasteners", f"self_tap_hole {key} {depth:g} mm deep: under {ENGAGE_D:g} × d = "
                           f"{ENGAGE_D * nominal_d(key):g} mm, the screw may strip the plastic")
-    return _down_cylinder(d, depth, up) + chamfer_ring(d, 0.3)
+    return _mating(_down_cylinder(d, depth, up) + chamfer_ring(d, 0.3), "free", "self_tap_hole")
 
 
 def vent_width(p: Profile) -> float:
@@ -338,7 +349,9 @@ def insert_hole(size: str, p: Profile, hole_d: float | None = None, length: floa
     if d is None or length is None:
         raise ValueError(f"insert size for {size} isn't described: measure the insert and pass hole_d and length")
     hole = _down_cylinder(d, length + extra, up) + chamfer_ring(d, 0.4)
-    return hole + vent_groove(d, length + extra, p) if vent else hole
+    if vent:
+        hole += vent_groove(d, length + extra, p)
+    return _mating(hole, "press", "insert_hole")
 
 
 # --- checks for _validate ------------------------------------------------------------

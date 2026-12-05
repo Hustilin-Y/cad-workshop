@@ -136,6 +136,16 @@ def test_thread_faces_match_after_moving_and_turning():
     assert sum(areas.values()) - areas["thread"] < 1.1 * ends     # only the two end faces are not thread
 
 
+def test_helical_only_skips_the_round_faces():
+    tube = threads.internal_thread_tube(16, 10, 1.5, 10)
+    roles.mark_tool(tube, "thread", source="all")
+    assert {m.signature.kind for m in roles.drain()} == {"cylinder", "thread"}
+    assert roles.mark_tool(tube, "thread", source="only", helical_only=True) is tube
+    assert [m.signature.kind for m in roles.drain()] == ["thread"]
+    with pytest.raises(ValueError, match="thread"):
+        roles.mark_tool(tube, "mating", "free", source="x", helical_only=True)
+
+
 def test_later_override_wins_and_unmatched_override_is_noted():
     part = Box(20, 20, 10)
     top = part.faces().sort_by(Axis.Z)[-1]
