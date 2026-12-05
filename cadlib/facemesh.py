@@ -35,8 +35,11 @@ def tessellate(shape: Shape, linear_tol: float = LINEAR_TOL_MM, angular_tol: flo
 
     One mesh call for the whole shape makes neighbouring faces share their edge points, so the merged mesh
     is closed. A face OCCT could not triangulate is left out (its index never appears in `face`).
+
+    The deflection is relative (to each edge's size), as build123d's `export_stl` has always meshed our parts:
+    the same triangles as before, and an absolute 0.02 mm would nearly double threads at a slower build.
     """
-    BRepMesh_IncrementalMesh(shape.wrapped, linear_tol, False, angular_tol, True)
+    BRepMesh_IncrementalMesh(shape.wrapped, linear_tol, True, angular_tol, True)
     vertices, triangles, owners = [], [], []
     offset = 0
     for index, face in enumerate(shape.faces()):

@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy
 import pytest
 import trimesh
-from build123d import Box, Cylinder, Pos, Sphere, export_stl
+from build123d import Axis, Box, Cylinder, Pos, Sphere, export_stl, fillet
 
-from cadlib.export import ANGULAR_TOL_RAD, LINEAR_TOL_MM, export_all
+from cadlib.export import ANGULAR_TOL_RAD, LINEAR_TOL_MM, export_all, shape_to_mesh
 from cadlib.facemesh import FaceMesh, drop_degenerate, from_mesh, reorder, tessellate
 
 
@@ -102,3 +102,41 @@ def test_located_shape_lands_where_it_is_placed():
     bb = shape.bounding_box()
     numpy.testing.assert_allclose(fm.mesh.bounds, [tuple(bb.min), tuple(bb.max)], atol=1e-6)
     assert fm.mesh.volume == pytest.approx(800)
+
+
+def _filleted_box():
+    box = Box(20, 16, 10)
+    return fillet(box.edges().filter_by(Axis.Z), 3)
+
+
+@pytest.mark.parametrize("make", [lambda: Box(20, 16, 10), _filleted_box, lambda: Cylinder(6, 12)],
+                         ids=["box", "filleted-box", "cylinder"])
+def test_exported_mesh_is_watertight(tmp_path, make):
+    """Per-face pieces share their edge vertices once merged: the mesh STL and 3MF are written from is closed."""
+    fm = export_all(make(), tmp_path, "part", ("stl", "3mf")).face_mesh
+    assert fm.mesh.is_watertight and fm.mesh.is_winding_consistent
+    assert len(fm.face) == len(fm.mesh.faces)
+
+
+def test_tessellate_matches_the_stl_path_triangle_for_triangle():
+    """Relative deflection, as export_stl meshes: the same triangle count as before per-face tessellation."""
+    for make in (_filleted_box, lambda: Pos(0, 0, 20) * Sphere(20), lambda: Box(20, 20, 10) - Cylinder(3, 10)):
+        old = shape_to_mesh_via_stl(make())  # a fresh shape each: OCCT keeps a triangulation on the shape
+        assert len(tessellate(make()).mesh.faces) == len(old.faces)
+
+
+def test_shape_to_mesh_is_the_stl_round_trip():
+    """Topology's frozen results and the FEA cache hash this mesh: it stays exactly the STL round trip,
+    also after the same shape went through the per-face path."""
+    shape = _filleted_box()
+    with tempfile.TemporaryDirectory() as tmp:
+        stl = Path(tmp) / "shape.stl"
+        export_stl(_filleted_box(), stl, tolerance=LINEAR_TOL_MM, angular_tolerance=ANGULAR_TOL_RAD)
+        old = trimesh.load(stl, force="mesh", process=True)
+    old.update_faces(old.nondegenerate_faces())
+    old.remove_unreferenced_vertices()
+    tessellate(shape)
+    mesh = shape_to_mesh(shape)
+    assert (len(mesh.vertices), len(mesh.faces)) == (len(old.vertices), len(old.faces))
+    numpy.testing.assert_array_equal(mesh.vertices, old.vertices)
+    numpy.testing.assert_array_equal(mesh.faces, old.faces)

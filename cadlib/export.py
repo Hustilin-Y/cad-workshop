@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import trimesh
-from build123d import Shape, export_step
+from build123d import Shape, export_step, export_stl
 
 if TYPE_CHECKING:
     from .facemesh import FaceMesh
@@ -255,7 +256,27 @@ def _chunks(rows):
 
 
 def shape_to_mesh(shape: Shape) -> trimesh.Trimesh:
-    """Tessellate B-rep into trimesh at export precision, the same mesh `export_all` writes."""
-    from .facemesh import drop_degenerate, tessellate
+    """Tessellate B-rep into trimesh at export precision (through a temporary STL: faster than through Python).
 
-    return drop_degenerate(tessellate(shape)).mesh
+    Kept on the STL round trip on purpose: topology's frozen results and the FEA cache hash this mesh, so it
+    must stay byte for byte what it was. Only `export_all` uses the per-face path.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        stl = Path(tmp) / "shape.stl"
+        export_stl(shape, stl, tolerance=LINEAR_TOL_MM, angular_tolerance=ANGULAR_TOL_RAD)
+        mesh = trimesh.load(stl, force="mesh", process=True)
+    _drop_degenerate_trimesh(mesh)
+    return mesh
+
+
+def _drop_degenerate_trimesh(mesh: trimesh.Trimesh) -> bool:
+    """OCCT tessellates sphere poles and roundings with zero-area triangles: drop them in place.
+
+    Otherwise the mesh looks open and falls apart into "bodies". True if anything was dropped.
+    """
+    keep = mesh.nondegenerate_faces()
+    if keep.all():
+        return False
+    mesh.update_faces(keep)
+    mesh.remove_unreferenced_vertices()
+    return True
