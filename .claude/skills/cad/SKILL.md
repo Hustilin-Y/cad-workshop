@@ -108,6 +108,7 @@ from cadlib import ratchet as rt    # one-way: g = rt.layout(12, 20, 3, p); rt.r
 from cadlib import bayonet as by    # quarter-turn lids: b = by.Bayonet(d, p, keyed=?); plug += by.lugs(b); socket -= by.slots(b); keyed only when orientation matters; index marks on both halves
 from cadlib.mechanisms import knuckle_hinge   # print-in-place hinge: a, b = knuckle_hinge(p, length, d); fuse leaves to a's -Y bar and b's +Y bar; EXPECTED_BODIES = 2
 from cadlib.magnets import magnet, pocket   # disc magnet pocket: body -= Pos(x, y, z_top) * pocket(magnet("6x2"), p)
+from cadlib.seams import seam_channel   # a groove that hides the seam: body -= seam_channel(h, p).at(Pos(x, y, z) * Rot(0, 0, a)); cuts into a face at Y = 0 facing -Y, into +Y; always .at, never Pos * tool
 from cadlib import locate as lc     # pin pair: pair = lc.PinPair(30, 4, 6, d2=5); a += lc.pins(pair, p); b -= lc.sockets(pair, p) (B turned over about X); bought: lc.press_holes; lc.seat_bumps([(x1, y1), (x2, y2), (x3, y3)], p)
 from cadlib import mounts as mt       # board_clamp(t, p, screw=) | pipe_clamp(d, p, kind="snap"|"split") | bolt_pattern("vesa-75"|"vesa-100"|"amps"|"camera", depth, p) | ball("1in"|"1.5in", p) | opengrid_plate(cx, cy, p)
 from cadlib import joints as jt       # rosette(teeth, r, p, thickness=, bolt="M6"), mated(part, teeth, step)

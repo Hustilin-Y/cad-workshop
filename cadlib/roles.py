@@ -4,7 +4,7 @@ Roles: `bed` (lies on the build plate), `mating` (meets another part: a fit), `t
 (seen, the default), `hidden` (no outside ray reaches it), `seam` (where the slicer should put seams).
 A `mating` face carries a fit class: `press`, `slide` or `free`.
 
-Two ways to name a role, collected while the model builds and drained afterwards (like the style log):
+Three ways to name a role, collected while the model builds and drained afterwards (like the style log):
 
 - Helpers mark their tools by signature: `mark_tool(tool, role, fit, source=...)` registers the
   surface kind (cylinder, cone, thread), radius and orientation of the tool's curved faces. A helper's
@@ -13,6 +13,9 @@ Two ways to name a role, collected while the model builds and drained afterwards
   Planes are never matched by signature (a counterbore floor stays as the classifier finds it).
 - The model overrides by position: `mark(faces_or_shape, role, fit)` with faces of the final part, or a
   solid whose boundary they lie on.
+- A helper whose faces are planes marks by position too, once the model has placed its tool:
+  `mark_at(faces, role, source=...)` ranks as a helper mark (`cadlib.seams` does this). `forget(mark)`
+  takes a mark back that has not been drained yet.
 
 `classify` then gives every face of the final shape one role: an override beats a helper mark, a helper
 mark beats the automatic rules (bed, then hidden, the rest cosmetic), a later override beats an earlier one.
@@ -74,13 +77,16 @@ class Signature:
 
 @dataclass(frozen=True)
 class Mark:
-    """A role named for faces: by `signature` (a helper) or by `faces` (a model override)."""
+    """A role named for faces: by `signature` (a helper) or by `faces` (a model override, or a helper's
+    positional mark when `helper`). `hint` is added to the note when a positional mark matches no face."""
 
     role: str
     fit: str | None
     signature: Signature | None
     faces: tuple | None
     source: str
+    helper: bool = False
+    hint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +188,30 @@ def mark(faces_or_shape, role: str, fit: str | None = None) -> None:
     _marks.append(Mark(role, fit, None, faces, "model"))
 
 
+def mark_at(faces_or_shape, role: str, fit: str | None = None, *, source: str, hint: str | None = None) -> Mark:
+    """A helper's mark by position: faces where the model has put them, matched as `mark` matches.
+
+    It ranks as a helper mark: an override beats it, and it takes only faces no override took. The
+    returned mark can be taken back with `forget`. `hint` ends the note when it matches no face.
+    """
+    _check(role, fit)
+    faces = tuple(_faces_of(faces_or_shape))
+    if not faces:
+        raise ValueError("mark_at() needs at least one face")
+    placed = Mark(role, fit, None, faces, source, helper=True, hint=hint)
+    _marks.append(placed)
+    return placed
+
+
+def forget(placed: Mark) -> bool:
+    """Take back a mark `mark_at` returned, if it is still registered (not drained): whether it was."""
+    for k, m in enumerate(_marks):
+        if m is placed:
+            del _marks[k]
+            return True
+    return False
+
+
 def _faces_of(item) -> Iterable[Face]:
     if isinstance(item, Face):
         yield item
@@ -223,14 +253,18 @@ def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[f
     reason: list[str | None] = [None] * n
     notes: list[str] = []
 
-    overrides = [m for m in marks if m.faces is not None]
-    probes = [_probe(i, faces, fm, groups) for i in range(n)] if overrides else []
-    for m in overrides:
-        hits = _override_hits(m.faces, probes)
+    overrides = [m for m in marks if m.faces is not None and not m.helper]
+    placed = [m for m in marks if m.faces is not None and m.helper]
+    probes = [_probe(i, faces, fm, groups) for i in range(n)] if overrides or placed else []
+    for m in overrides + placed:
+        hits = _position_hits(m.faces, probes)
         if not hits:
-            notes.append(f"{m.role} mark from {m.source} matched no face")
+            notes.append(f"{m.role} mark from {m.source} matched no face" + (f": {m.hint}" if m.hint else ""))
         for i in hits:
-            role[i], fit[i], reason[i] = m.role, m.fit, "override"
+            if not m.helper:
+                role[i], fit[i], reason[i] = m.role, m.fit, "override"
+            elif role[i] is None:
+                role[i], fit[i], reason[i] = m.role, m.fit, f"helper:{m.source}"
 
     helpers = [m for m in marks if m.signature is not None]
     if helpers and faces is None:
@@ -262,9 +296,9 @@ class _Groups:
         return self.order[self.start[i]:self.start[i + 1]]
 
 
-# --- overrides ---------------------------------------------------------------------------------
+# --- marks by position ---------------------------------------------------------------------------
 
-def _override_hits(marked: tuple, probes: list) -> list[int]:
+def _position_hits(marked: tuple, probes: list) -> list[int]:
     """The faces whose probe point lies on one of the marked faces, the normals agreeing."""
     cos_max = math.cos(math.radians(OVERRIDE_ANGLE_DEG))
     boxes = [_grown_box(f) for f in marked]
