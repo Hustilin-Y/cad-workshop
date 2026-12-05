@@ -1,0 +1,118 @@
+"""Face roles: helper marks by signature, model overrides by position, auto bed / hidden / cosmetic."""
+
+import math
+import time
+
+import pytest
+import trimesh
+from build123d import Axis, Box, Cylinder, Pos, Rot
+
+from cadlib import roles, threads
+from cadlib.facemesh import from_mesh, tessellate
+
+
+def a_plate_with_400_holes():
+    """A 200 x 200 x 3 mm plate with a 20 x 20 grid of Ø2 through holes: about 400 B-rep faces."""
+    holes = [Pos(-95 + 10 * i, -95 + 10 * j, 0) * Cylinder(1, 3) for i in range(20) for j in range(20)]
+    return Box(200, 200, 3) - holes
+
+
+def test_bed_cosmetic_and_helper_hole():
+    hole = roles.mark_tool(Cylinder(1.7, 10), "mating", "free", source="test")
+    part = Box(20, 20, 10) - Pos(5, 0, 0) * hole      # moved after marking
+    fm = tessellate(part)
+    rm = roles.classify(part, fm, roles.drain(), down=(0, 0, -1))
+    by_role = rm.areas()
+    assert by_role["bed"] == pytest.approx(20 * 20 - math.pi * 1.7**2, rel=0.01)
+    assert by_role["mating"] == pytest.approx(2 * math.pi * 1.7 * 10, rel=0.02)
+    assert "hidden" not in by_role
+
+
+def test_closed_pocket_is_hidden():
+    part = Box(20, 20, 20) - Box(6, 6, 6)            # sealed cavity in the middle
+    rm = roles.classify(part, tessellate(part), [], down=(0, 0, -1))
+    assert rm.areas()["hidden"] == pytest.approx(6 * 6 * 6, rel=0.01)
+
+
+def test_override_beats_helper_and_auto():
+    part = Box(20, 20, 10)
+    roles.mark(part.faces().sort_by(Axis.Y)[-1], "seam")
+    rm = roles.classify(part, tessellate(part), roles.drain(), down=(0, 0, -1))
+    assert rm.areas()["seam"] == pytest.approx(20 * 10, rel=0.01)
+
+
+def test_same_signature_two_fits_takes_the_stricter():
+    a = roles.mark_tool(Cylinder(2, 5), "mating", "free", source="a")
+    b = roles.mark_tool(Cylinder(2, 5), "mating", "press", source="b")
+    part = Box(20, 20, 5) - Pos(-5, 0, 0) * a - Pos(5, 0, 0) * b
+    rm = roles.classify(part, tessellate(part), roles.drain(), down=(0, 0, -1))
+    assert {f.fit for f in rm.faces if f.role == "mating"} == {"press"}
+    assert any("press" in n for n in rm.notes)
+
+
+def test_turned_part_bed_follows_down():
+    part = Box(20, 10, 5)
+    rm = roles.classify(part, tessellate(part), [], down=(1, 0, 0))
+    assert rm.areas()["bed"] == pytest.approx(10 * 5, rel=0.01)
+
+
+def test_mesh_part_regions_get_auto_roles():
+    fm = from_mesh(trimesh.creation.box((10, 10, 10)))
+    rm = roles.classify(None, fm, [], down=(0, 0, -1))
+    assert rm.areas()["bed"] == pytest.approx(100, rel=0.01)
+    assert rm.areas()["cosmetic"] == pytest.approx(500, rel=0.01)
+
+
+def test_mesh_part_override_by_position():
+    fm = from_mesh(trimesh.creation.box((10, 10, 10)))
+    roles.mark(Box(10, 10, 10).faces().sort_by(Axis.X)[-1], "seam")
+    rm = roles.classify(None, fm, roles.drain(), down=(0, 0, -1))
+    assert rm.areas()["seam"] == pytest.approx(100, rel=0.01)
+    assert rm.areas()["cosmetic"] == pytest.approx(400, rel=0.01)
+
+
+def test_many_faces_within_budget(within_budget):
+    part = a_plate_with_400_holes()                  # helper in the test file
+    t = time.perf_counter(); roles.classify(part, tessellate(part), [], down=(0, 0, -1))
+    within_budget(time.perf_counter() - t, 10.0)
+
+
+def test_boss_mark_matches_convex_faces_only():
+    pin = roles.mark_tool(Cylinder(2, 6), "mating", "slide", boss=True, source="pin")
+    part = Box(20, 20, 4) + Pos(0, 0, 5) * pin - Pos(6, 6, 0) * Cylinder(2, 4)   # a Ø4 pin and a Ø4 hole
+    rm = roles.classify(part, tessellate(part), roles.drain(), down=(0, 0, -1))
+    assert rm.areas()["mating"] == pytest.approx(2 * math.pi * 2 * 6, rel=0.02)   # the pin's side above the plate
+    assert {f.reason for f in rm.faces if f.role == "mating"} == {"helper:pin"}
+
+
+def test_thread_faces_match_after_moving_and_turning():
+    rod = roles.mark_tool(threads.external_thread_rod(8, 1.25, 10), "thread", boss=True, source="threads.external_thread_rod")
+    part = Pos(3, -2, 1) * Rot(90, 0, 0) * rod
+    rm = roles.classify(part, tessellate(part), roles.drain(), down=(0, 0, -1))
+    areas = rm.areas()
+    ends = 2 * math.pi * 4**2
+    assert set(areas) == {"thread", "cosmetic"}
+    assert sum(areas.values()) - areas["thread"] < 1.1 * ends     # only the two end faces are not thread
+
+
+def test_later_override_wins_and_unmatched_override_is_noted():
+    part = Box(20, 20, 10)
+    top = part.faces().sort_by(Axis.Z)[-1]
+    roles.mark(top, "hidden")
+    roles.mark(part, "cosmetic")                      # a solid: every face on its boundary
+    roles.mark(Pos(100, 0, 0) * Box(1, 1, 1), "seam")  # nowhere near the part
+    rm = roles.classify(part, tessellate(part), roles.drain(), down=(0, 0, -1))
+    assert set(rm.areas()) == {"cosmetic"}
+    assert {f.reason for f in rm.faces} == {"override"}
+    assert any("seam" in n and "no face" in n for n in rm.notes)
+
+
+def test_marks_are_validated_and_drained():
+    with pytest.raises(ValueError):
+        roles.mark_tool(Cylinder(1, 1), "glossy", source="x")
+    with pytest.raises(ValueError):
+        roles.mark_tool(Cylinder(1, 1), "mating", "loose", source="x")
+    tool = Cylinder(1, 1)
+    assert roles.mark_tool(tool, "mating", "free", source="x") is tool
+    assert [m.source for m in roles.drain()] == ["x"]       # one mark per distinct signature
+    assert roles.drain() == []
