@@ -388,9 +388,11 @@ def _build(args, module) -> int:
     section = args.section or getattr(module, "SECTION", None)
     out_dir = folder / "out"
     manifest_path = out_dir / f"{name}.print.json"
+    roles_path = out_dir / f"{name}.roles.json"
     from cadlib.manifest import remove_stale, validate_hints
 
     remove_stale(manifest_path)  # first, so that no exit path (error, failed check) leaves an old manifest behind
+    remove_stale(roles_path)     # the role map goes with it
     source, source_hash = _source(module, folder)
 
     try:
@@ -400,16 +402,19 @@ def _build(args, module) -> int:
     service = _service(module)
     declared = _loads(module)
 
+    from cadlib import roles
     from cadlib.layers import drain_locks
     from cadlib.style.log import drain
 
     drain()  # clears leftovers of an earlier build
     drain_locks()
+    roles.drain()
     import cadlib.topology as topology
 
     topology.MODE = "full" if getattr(args, "topo", False) else "auto"
     result = run_model(module, profile)
     locks = drain_locks()
+    marks = roles.drain()
     if isinstance(result, list):
         if declared is not None:
             raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
@@ -417,7 +422,8 @@ def _build(args, module) -> int:
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
                              section, hints, result, t0, service, locks)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
-                                                 expected_bodies, print_down)
+                                                 expected_bodies, print_down, marks=marks)
+    del marks   # they hold faces of the part: not needed past the role map
     corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
                                    source, source_hash)
     if getattr(args, "fea", False):
@@ -430,11 +436,16 @@ def _build(args, module) -> int:
     _write_web_preview([(plate_mesh, None, 0)], out_dir / f"{name}.preview.bin")
     if getattr(args, "print_ready", False) and not report.failed:
         if "3mf" in files:
+            roles_file = _roles_file(report)
             _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash,
-                                  locks)
+                                  locks, roles_file)
             print(f"  JSON {_rel(manifest_path)}")
+            if roles_file:
+                print(f"  JSON {_rel(roles_path)}")
         else:
             print("  no manifest: FORMATS has no 3mf")
+    if report.failed:
+        roles_path.unlink(missing_ok=True)   # no manifest points at it
     print()
     print(report.format())
     print()
@@ -447,6 +458,7 @@ def _build(args, module) -> int:
 
 
 MESH_CHECK_IDS = frozenset({"mesh", "volume", "bodies", "cavities"})   # the file's own mesh, not its placement
+NO_ROLE_MAP = "no role map (face roles cover single parts only)"
 
 
 def _add_notes(report, notes) -> None:
@@ -458,8 +470,16 @@ def _add_notes(report, notes) -> None:
             report.add("Style", n.level, f"{n.tool}: {n.message}")
 
 
-def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down):
-    """Export one body, turn it for --print-ready, check it; → (files, mesh, plate mesh, report)."""
+def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down, marks=None):
+    """Export one body, turn it for --print-ready, check it; → (files, mesh, plate mesh, report).
+
+    `marks` (cadlib.roles, a part built whole; None for a piece): a --print-ready build writes the 3MF
+    from the per-face mesh in role order, turned as printed, and its role map `<name>.roles.json`
+    beside it; the report's "roles" line carries the role map's file name. The mesh the checks, loads
+    and FEA see is the one read back from the STL, as without a role map.
+    """
+    import gc
+
     import trimesh
 
     from cadlib.checks import check_mesh
@@ -467,31 +487,45 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
     from cadlib.meshio import load_mesh
     from cadlib.style.log import drain
 
+    fm = None
     if isinstance(result, trimesh.Trimesh):
         files = export_mesh(result, out_dir, name, formats)
     else:
         files = export_all(result, out_dir, name, formats)
-        files.face_mesh = None  # not held through checks and FEA: the role map will take it here
+        fm, files.face_mesh = files.face_mesh, None
 
     print(f"== {name} ({profile.printer}, nozzle {profile.nozzle_mm:g}, {profile.material})")
     for fmt, path in files.items():
         print(f"  {fmt.upper():4} {_rel(path)}  {path.stat().st_size / 1024:.0f} KB")
 
-    mesh = load_mesh(files["stl"]) if "stl" in files else load_mesh(next(iter(files.values())))
+    print_ready = getattr(args, "print_ready", False)
+    source = files["stl"] if "stl" in files else next(iter(files.values()))
+    mesh = load_mesh(source) if source.suffix == ".3mf" else None   # read before the role map rewrites it
+    role_lines, roles_3mf = [], False
+    if print_ready and marks is not None and "3mf" in files:
+        role_lines, roles_3mf = _role_map(profile, name, result, fm, marks, files["3mf"], print_down)
+    if fm is not None:
+        del fm
+        gc.collect()   # a trimesh mesh refers to itself (its visuals): let the per-face mesh go before the checks
+    if mesh is None:
+        mesh = load_mesh(source)
     plate_mesh = mesh  # what lies on the bed: the turned mesh for --print-ready with PRINT_DOWN
-    if getattr(args, "print_ready", False):
+    if print_ready:
         if print_down is None:
             print("  print-ready: no PRINT_DOWN, the files already lie as printed (bottom on the bed)")
         else:
             from cadlib.checks import down_vector
-            from cadlib.orient import label_for, print_ready
+            from cadlib.orient import label_for, print_ready as turn
 
-            turned = print_ready(mesh, print_down)
-            export_mesh(turned, out_dir, name, tuple(f for f in formats if f != "step"))
+            turned = turn(mesh, print_down)
+            done = ("step", "3mf") if roles_3mf else ("step",)   # the role map wrote its 3MF turned already
+            export_mesh(turned, out_dir, name, tuple(f for f in formats if f not in done))
             plate_mesh = turned
             print(f"  print-ready: STL/3MF turned with {label_for(down_vector(print_down))} on the bed; STEP as designed")
     report = check_mesh(mesh, profile, expected_bodies, print_down)
     _add_notes(report, drain())
+    for level, message, data in role_lines:
+        report.add("Roles", level, message, id="roles" if data is not None else None, data=data)
     if "3mf" in files and "stl" in files:
         mesh_3mf = load_mesh(files["3mf"])
         for c in check_mesh(mesh_3mf, profile, expected_bodies).checks:
@@ -500,6 +534,47 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
                 report.add(f"3MF {c.name}", "fail", c.message, id=f"3mf_{c.id}", data=c.data)
         del mesh_3mf  # a second copy of the part: let it go before the PNG and the 3D preview
     return files, mesh, plate_mesh, report
+
+
+def _roles_file(report) -> str | None:
+    """The role map's file name the report's "roles" line carries, or None without a role map."""
+    check = report.get("roles")
+    return check.data.get("file") if check is not None else None
+
+
+def _role_map(profile, name, result, fm, marks, path_3mf: Path, print_down) -> tuple[list, bool]:
+    """Classify the part's faces, rewrite its 3MF in role order (turned as printed) and write the role map.
+
+    fm: the per-face mesh of a B-rep part (None for a mesh part: its regions stand for faces). The faces
+    are classified as designed, with PRINT_DOWN as `down`, then the triangles turned: a rigid turn keeps
+    every role, and the marks the model made stay in the model's coordinates.
+    Returns the report lines (level, message, data; data for the "roles" line) and whether the 3MF was
+    rewritten. Over roles.ROLE_MAX_TRIANGLES, or when the classifier fails, the 3MF stays as exported.
+    """
+    from cadlib import roles
+    from cadlib.checks import down_vector
+    from cadlib.export import write_3mf
+    from cadlib.facemesh import from_mesh
+    from cadlib.rolemap import in_role_order, summary, turn_for_print, write_role_map, zones
+
+    count = len(fm.face) if fm is not None else len(result.faces)
+    if count > roles.ROLE_MAX_TRIANGLES:
+        return [("info", f"no role map: {count} triangles, over the cap of {roles.ROLE_MAX_TRIANGLES}", {})], False
+    shape = None if fm is None else result
+    down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
+    try:
+        if fm is None:
+            fm = from_mesh(result)
+        rm = roles.classify(shape, fm, marks, down)
+    except Exception as e:  # noqa: BLE001 - the role map is an extra on top of the print-ready files
+        return [("warn", f"no role map: the classifier failed ({type(e).__name__}: {e})", {})], False
+    fm = in_role_order(fm, rm)
+    if print_down is not None:
+        turn_for_print(fm, print_down)
+    write_3mf(fm.mesh, path_3mf, name)
+    roles_path = path_3mf.with_name(f"{name}.roles.json")
+    write_role_map(roles_path, fm, rm, path_3mf.name, _sha256(path_3mf), zones(fm, rm, profile.zone_margin_mm))
+    return [("info", summary(rm), {"file": roles_path.name})] + [("info", note, None) for note in rm.notes], True
 
 
 def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down, section,
@@ -558,6 +633,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     if getattr(args, "print_ready", False):
         _write_plates_manifest(name, path, plates, plate_parts, profile, Path(module.__file__), _overrides(args))
         print(f"  JSON {_rel(out_dir / f'{name}.print.json')}")
+        print(f"  {NO_ROLE_MAP}: a part in pieces")
     print(f"Done in {elapsed:.1f} s. Open the 3MF in Bambu Studio and make sure it shows no mesh warnings.")
     return 0
 
@@ -742,7 +818,7 @@ def _add_layer_lock(report, locks, profile) -> None:
 
 
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
-                          locks=()) -> None:
+                          locks=(), roles=None) -> None:
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
@@ -766,6 +842,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         hints=hints,
         original_sha256=original_sha256,
         layer_locked=list(locks),
+        roles=roles,
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
@@ -870,14 +947,16 @@ def cmd_check(args) -> int:
 
 def cmd_coupon(args) -> int:
     """Builds a coupon from cadlib.coupon through the normal build: checks, PNG, files, manifest."""
-    from cadlib import coupon
+    from cadlib import coupon, roles
 
     profile = _profile(args)
     opts = {"d": args.d, "h": args.h, "size": args.size, "series": args.series}
+    roles.drain()
     try:
         made = coupon.make(args.feature, profile, start=args.start, stop=args.stop, step=args.step, **opts)
     except ValueError as e:
         raise UserError(str(e)) from e
+    marks = roles.drain()   # the build clears the registry before build(p): the coupon's marks go back in there
     module = ModuleType(f"coupon_{args.feature}")
     module.__file__ = coupon.__file__
     module.NAME = made.name
@@ -887,7 +966,12 @@ def cmd_coupon(args) -> int:
         hints["goal"] = made.goal if isinstance(made.goal, str) else list(made.goal)
         hints["goal_reason"] = f"calibration coupon for {made.key or made.goes_into}"
     module.PRINT_HINTS = hints
-    module.build = lambda p: made.body
+
+    def build(p):
+        roles.restore(marks)
+        return made.body
+
+    module.build = build
     recorded = [f"FEATURE={args.feature}"] + [f"{k.upper()}={v}" for k, v in
                                               {**opts, "from": args.start, "to": args.stop, "step": args.step}.items()
                                               if v is not None]
@@ -1206,13 +1290,16 @@ def cmd_kit(args) -> int:
                 told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), f"{_rel(path)}: ")
             except ValueError as e:
                 raise UserError(str(e)) from e
+            from cadlib import roles
             from cadlib.layers import drain_locks
             from cadlib.style.log import drain
 
             drain()
             drain_locks()
+            roles.drain()
             result = run_model(module, profile)
             locks = drain_locks()
+            roles.drain()   # a kit gets no role map: its parts' marks are let go
             mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
@@ -1288,6 +1375,7 @@ def cmd_kit(args) -> int:
             continue
         _write_plates_manifest(kit_name, path, plates, plate_parts, profile, kit_file, {})
         print(f"  JSON {_rel(manifest_path)}")
+        print(f"  {NO_ROLE_MAP}: a kit")
     elapsed = time.perf_counter() - t0
     if failures:
         for line in failures:

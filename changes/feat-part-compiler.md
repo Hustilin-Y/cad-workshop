@@ -1,0 +1,3 @@
+### Added
+- Role map sidecar `out/<name>.roles.json` for a single part built with `--print-ready`: every face of the part (every region of a mesh part) gets a role (`bed`, `mating`, `thread`, `cosmetic`, `hidden`, `seam`) and a range of triangles in the 3MF, whose triangles are now written in role order; mating and thread faces carry a reinforce zone (`printer.toml [rules] zone_margin_mm`) flagged when it reaches a cosmetic face. The build report gains a "Roles" line with the area per role. Parts in pieces, kits and parts over 300 000 triangles get no role map.
+- Print manifest: the optional top-level key `"roles"` names the role map (schema stays 1, absent without a role map).

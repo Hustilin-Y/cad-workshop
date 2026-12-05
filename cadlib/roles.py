@@ -199,6 +199,12 @@ def drain() -> list[Mark]:
     return marks
 
 
+def restore(marks: Iterable[Mark]) -> None:
+    """Register marks drained earlier again: a body made before its build clears the registry (a
+    coupon) takes its marks into that build."""
+    _marks.extend(marks)
+
+
 def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[float, float, float]) -> RoleMap:
     """One role per face of `shape` (or per region of a mesh part, `shape` None), the part lying on `down`.
 

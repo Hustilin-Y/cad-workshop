@@ -76,3 +76,42 @@ def test_make_part_does_not_hold_the_face_mesh(tmp_path, capsys):
                                        Pos(0, 0, 5) * Box(10, 10, 10), ("stl", "3mf"), 1, None)
     assert files.face_mesh is None
     assert len(mesh.faces) > 0
+
+
+@pytest.mark.parametrize("print_down", [None, (1, 0, 0)])
+def test_make_part_lets_the_role_map_go_before_the_checks(tmp_path, monkeypatch, capsys, print_down):
+    """With a role map (--print-ready), the per-face mesh, its role-ordered copy and the role map are
+    gone by the time the checks run: checks and FEA see one mesh, read back from the STL."""
+    import argparse
+    import weakref
+
+    from build123d import Box, Pos
+
+    import cadlib.checks
+    import cadlib.export
+    import cadlib.rolemap
+    from cadlib.config import load_profile
+
+    alive = []
+    export_all, write_role_map, check_mesh = cadlib.export.export_all, cadlib.rolemap.write_role_map, cadlib.checks.check_mesh
+
+    def exporting(*a, **k):
+        files = export_all(*a, **k)
+        alive.append(weakref.ref(files.face_mesh.mesh))
+        return files
+
+    def writing(path, fm, rm, *a, **k):
+        alive.extend((weakref.ref(fm.mesh), weakref.ref(rm)))
+        return write_role_map(path, fm, rm, *a, **k)
+
+    def checking(*a, **k):
+        assert len(alive) == 3 and all(ref() is None for ref in alive)
+        return check_mesh(*a, **k)
+
+    monkeypatch.setattr(cadlib.export, "export_all", exporting)
+    monkeypatch.setattr(cadlib.rolemap, "write_role_map", writing)
+    monkeypatch.setattr(cadlib.checks, "check_mesh", checking)
+    files, mesh, _, report = cad._make_part(argparse.Namespace(print_ready=True), load_profile(), tmp_path, "box",
+                                            Pos(0, 0, 5) * Box(10, 10, 10), ("stl", "3mf"), 1, print_down, marks=[])
+    assert (tmp_path / "box.roles.json").is_file() and cad._roles_file(report) == "box.roles.json"
+    assert mesh.extents == pytest.approx([10, 10, 10])

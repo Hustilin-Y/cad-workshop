@@ -132,6 +132,7 @@ def test_print_down_turns_the_plate_object(tmp_path):
 # keys only the consumer's forward-compatibility test adds are skipped.
 OPAQUE = {("profile", "tolerances"), ("hints",), ("source", "overrides")}
 CONSUMER_ONLY = {"extra_future_field"}
+OPTIONAL = {"roles"}   # top-level keys the consumer's fixture may lack (schema 1 readers ignore extra fields)
 
 
 def _same_keys(written, fixture, path=()):
@@ -141,7 +142,8 @@ def _same_keys(written, fixture, path=()):
     if isinstance(fixture, dict):
         assert isinstance(written, dict), path
         expected = set(fixture) - (CONSUMER_ONLY if not path else set())
-        assert set(written) == expected, f"{'.'.join(path) or '<root>'}: {sorted(written)} != {sorted(expected)}"
+        got = set(written) - (OPTIONAL - set(fixture) if not path else set())
+        assert got == expected, f"{'.'.join(path) or '<root>'}: {sorted(got)} != {sorted(expected)}"
         for key in expected:
             _same_keys(written[key], fixture[key], path + (key,))
     elif isinstance(fixture, list):
@@ -174,3 +176,26 @@ def test_manifest_carries_the_layer_and_its_lock(tmp_path):
     assert main(["build", str(magnet), "--print-ready"]) == 0
     profile = _manifest(magnet)["profile"]
     assert profile["layer_mm"] == 0.2 and any("magnet" in r for r in profile["layer_locked"])
+
+
+def test_part_manifest_names_its_role_map(tmp_path):
+    folder = _part(tmp_path)
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    m = _manifest(folder)
+    assert m["schema"] == 1 and m["roles"] == "tiny.roles.json"
+    roles = json.loads((folder / "out" / "tiny.roles.json").read_text(encoding="utf-8"))
+    assert roles["file"] == m["file"] and roles["file_sha256"] == m["file_sha256"]
+
+
+def test_build_manifest_roles_key_is_optional(tmp_path):
+    from cadlib.checks import Report
+    from cadlib.config import load_profile
+    from cadlib.manifest import build_manifest, checks_summary
+
+    f = tmp_path / "p.3mf"
+    f.write_bytes(b"3mf-bytes")
+    kw = dict(kind="part", name="p", file=f, print_ready=True, model_path=f, overrides={},
+              profile=load_profile(), plates=[], checks=checks_summary(Report()), estimate_g=1.0,
+              hints={}, original_sha256=None)
+    assert "roles" not in build_manifest(**kw)
+    assert build_manifest(**kw, roles="p.roles.json")["roles"] == "p.roles.json"
