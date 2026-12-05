@@ -62,3 +62,17 @@ def test_new_part_from_template(tmp_path, monkeypatch, capsys):
     assert main(["new", "part", "Крюк"]) == 2            # an invalid name
     out = capsys.readouterr().out
     assert "already exists" in out and "lowercase Latin letters" in out
+
+
+def test_make_part_does_not_hold_the_face_mesh(tmp_path, capsys):
+    """The per-face mesh is let go right after export: checks and FEA run with one mesh in memory."""
+    import argparse
+
+    from build123d import Box, Pos
+
+    from cadlib.config import load_profile
+
+    files, mesh, _, _ = cad._make_part(argparse.Namespace(print_ready=False), load_profile(), tmp_path, "box",
+                                       Pos(0, 0, 5) * Box(10, 10, 10), ("stl", "3mf"), 1, None)
+    assert files.face_mesh is None
+    assert len(mesh.faces) > 0

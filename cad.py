@@ -471,6 +471,7 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
         files = export_mesh(result, out_dir, name, formats)
     else:
         files = export_all(result, out_dir, name, formats)
+        files.face_mesh = None  # not held through checks and FEA: the role map will take it here
 
     print(f"== {name} ({profile.printer}, nozzle {profile.nozzle_mm:g}, {profile.material})")
     for fmt, path in files.items():
