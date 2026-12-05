@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import math
-import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import trimesh
-from build123d import Shape, export_step, export_stl
+from build123d import Shape, export_step
+
+if TYPE_CHECKING:
+    from .facemesh import FaceMesh
 
 DEFAULT_FORMATS = ("step", "stl", "3mf")
 MESH_FORMATS = ("stl", "3mf")  # STEP can't come from a mesh, only from B-rep
@@ -17,13 +20,25 @@ LINEAR_TOL_MM = 0.02
 ANGULAR_TOL_RAD = 0.1
 
 
+class Exported(dict):
+    """{format: path} as written, plus the per-face mesh the STL and 3MF came from (None without either)."""
+
+    face_mesh: "FaceMesh | None" = None
+
+
 def export_all(
     shape: Shape,
     out_dir: Path,
     name: str,
     formats: tuple[str, ...] = DEFAULT_FORMATS,
-) -> dict[str, Path]:
-    """Writes out_dir/name.<ext>, returns {format: path}. The mesh is tessellated once for STL and 3MF."""
+) -> Exported:
+    """Writes out_dir/name.<ext>, returns {format: path} with `.face_mesh`.
+
+    The shape is tessellated once, face by face, and both STL and 3MF are written from that mesh, so they
+    match each other and the face index of every triangle (`face_mesh.face`).
+    """
+    from .facemesh import drop_degenerate, tessellate
+
     unknown = set(formats) - set(DEFAULT_FORMATS)
     if unknown:
         raise ValueError(f"unknown format: {', '.join(sorted(unknown))}")
@@ -33,33 +48,13 @@ def export_all(
         path = out_dir / f"{name}.step"
         export_step(shape, path)
         written["step"] = path
+    fm = None
     if "stl" in formats or "3mf" in formats:
-        # OCCT writes the STL itself (fast); the 3MF is made from that same STL so the meshes match.
-        stl = out_dir / f"{name}.stl"
-        export_stl(shape, stl, tolerance=LINEAR_TOL_MM, angular_tolerance=ANGULAR_TOL_RAD)
-        mesh = trimesh.load(stl, force="mesh")
-        if drop_degenerate(mesh):
-            mesh.export(stl, file_type="stl")
-        if "3mf" in formats:
-            written |= export_mesh(mesh, out_dir, name, ("3mf",))
-        if "stl" in formats:
-            written["stl"] = stl
-        else:
-            stl.unlink()
-    return {fmt: written[fmt] for fmt in formats}
-
-
-def drop_degenerate(mesh: trimesh.Trimesh) -> bool:
-    """OCCT tessellates sphere poles and roundings with zero-area triangles: drop them in place.
-
-    Otherwise the mesh looks open and falls apart into "bodies". True if anything was dropped.
-    """
-    keep = mesh.nondegenerate_faces()
-    if keep.all():
-        return False
-    mesh.update_faces(keep)
-    mesh.remove_unreferenced_vertices()
-    return True
+        fm = drop_degenerate(tessellate(shape))
+        written |= export_mesh(fm.mesh, out_dir, name, tuple(f for f in MESH_FORMATS if f in formats))
+    result = Exported({fmt: written[fmt] for fmt in formats})
+    result.face_mesh = fm
+    return result
 
 
 def export_mesh(
@@ -260,10 +255,7 @@ def _chunks(rows):
 
 
 def shape_to_mesh(shape: Shape) -> trimesh.Trimesh:
-    """Tessellate B-rep into trimesh at export precision (through a temporary STL: faster than through Python)."""
-    with tempfile.TemporaryDirectory() as tmp:
-        stl = Path(tmp) / "shape.stl"
-        export_stl(shape, stl, tolerance=LINEAR_TOL_MM, angular_tolerance=ANGULAR_TOL_RAD)
-        mesh = trimesh.load(stl, force="mesh", process=True)
-    drop_degenerate(mesh)
-    return mesh
+    """Tessellate B-rep into trimesh at export precision, the same mesh `export_all` writes."""
+    from .facemesh import drop_degenerate, tessellate
+
+    return drop_degenerate(tessellate(shape)).mesh
