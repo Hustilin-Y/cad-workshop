@@ -37,17 +37,18 @@ inner_wall_line_mm = 0.82
 [tolerances]           # starting values for a 0.4 nozzle and PLA, refined by calibration
 hole_clearance_mm = 0.3      # added to the diameter of a hole for a shaft/screw; hole coupon 2026-12-01 (M3 screw, PLA): .10 and .20 the screw threads in, .30 slides through
 press_fit_mm = 0.1           # press coupon 2026-12-02 (PLA, d8): .05 very tight, .10 in with force and holds; holes and pins alike
-slide_fit_mm = 0.15          # slide coupon 2026-12-02 (PLA, d8): .15, the coupon's smallest, already slides freely
+slide_fit_mm = 0.25          # slide coupon 2026-12-05 (ELEGOO PLA grey, d8): .25 slides freely; 2026-12-02 in ruby red read .15. The seam on round pins is the main spread
 # A real (metal) shaft in a printed bore is another pair than a printed pin in a printed hole: the metal
 # does not give, and a printed hole comes out under size while a printed pin keeps close to nominal.
 shaft_press_mm = 0.05        # a real shaft pressed into a printed bore (cadlib.shafts.bore, a knob); UNVERIFIED: copied from press_fit_mm until the shaft coupon
 shaft_slide_mm = 0.3         # a real shaft sliding in a printed bore (a hub with a set screw); UNVERIFIED: copied from slide_fit_mm until the shaft coupon
 magnet_fit_mm = 0.05         # on a disc magnet's nominal Ø for its pocket (cadlib.magnets); magnet coupon 2026-11-28: 6x2 in PETG tight at 0.05, ideal at 0.10, minus PETG's 0.05
-thread_clearance_mm = 0.2    # on the major Ø of a printed nut; thread coupon M8 2026-12-02 (PLA, printable profile): .20, the coupon's smallest, turns by hand all the way with a tiny play
+thread_clearance_mm = 0.3    # on the major Ø of a printed nut; thread coupon M8 2026-12-05 (ELEGOO PLA grey): .25 comfortable, .30 about ideal; 2026-12-02 in ruby red read .20
 watertight_lines = 4         # wall lines (perimeters, an even count) of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it
 gridfinity_joint_mm = 0.1    # per joint between Gridfinity plate pieces laid in a drawer (printed pieces come out a little over size)
 print_in_place_gap_mm = 0.2  # between parts printed together that must move (cadlib.mechanisms); hinge series 2026-12-02, PLA at 0.16 layers: .15 freed after a first push, .20 ideal, .25 a little loose, .30 and .40 loose
 detent_depth_mm = 0.75       # a swivel detent's notch depth (cadlib.detent); detent coupon 2026-12-03 (PLA grey): .45 stiff, .60 .75 .90 click after a first break-in turn, 1.05 jams
+bayonet_lock_gap_mm = 0.2    # the model's clearance over a bayonet lug at the end of its wedge (cadlib.bayonet); test plate 2026-12-06 (ELEGOO PLA grey, d30): .10 and .15 jam on the way, .20 closes tight with no play. The print closes it: the roof's 45° underside sags
 
 # Per-plastic additions to the tolerances (added to [tolerances]) and hints.
 [materials.PLA]

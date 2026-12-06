@@ -594,7 +594,7 @@ FEATURES: dict[str, Feature] = {
     "shaft": Feature((0.0, 0.45, 0.05), "shaft_press_mm", _shaft, ("size",)),
     "snap": Feature((1.0, 4.0, 0.5), "", _snap),
     "friction": Feature((10.0, 35.0, 2.5), "", _friction),
-    "detent": Feature((0.45, 1.05, 0.15), "", _detent),   # from the least bite snaps allows at a 0.15 slide fit
+    "detent": Feature((0.60, 1.05, 0.15), "", _detent),   # from just over the least bite snaps allows at a 0.25 slide fit
     "pilot": Feature((2.4, 3.0, 0.1), "", _pilot, ("size",)),
 }
 

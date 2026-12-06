@@ -49,3 +49,13 @@ def test_finger_groove_is_a_dish_below_the_face_without_undercut():
     assert (lid - g).is_valid
     with pytest.raises(ValueError, match="undercut"):
         grip.finger_groove(30, P, width=4, depth=2)
+
+
+def test_fluted_knob_rounds_the_land_edges():
+    knob = grip.fluted_knob(30.0, 12.0, P)
+    assert knob.is_valid and len(knob.solids()) == 1
+    sharp = Pos(0, 0, 6) * Cylinder(15, 12) - Pos(0, 0, 12) * grip.flutes(30, 12, P)
+    assert knob.volume < sharp.volume                         # the edges' corners are gone
+    assert knob.volume > 0.97 * sharp.volume                  # and only they
+    bb = knob.bounding_box()
+    assert bb.max.Z == pytest.approx(12.0) and bb.max.X <= 15.0 + 1e-3

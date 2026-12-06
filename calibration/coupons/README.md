@@ -59,6 +59,19 @@ uv run cad.py coupon bend --material petg --series B
   first break-in turn (it yields a little, then turns easier). .45 stiff, .60 .75 .90 click, 1.05 jams
   even after break-in. The rotors' slide-fit bore needed silicone grease to turn on the printed pin, so
   the coupon's bore now takes the print-in-place gap. New `detent_depth_mm` = 0.75, the middle.
+- 2026-12-05, `slide` (d 8, .05-.40) and `thread --size M8` (.10-.40), PLA (ELEGOO grey): slide .25
+  slides freely; M8 .25 starts to turn comfortably, .30 about ideal. Both looser than the ruby red
+  coupons of 2026-12-02 (.15 and .20): the spool matters, not only the plastic. `slide_fit_mm`
+  0.15 → 0.25, `thread_clearance_mm` 0.20 → 0.30, the looser reading (a loose fit rarely breaks a
+  part, a tight one does). The seam on round pins stands proud and is the main source of spread.
+
+- 2026-12-05/06, bayonet test plates (`cadlib.bayonet`, d 30 keyed), PLA (ELEGOO grey): v1 jammed (the
+  channel roof drooped onto the lugs); v2, its 45° roof turned the right way, turned but wobbled up and
+  down, had a little play round and unscrewed itself, the 0.3 mm detent bump never clicked. v3 wedges the
+  lug under a ramped ceiling, the lug's top at 45° like the roof: with no clearance left at the end in
+  the model, it jammed 6° into the turn at preloads 0, .1 and .2 alike, so the print is tighter than the
+  model. v4 left .10, .15 and .20 at the end: .10 and .15 jam on the way, .20 closes tight with no play.
+  New `bayonet_lock_gap_mm` = 0.20.
 
 ## Waiting
 
