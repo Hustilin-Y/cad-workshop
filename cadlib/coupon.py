@@ -60,6 +60,8 @@ class Feature:
     build: Callable[..., Coupon]
     options: tuple[str, ...] = ()          # the options this feature takes (d, h, size, series)
     stepped: bool = True                   # False: no value series, --from/--to/--step are refused
+    fit: bool = True                       # the labels are a clearance for a printer.toml fit key: the
+                                           # print manifest names them (a `fit` calibration block)
 
 
 def values(start: float, stop: float, step: float) -> list[float]:
@@ -485,11 +487,30 @@ FEATURES: dict[str, Feature] = {
     "slide": Feature((0.05, 0.4, 0.05), "slide_fit_mm", _pin_hole("slide"), ("d",)),   # 2026-12-02: .15 already free
     "magnet": Feature((0.0, 0.3, 0.05), "magnet_fit_mm", _magnet, ("d", "h", "size")),
     "thread": Feature((0.1, 0.4, 0.05), "thread_clearance_mm", _thread, ("size",)),   # 2026-12-02: .20 had a tiny play
-    "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
-    "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False),
+    "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak, fit=False),            # line counts
+    "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False, fit=False),
     "shaft": Feature((0.0, 0.45, 0.05), "shaft_press_mm", _shaft, ("size",)),
-    "snap": Feature((1.0, 4.0, 0.5), "", _snap),
+    "snap": Feature((1.0, 4.0, 0.5), "", _snap, fit=False),                           # strain in percent
 }
+
+
+def fit_features() -> list[str]:
+    """The features whose samples go into the print manifest as a `fit` calibration block."""
+    return [name for name, f in FEATURES.items() if f.stepped and f.fit and f.key]
+
+
+def series(feature: str, start: float | None = None, stop: float | None = None,
+           step: float | None = None) -> list[float]:
+    """The values a coupon steps through: the given range, else the feature's own."""
+    if feature not in FEATURES:
+        raise ValueError(f"no coupon {feature!r}, there are: {', '.join(FEATURES)}")
+    lo, hi, st = FEATURES[feature].defaults
+    return values(lo if start is None else start, hi if stop is None else stop, st if step is None else step)
+
+
+def samples(cs: list[float]) -> list[dict]:
+    """The `samples` of a fit coupon's calibration block: the printed label and the value of each."""
+    return [{"label": label_text(c), "value": c} for c in cs]
 
 
 def make(feature: str, p: Profile, *, start: float | None = None, stop: float | None = None,
@@ -500,8 +521,7 @@ def make(feature: str, p: Profile, *, start: float | None = None, stop: float | 
     f = FEATURES[feature]
     if not f.stepped and any(v is not None for v in (start, stop, step)):
         raise ValueError(f"the {feature} coupon has no value series: --from, --to and --step don't apply")
-    lo, hi, st = f.defaults
-    cs = values(lo if start is None else start, hi if stop is None else stop, st if step is None else step)
+    cs = series(feature, start, stop, step)
     opts = {k: v for k, v in opts.items() if v is not None}
     for name, value in opts.items():
         if name not in f.options:

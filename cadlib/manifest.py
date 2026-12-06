@@ -181,12 +181,14 @@ def build_manifest(
     hints: dict,
     original_sha256: str | None,
     layer_locked: list[str] | None = None,
+    calibration: dict | None = None,
 ) -> dict:
     """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
-    slicing side keeps `profile.layer_mm` when the list is not empty."""
+    slicing side keeps `profile.layer_mm` when the list is not empty. `calibration`: the block of
+    cadlib.calibration for a calibration print; the key is left out when None."""
     model_sha = _sha256(model_path)
     commit = _git_commit()
-    return {
+    manifest = {
         "schema": SCHEMA,
         "kind": kind,
         "name": name,
@@ -220,6 +222,9 @@ def build_manifest(
             "overrides": dict(overrides),
         },
     }
+    if calibration is not None:
+        manifest["calibration"] = calibration
+    return manifest
 
 
 def write_manifest(manifest: dict, path: Path) -> None:
