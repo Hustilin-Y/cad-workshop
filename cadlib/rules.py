@@ -7,7 +7,9 @@ The build applies them after the model's build(p) and before export, with the pa
   a vertical wall) against the elephant's foot. Not where the bed face meets a `mating` or `thread`
   face or a strip between a thread's turns (a fit is the owner's to change), and not where the other
   face already leans 45 deg or less from the bed (an existing chamfer, a rounding that runs out
-  tangent, a coplanar face). Each body of a part in several bodies gets its own.
+  tangent, a coplanar face). Each body of a part in several bodies gets its own. A part with more than
+  BED_CHAMFER_MAX_EDGES bed edges (a lattice or biomech skin) is left as it is and the report says so:
+  OCCT would take tens of seconds on it.
 - `teardrop`: a horizontal hole (a concave cylinder, its axis within HORIZONTAL_TOL_DEG of square to
   `down`, its faces spanning at least FULL_HOLE_SPAN_DEG round it, Ø up to `p.teardrop_max_d_mm`, not
   `thread`, not a `mating` hole with a `press` or `slide` fit: a roof would lower its grip, and those
@@ -59,6 +61,7 @@ RULE_NAMES = ("bed_chamfer", "teardrop", "sacrificial_bridge", "overhang_chamfer
 KEEP_SHARP_ROLES = ("mating", "thread")   # a bed edge next to a face with one of these roles keeps its shape
 KEEP_ROUND_FITS = ("press", "slide")      # a `mating` hole with one of these fits gets no teardrop roof (ruling P23)
 
+BED_CHAMFER_MAX_EDGES = 200    # more bed edges than this (a lattice or biomech skin) and the chamfer is skipped: OCCT takes ~30 s on 1000
 BED_CHAMFER_ANGLE_DEG = 45.0   # a bed edge whose other face leans this far from the bed or less needs no chamfer
 ROOF_ANGLE_DEG = 45.0          # a teardrop roof's flanks, from the vertical
 HORIZONTAL_TOL_DEG = 1.0       # a hole's axis this close to square to `down` counts as horizontal
@@ -232,6 +235,9 @@ def _bed_chamfer(shape: Shape, faces: list[Face], role: list[str], fm, d: np.nda
     sharp = f", {_count(kept, 'edge')} next to mating or thread faces left sharp" if kept else ""
     if total == 0:
         return shape, f"bed chamfer: no bed edge to chamfer{sharp}"
+    if total > BED_CHAMFER_MAX_EDGES:
+        return shape, (f"bed chamfer skipped: {total} bed edges, over the limit of {BED_CHAMFER_MAX_EDGES} "
+                       f"(RULES_OFF to silence){sharp}")
     done = 0
     with captured() as notes:   # bevel's notes on halved and refused edges go into the rule's line
         for k, edges in enumerate(per_solid):

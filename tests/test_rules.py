@@ -108,6 +108,13 @@ def test_refused_chamfer_keeps_geometry(profile, monkeypatch):
     assert out.volume == pytest.approx(4000) and any("skipped" in l for l in lines)
 
 
+def test_bed_chamfer_skipped_over_the_edge_cap(profile, monkeypatch):
+    monkeypatch.setattr(rules, "BED_CHAMFER_MAX_EDGES", 3)
+    out, lines = rules.apply_rules(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
+    assert out.volume == pytest.approx(4000)
+    assert "bed chamfer skipped: 4 bed edges, over the limit of 3 (RULES_OFF to silence)" in lines
+
+
 def test_rules_off(profile):
     part = Box(20, 20, 10)
     out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer", "teardrop"}))
