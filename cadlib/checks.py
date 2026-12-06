@@ -384,6 +384,7 @@ def overhang_fraction(mesh: trimesh.Trimesh, angle_deg: float = OVERHANG_DEG) ->
 
 EXPECTED_DELTA_REL_TOL = 0.01  # ±1% of the expected volume change (the spec's criterion)
 EXPECTED_DELTA_FLOOR_REL = 0.001  # but no less than 0.1% of the original's volume
+NO_EDIT_MM3 = 1e-3              # a remix whose volume moved less than this (and size and place not at all) is unedited
 
 
 def compare_to_original(
@@ -396,7 +397,8 @@ def compare_to_original(
     """Check 7: what the remix edit changed, and whether it touched anything else.
 
     rules_delta_mm3: the volume the build's geometry rules (cadlib.rules) changed on top of the model's
-    edit; the expected change is the model's own, so it is checked with that volume left out.
+    edit; "did the edit change anything?" and the expected change are about the model's own edit, so
+    both are checked with that volume left out.
     """
     v0, v1 = float(original.volume), float(result.volume)
     delta = v1 - v0
@@ -413,10 +415,12 @@ def compare_to_original(
         note += f"; moved by ({shift[0]:+.2f}, {shift[1]:+.2f}, {shift[2]:+.2f}) mm"
     report.add("7. Size vs original", "info", f"{dims} mm: {note}")
 
-    if abs(delta) < 1e-3 and not changed and not moved:
+    edit = delta - rules_delta_mm3
+    # the rules' change is a B-rep volume, `delta` a mesh one: allow a share of it for the tessellation
+    unchanged = NO_EDIT_MM3 + abs(rules_delta_mm3) * EXPECTED_DELTA_REL_TOL
+    if abs(edit) < unchanged and not changed and not moved:
         report.add("7. Edit", "warn", "the result equals the original: did the edit change anything?")
     if expected_delta_mm3 is not None:
-        edit = delta - rules_delta_mm3
         err = abs(edit - expected_delta_mm3)
         # With an expected zero (a move, a turn) 1% of zero is 0: allow a floor share of the original for tessellation noise.
         limit = max(abs(expected_delta_mm3) * EXPECTED_DELTA_REL_TOL, abs(v0) * EXPECTED_DELTA_FLOOR_REL)
