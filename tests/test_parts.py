@@ -32,7 +32,9 @@ def test_bracket_builds_with_expected_volume(capsys, repo_copy):
     model.write_bytes(model.read_bytes() + b'RULES_OFF = {"overhang_chamfer"}\n')
     assert main(["build", str(bracket)]) == 0
     out = capsys.readouterr().out
-    assert "FAIL" not in out and "WARN" not in out
+    # the bracket is a thin L: 174 of 200 layers under 200 mm2, so "Small layers" is the one right warning
+    warns = [line for line in out.splitlines() if "[WARN]" in line]
+    assert "FAIL" not in out and len(warns) == 1 and "Small layers" in warns[0]
 
     module = cad.load_model(bracket)
     from cadlib.config import load_profile

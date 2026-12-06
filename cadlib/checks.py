@@ -34,6 +34,12 @@ ISLAND_PROBE_MM = 0.05      # slices just above and below an island candidate
 ISLAND_MERGE_MM = 1.0       # an island that joins the part within 1 mm (5 layers of 0.2) prints like an overhang
 MAX_ISLAND_CANDIDATES = 50  # organic shapes give hundreds of tiny minima; the largest are checked
 
+# Print-quality warnings (never fail): layers with a small section and tall thin walls.
+SMALL_LAYER_AREA_MM2 = 200.0  # a layer under this area is slowed by the slicer for cooling
+SMALL_LAYER_SHARE = 0.25      # warn when more than this share of the layers is small
+THIN_OFFSET_NOZZLES = 1.5     # a region that vanishes under offset(-1.5 nozzle) is thinner than 3 nozzle widths
+TALL_THIN_RATIO = 10.0        # warn when thin regions stack over this many times 3 nozzle widths
+
 AXIS_NAMES = {"+x": (1, 0, 0), "-x": (-1, 0, 0), "+y": (0, 1, 0), "-y": (0, -1, 0), "+z": (0, 0, 1), "-z": (0, 0, -1)}
 
 
@@ -94,11 +100,13 @@ def check_mesh(
     _check_fits_bed(printed, profile, report)
     _check_units(mesh, report)
     _check_base(printed, report)
-    _check_support(printed, report)
+    solid = _SharedSolid(printed)
+    _check_support(printed, report, solid)
     _check_ceilings(printed, profile, report)
     _check_overhangs(printed, report)
     _check_round_ceilings(printed, report)
     _check_open_shell(printed, report)
+    _check_layer_quality(printed, profile, report, solid)
     return report
 
 
@@ -237,7 +245,27 @@ def _check_base(mesh: trimesh.Trimesh, report: Report) -> None:
                    data={"area_mm2": area, "share": share})
 
 
-def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
+class _SharedSolid:
+    """The printed mesh as one manifold, built on first use and shared by the checks that slice it."""
+
+    def __init__(self, mesh: trimesh.Trimesh) -> None:
+        self._mesh = mesh
+        self._solid = None
+        self._failed = False
+
+    def get(self):
+        """The manifold, or None for an open mesh (check 1 has failed already)."""
+        if self._solid is None and not self._failed:
+            from .mesh import to_manifold
+
+            try:
+                self._solid = to_manifold(self._mesh)
+            except ValueError:
+                self._failed = True
+        return self._solid
+
+
+def _check_support(mesh: trimesh.Trimesh, report: Report, solid: _SharedSolid | None = None) -> None:
     """Bodies that don't touch the bed, and islands: places where printing starts in the air."""
     floating = floating_bodies(mesh)
     if floating:
@@ -248,7 +276,7 @@ def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
             f"{len(floating)} of the bodies don't touch the bed (bottom at {where} mm): they print only on supports",
             data={"count": len(floating)},
         )
-    islands, healed, checked, total = find_islands(mesh)
+    islands, healed, checked, total = find_islands(mesh, solid)
     notes = []
     if healed:
         notes.append(f"small islands that join the part within {ISLAND_MERGE_MM:g} mm: {healed}")
@@ -276,7 +304,7 @@ def floating_bodies(mesh: trimesh.Trimesh) -> list[float]:
     return [h for h in lows if h > BASE_Z_TOL_MM]
 
 
-def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]], int, int, int]:
+def find_islands(mesh: trimesh.Trimesh, shared: _SharedSolid | None = None) -> tuple[list[tuple[float, float, float]], int, int, int]:
     """Islands as a slicer sees them: a contour of a layer that doesn't rest on the layer below.
 
     Candidates are the mesh's "low plateaus": connected areas of one height with no lower neighbour
@@ -286,12 +314,11 @@ def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]
     Bodies above the bed don't count (they get their own warning). An island that joins the
     supported part of the layer within ISLAND_MERGE_MM (a lip under a chin, a logo detail in a
     niche) prints like an overhang: those are only counted.
+    `shared` lets the caller slice one manifold for several checks.
     Returns ([(x, y, height above the bed)], joined, candidates checked, candidates in all).
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
-
-    from .mesh import to_manifold
 
     z = mesh.vertices[:, 2]
     z_min = float(z.min())
@@ -322,9 +349,8 @@ def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]
     if not total:
         return [], 0, 0, 0
     candidates = candidates[np.argsort(facing[candidates])][:MAX_ISLAND_CANDIDATES]  # largest first
-    try:
-        solid = to_manifold(mesh)
-    except ValueError:
+    solid = (shared or _SharedSolid(mesh)).get()
+    if solid is None:
         return [], 0, 0, total  # an open mesh: check 1 has failed already
 
     import manifold3d
@@ -359,6 +385,67 @@ def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]
         islands.append((float(xy[0]), float(xy[1]), h - z_min))
     islands.sort(key=lambda item: item[2])
     return islands, healed, len(candidates), total
+
+
+def layer_sections(solid, z_min: float, height: float, layer_mm: float, thin_r: float) -> tuple[np.ndarray, np.ndarray]:
+    """Per layer (sliced at its middle): the section area and whether a region of it is thin.
+
+    A region is thin when it vanishes under offset(-thin_r). Both come back as numpy arrays; the
+    sections themselves are dropped layer by layer.
+    """
+    import manifold3d
+
+    join = manifold3d.JoinType.Miter
+    count = max(1, int(np.ceil(height / layer_mm - 1e-9)))
+    area = np.zeros(count)
+    thin = np.zeros(count, bool)
+    for k in range(count):
+        section = solid.slice(z_min + (k + 0.5) * layer_mm)
+        if section.is_empty():
+            continue
+        area[k] = section.area()
+        thin[k] = any(part.offset(-thin_r, join).is_empty() for part in section.decompose())
+    return area, thin
+
+
+def _check_layer_quality(mesh: trimesh.Trimesh, profile: Profile, report: Report, shared: _SharedSolid) -> None:
+    """Two warnings on the section by layer: many small layers, and tall thin walls."""
+    solid = shared.get()
+    if solid is None:
+        return
+    z_min = float(mesh.bounds[0][2])
+    height = float(mesh.bounds[1][2]) - z_min
+    layer = profile.layer_mm
+    area, thin = layer_sections(solid, z_min, height, layer, THIN_OFFSET_NOZZLES * profile.nozzle_mm)
+    small = int(np.count_nonzero(area < SMALL_LAYER_AREA_MM2))
+    if small > SMALL_LAYER_SHARE * len(area):
+        report.add(
+            "Small layers",
+            "warn",
+            f"{small} of {len(area)} layers are under {SMALL_LAYER_AREA_MM2:g} mm2: the slicer slows them for "
+            "cooling and the wall may band; print several copies or add a sacrificial tower",
+            id="small_layers",
+            data={"small": small, "layers": len(area)},
+        )
+    limit = TALL_THIN_RATIO * 3 * profile.nozzle_mm
+    best, start = (0, 0), 0
+    for k in range(len(thin) + 1):
+        if k < len(thin) and thin[k]:
+            continue
+        if k - start > best[1] - best[0]:
+            best = (start, k)
+        start = k + 1
+    run = (best[1] - best[0]) * layer
+    if run > limit:
+        z0, z1 = best[0] * layer, best[1] * layer
+        report.add(
+            "Thin walls",
+            "warn",
+            f"walls thinner than {3 * profile.nozzle_mm:g} mm stand {run:.1f} mm tall (Z {z0:.1f} to {z1:.1f} mm): "
+            "they wobble while printing and may break; thicken them or print them lying down",
+            id="thin_walls",
+            data={"height_mm": round(run, 2), "z_mm": [round(z0, 2), round(z1, 2)]},
+        )
 
 
 def _floating_vertex_mask(mesh: trimesh.Trimesh) -> np.ndarray:

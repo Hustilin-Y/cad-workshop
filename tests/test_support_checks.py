@@ -88,7 +88,9 @@ def test_build_uses_print_down_and_check_rejects_bad_side(tmp_path, capsys):
     )
     assert main(["build", str(folder)]) == 0
     out = capsys.readouterr().out
-    assert "WARN" not in out and "+Z on the bed" in out
+    warns = [line for line in out.splitlines() if "[WARN]" in line]
+    # the 6 x 6 stem is 100 of 125 layers under 200 mm2: the new warning is right for this part
+    assert len(warns) == 1 and "Small layers" in warns[0] and "+Z on the bed" in out
 
     stl = folder / "out" / "shroom.stl"
     assert main(["check", str(stl)]) == 0
