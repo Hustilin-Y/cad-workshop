@@ -123,7 +123,7 @@ def test_new_remix_step_flow(workshop, capsys):
     text = text.replace(
         "    return body\n",
         "    body -= Pos(10, 10, 6) * f.clearance_hole('M3', 6, p)\n    return body\n",
-    )
+    ) + "RULES_OFF = {'bed_chamfer', 'teardrop'}\n"   # the edit alone: no bed chamfer on the plate
     (folder / "remix.py").write_text(text, encoding="utf-8")
     capsys.readouterr()
     assert main(["build", str(folder)]) == 0

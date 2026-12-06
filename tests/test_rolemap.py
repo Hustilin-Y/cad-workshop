@@ -16,6 +16,7 @@ from cadlib.rolemap import in_role_order, write_role_map, zones
 
 P = load_profile()
 HOLE_D = fasteners.clearance_d("M3", P)
+NO_RULES = "RULES_OFF = {'bed_chamfer', 'teardrop'}\n"   # the geometry rules (cadlib.rules) move the areas checked
 
 HOLE_PART = (
     "from build123d import Box, Pos\n"
@@ -60,7 +61,7 @@ def _ranges_cover(rmap: dict) -> None:
 
 
 def test_print_ready_part_writes_matching_role_map(tmp_path, capsys):
-    folder = _folder(tmp_path, HOLE_PART.format(extra="PRINT_DOWN = (0, 0, -1)\n"))
+    folder = _folder(tmp_path, HOLE_PART.format(extra=f"PRINT_DOWN = (0, 0, -1)\n{NO_RULES}"))
     assert cad.main(["build", str(folder), "--print-ready"]) == 0
     out = folder / "out"
     rmap = _roles(folder)
@@ -85,7 +86,7 @@ def test_print_ready_part_writes_matching_role_map(tmp_path, capsys):
 
 
 def test_turned_part_role_map_matches_turned_3mf(tmp_path):
-    folder = _folder(tmp_path, HOLE_PART.format(extra="PRINT_DOWN = (1, 0, 0)\n"))
+    folder = _folder(tmp_path, HOLE_PART.format(extra=f"PRINT_DOWN = (1, 0, 0)\n{NO_RULES}"))
     assert cad.main(["build", str(folder), "--print-ready"]) == 0
     rmap = _roles(folder)
     mesh = load_mesh(folder / "out/part.3mf")

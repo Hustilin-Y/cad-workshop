@@ -401,6 +401,7 @@ def _build(args, module) -> int:
         raise UserError(str(e)) from e
     service = _service(module)
     declared = _loads(module)
+    rules_off = _rules_off(module)
 
     from cadlib import roles
     from cadlib.layers import drain_locks
@@ -420,12 +421,13 @@ def _build(args, module) -> int:
             raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
                             "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
-                             section, hints, result, t0, service, locks)
+                             section, hints, result, t0, service, locks, marks, rules_off)
+    result, rule_lines, rules_delta = _apply_rules(result, marks, profile, print_down, rules_off)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
-                                                 expected_bodies, print_down, marks=marks)
+                                                 expected_bodies, print_down, marks=marks, rule_lines=rule_lines)
     del marks   # they hold faces of the part: not needed past the role map
     corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
-                                   source, source_hash)
+                                   source, source_hash, rules_delta)
     if getattr(args, "fea", False):
         _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
     _add_layer_lock(report, locks, profile)
@@ -458,6 +460,40 @@ def _build(args, module) -> int:
 
 
 MESH_CHECK_IDS = frozenset({"mesh", "volume", "bodies", "cavities"})   # the file's own mesh, not its placement
+MESH_PART_RULES = "geometry rules: mesh part, skipped"
+
+
+def _rules_off(module, where: str = "") -> frozenset[str]:
+    """The model's RULES_OFF, checked against cadlib.rules.RULE_NAMES."""
+    from cadlib.rules import validate_off
+
+    try:
+        return validate_off(getattr(module, "RULES_OFF", None))
+    except ValueError as e:
+        raise UserError(f"{where}{e}") from e
+
+
+def _apply_rules(result, marks, profile, print_down, off) -> tuple[object, list[str], float]:
+    """The part compiler's geometry rules (cadlib.rules) on a B-rep body, lying on PRINT_DOWN as the
+    role map has it → (body, the report lines, the volume the rules changed in mm³). A mesh body
+    comes back as it is.
+
+    The topology key and the frozen topology.npz are made inside build(p), before the rules: a rule
+    never invalidates them.
+    """
+    import trimesh
+
+    from cadlib.checks import down_vector
+    from cadlib.rules import apply_rules
+
+    if isinstance(result, trimesh.Trimesh):
+        return result, [MESH_PART_RULES], 0.0
+    down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
+    ruled, lines = apply_rules(result, down, marks, profile, off)
+    delta = 0.0 if ruled is result else ruled.volume - result.volume
+    return ruled, lines, delta
+
+
 NO_ROLE_MAP = "no role map (face roles cover single parts only)"
 
 
@@ -470,8 +506,11 @@ def _add_notes(report, notes) -> None:
             report.add("Style", n.level, f"{n.tool}: {n.message}")
 
 
-def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down, marks=None):
+def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down, marks=None,
+               rule_lines=()):
     """Export one body, turn it for --print-ready, check it; → (files, mesh, plate mesh, report).
+
+    `rule_lines`: what the geometry rules did (`_apply_rules`), as the report's "Rules" lines.
 
     `marks` (cadlib.roles, a part built whole; None for a piece): a --print-ready build writes the 3MF
     from the per-face mesh in role order, turned as printed, and its role map `<name>.roles.json`
@@ -524,6 +563,8 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
             print(f"  print-ready: STL/3MF turned with {label_for(down_vector(print_down))} on the bed; STEP as designed")
     report = check_mesh(mesh, profile, expected_bodies, print_down)
     _add_notes(report, drain())
+    for line in rule_lines:
+        report.add("Rules", "info", line)
     for level, message, data in role_lines:
         report.add("Roles", level, message, id="roles" if data is not None else None, data=data)
     if "3mf" in files and "stl" in files:
@@ -578,9 +619,10 @@ def _role_map(profile, name, result, fm, marks, path_3mf: Path, print_down) -> t
 
 
 def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down, section,
-                  hints, pieces, t0, service=None, locks=()) -> int:
+                  hints, pieces, t0, service=None, locks=(), marks=(), rules_off=frozenset()) -> int:
     """A part in several pieces: each piece built and checked as its own part (<name>-<piece>.*),
-    then <name>.3mf with a plate per copy and, for --print-ready, its manifest."""
+    then <name>.3mf with a plate per copy and, for --print-ready, its manifest. The geometry rules
+    run on each B-rep piece, with all the model's marks."""
     from cadlib.estimate import estimate
     from cadlib.export import write_plates_3mf
     from cadlib.orient import print_ready
@@ -598,8 +640,9 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     plates, plate_parts, failed = [], [], []
     for piece, body, count in pieces:
         pname = f"{name}-{piece}"
+        body, rule_lines, _ = _apply_rules(body, list(marks), profile, print_down, rules_off)
         _, mesh, plate_mesh, report = _make_part(args, profile, out_dir, pname, body, formats,
-                                                 expected_bodies, print_down)
+                                                 expected_bodies, print_down, rule_lines=rule_lines)
         if print_down is not None and plate_mesh is mesh:
             plate_mesh = print_ready(mesh, print_down)
         _add_service(report, service, hints, profile)
@@ -649,13 +692,14 @@ def _source(module, folder: Path, where: str = "") -> tuple[Path | None, str | N
 
 
 def _part_checks(report, module, folder: Path, mesh, profile, print_down, hints, service, declared,
-                 source: Path | None, source_hash: str | None) -> tuple[list, float]:
+                 source: Path | None, source_hash: str | None, rules_delta: float = 0.0) -> tuple[list, float]:
     """The checks `build` and `kit` both add after the mesh checks: service environment, the beam
-    estimate from LOADS, and for a remix its untouched original and the volume change against it."""
+    estimate from LOADS, and for a remix its untouched original and the volume change against it
+    (`rules_delta`: the volume the geometry rules changed, not part of the model's own edit)."""
     _add_service(report, service, hints, profile)
     corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
     if source:
-        _check_source(folder, source, source_hash, mesh, module, report)
+        _check_source(folder, source, source_hash, mesh, module, report, rules_delta)
     return corners, raised
 
 
@@ -847,8 +891,11 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
 
-def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, module, report) -> None:
-    """The original is untouched (hash before/after the build and the one in SOURCE.md) + check 7."""
+def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, module, report,
+                  rules_delta: float = 0.0) -> None:
+    """The original is untouched (hash before/after the build and the one in SOURCE.md) + check 7.
+
+    EXPECTED_VOLUME_DELTA is the model's own edit: the geometry rules' `rules_delta` is left out of it."""
     from cadlib.checks import compare_to_original
     from cadlib.meshio import load_mesh
 
@@ -859,7 +906,8 @@ def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, mod
         report.add("Original", "fail", f"the hash of {source.name} differs from SOURCE.md: the source was replaced or changed")
     elif recorded:
         report.add("Original", "ok", f"{source.name} unchanged (SHA-256 matches SOURCE.md)")
-    compare_to_original(load_mesh(source), result_mesh, report, getattr(module, "EXPECTED_VOLUME_DELTA", None))
+    compare_to_original(load_mesh(source), result_mesh, report, getattr(module, "EXPECTED_VOLUME_DELTA", None),
+                        rules_delta_mm3=rules_delta)
 
 
 def _recorded_hash(source_md: Path) -> str | None:
@@ -1284,6 +1332,7 @@ def cmd_kit(args) -> int:
                 raise UserError(f"{_rel(path)}: {e}") from e
             service = _service(module, f"{_rel(path)}: ")
             declared = _loads(module, f"{_rel(path)}: ")
+            rules_off = _rules_off(module, f"{_rel(path)}: ")
             source, source_hash = _source(module, path, f"{_rel(path)}: ")
             try:
                 reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), f"{_rel(path)}: ")
@@ -1299,12 +1348,19 @@ def cmd_kit(args) -> int:
             roles.drain()
             result = run_model(module, profile)
             locks = drain_locks()
-            roles.drain()   # a kit gets no role map: its parts' marks are let go
-            mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
+            marks = roles.drain()   # a kit gets no role map: its parts' marks serve the rules only
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
+            if isinstance(result, list):
+                raise UserError(f"{_rel(path)}: a part in pieces cannot go into a kit: list its pieces as parts")
+            result, rule_lines, rules_delta = _apply_rules(result, marks, profile, down, rules_off)
+            del marks
+            mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
             _add_notes(report, drain())
-            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash)
+            for line in rule_lines:
+                report.add("Rules", "info", line)
+            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash,
+                         rules_delta)
             _add_layer_lock(report, locks, profile)
             built[path] = {
                 "name": getattr(module, "NAME", path.name),

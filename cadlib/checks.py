@@ -391,8 +391,13 @@ def compare_to_original(
     result: trimesh.Trimesh,
     report: Report,
     expected_delta_mm3: float | None = None,
+    rules_delta_mm3: float = 0.0,
 ) -> None:
-    """Check 7: what the remix edit changed, and whether it touched anything else."""
+    """Check 7: what the remix edit changed, and whether it touched anything else.
+
+    rules_delta_mm3: the volume the build's geometry rules (cadlib.rules) changed on top of the model's
+    edit; the expected change is the model's own, so it is checked with that volume left out.
+    """
     v0, v1 = float(original.volume), float(result.volume)
     delta = v1 - v0
     pct = delta / v0 * 100 if v0 else float("nan")
@@ -411,14 +416,16 @@ def compare_to_original(
     if abs(delta) < 1e-3 and not changed and not moved:
         report.add("7. Edit", "warn", "the result equals the original: did the edit change anything?")
     if expected_delta_mm3 is not None:
-        err = abs(delta - expected_delta_mm3)
+        edit = delta - rules_delta_mm3
+        err = abs(edit - expected_delta_mm3)
         # With an expected zero (a move, a turn) 1% of zero is 0: allow a floor share of the original for tessellation noise.
         limit = max(abs(expected_delta_mm3) * EXPECTED_DELTA_REL_TOL, abs(v0) * EXPECTED_DELTA_FLOOR_REL)
         level = "ok" if err <= limit else "warn"
+        rules = f", the geometry rules' {rules_delta_mm3:+.1f} mm³ left out" if rules_delta_mm3 else ""
         report.add(
             "7. Expected change",
             level,
-            f"expected {expected_delta_mm3:+.1f} mm³, got {delta:+.1f} (off by {err:.1f}, tolerance ±{limit:.1f})",
+            f"expected {expected_delta_mm3:+.1f} mm³, got {edit:+.1f}{rules} (off by {err:.1f}, tolerance ±{limit:.1f})",
         )
 
 

@@ -227,5 +227,7 @@ tolerance = 0.15            # the sized safety may miss the target by this share
 rounds = 4                  # sizing runs at most
 sag_share = 0.01            # the most a load's point may sag, as a share of its lever (L/100, the owner's choice 2026-12-01); 0 = strength only
 
-[rules]                     # face roles and the part compiler's geometry rules (cadlib.rolemap)
+[rules]                     # face roles and the part compiler's geometry rules (cadlib.rolemap, cadlib.rules)
 zone_margin_mm = 3.0        # a mating or thread face group's reinforce zone in the role map: its bounding box grown by this
+bed_chamfer_mm = 0.4        # bed_chamfer rule: a chamfer on the bed faces' edges against the elephant's foot (not next to mating or thread faces)
+teardrop_max_d_mm = 20.0    # teardrop rule: horizontal holes up to this diameter get a 45 deg roof (larger ones are left to the slicer)

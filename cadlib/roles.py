@@ -235,10 +235,13 @@ def restore(marks: Iterable[Mark]) -> None:
     _marks.extend(marks)
 
 
-def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[float, float, float]) -> RoleMap:
+def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[float, float, float],
+             *, find_hidden: bool = True) -> RoleMap:
     """One role per face of `shape` (or per region of a mesh part, `shape` None), the part lying on `down`.
 
     A mesh part takes only overrides (by position, on its regions) and the automatic rules.
+    `find_hidden=False` skips the hidden-face rays (the costly part): the faces they would find stay
+    `cosmetic`, for a caller that needs only the marked roles and the bed (the geometry rules).
     """
     d = np.asarray(down, dtype=float)
     d = d / np.linalg.norm(d)
@@ -277,7 +280,7 @@ def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[f
     for i in np.flatnonzero(bed):
         role[i], reason[i] = "bed", "auto:bed"
     free &= ~bed
-    hidden = _hidden_faces(fm, groups, free & (area > 0))
+    hidden = _hidden_faces(fm, groups, free & (area > 0)) if find_hidden else np.zeros(n, dtype=bool)
     for i in range(n):
         if role[i] is None:
             role[i], reason[i] = ("hidden", "auto:hidden") if hidden[i] else ("cosmetic", "auto:cosmetic")

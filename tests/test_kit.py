@@ -116,7 +116,8 @@ def _kit_manifest(folder):
 
 
 def test_kit_writes_manifest_per_plate(tmp_path):
-    first = _kit(tmp_path, [[(".", 1)], [("../two", 1)]], {"one": (20, ""), "two": (30, "")})
+    as_drawn = "RULES_OFF = {'bed_chamfer', 'teardrop'}\n"      # the volumes as drawn: no bed chamfer
+    first = _kit(tmp_path, [[(".", 1)], [("../two", 1)]], {"one": (20, as_drawn), "two": (30, as_drawn)})
     assert main(["kit", str(first)]) == 0
     m = _kit_manifest(first)
     assert m["kind"] == "kit" and m["name"] == "demo" and m["file"] == "demo.3mf"

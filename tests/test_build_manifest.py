@@ -34,7 +34,7 @@ def _manifest(folder: Path) -> dict:
 
 
 def test_print_ready_build_writes_manifest(tmp_path, capsys):
-    folder = _part(tmp_path)
+    folder = _part(tmp_path, "RULES_OFF = {'bed_chamfer', 'teardrop'}\n")   # the volume as drawn: no bed chamfer
     assert main(["build", str(folder), "--print-ready"]) == 0
     assert "JSON" in capsys.readouterr().out
     m = _manifest(folder)
