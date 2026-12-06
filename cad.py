@@ -514,10 +514,11 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
 
     `rule_lines`: what the geometry rules did (`_apply_rules`), as the report's "Rules" lines.
 
-    `marks` (cadlib.roles, a part built whole; None for a piece): a --print-ready build writes the 3MF
-    from the per-face mesh in role order, turned as printed, and its role map `<name>.roles.json`
-    beside it; the report's "roles" line carries the role map's file name. The mesh the checks, loads
-    and FEA see is the one read back from the STL, as without a role map.
+    `marks` (cadlib.roles, a part built whole; None for a piece): the report gets a "Roles" line with
+    the area per role and the classifier's notes. A --print-ready build also writes the 3MF from the
+    per-face mesh in role order, turned as printed, and its role map `<name>.roles.json` beside it; its
+    "roles" line carries the role map's file name. The mesh the checks, loads and FEA see is the one
+    read back from the STL, as without a role map.
     """
     import gc
 
@@ -543,8 +544,10 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
     source = files["stl"] if "stl" in files else next(iter(files.values()))
     mesh = load_mesh(source) if source.suffix == ".3mf" else None   # read before the role map rewrites it
     role_lines, roles_3mf = [], False
-    if print_ready and marks is not None and "3mf" in files:
+    if marks is not None and print_ready and "3mf" in files:
         role_lines, roles_3mf = _role_map(profile, name, result, fm, marks, files["3mf"], print_down)
+    elif marks is not None:
+        role_lines = _role_lines(result, fm, marks, print_down)
     if fm is not None:
         del fm
         gc.collect()   # a trimesh mesh refers to itself (its visuals): let the per-face mesh go before the checks
@@ -585,6 +588,47 @@ def _roles_file(report) -> str | None:
     return check.data.get("file") if check is not None else None
 
 
+def _classify_part(result, fm, marks, print_down):
+    """The face roles of a single part as designed, with PRINT_DOWN as `down` → (fm, rm, None), or
+    (None, None, (level, why not)) over roles.ROLE_MAX_TRIANGLES or roles.ROLE_MAX_FACES (a mesh part:
+    its regions) or when the classifier fails.
+
+    fm: the per-face mesh of a B-rep part (None for a mesh part: its regions stand for faces, found here).
+    """
+    from cadlib import roles
+    from cadlib.checks import down_vector
+    from cadlib.facemesh import from_mesh
+
+    triangles = len(fm.face) if fm is not None else len(result.faces)
+    why = roles.over_cap(triangles, None if fm is None else roles.face_count(fm))
+    if why:
+        return None, None, ("info", why)
+    shape = None if fm is None else result
+    down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
+    try:
+        if fm is None:
+            fm = from_mesh(result)
+            why = roles.over_cap(triangles, roles.face_count(fm), "regions")
+            if why:
+                return None, None, ("info", why)
+        rm = roles.classify(shape, fm, marks, down)
+    except Exception as e:  # noqa: BLE001 - the roles are an extra on top of the part
+        return None, None, ("warn", f"the classifier failed ({type(e).__name__}: {e})")
+    return fm, rm, None
+
+
+def _role_lines(result, fm, marks, print_down) -> list:
+    """The report's "Roles" line (area per role) and the classifier's notes for a build without a role
+    map: (level, message, None) each. The role map itself is written by --print-ready only."""
+    from cadlib.rolemap import summary
+
+    fm, rm, failed = _classify_part(result, fm, marks, print_down)
+    if failed:
+        level, why = failed
+        return [(level, f"no face roles: {why}", None)]
+    return [("info", summary(rm), None)] + [("info", note, None) for note in rm.notes]
+
+
 def _role_map(profile, name, result, fm, marks, path_3mf: Path, print_down) -> tuple[list, bool]:
     """Classify the part's faces, rewrite its 3MF in role order (turned as printed) and write the role map.
 
@@ -592,25 +636,16 @@ def _role_map(profile, name, result, fm, marks, path_3mf: Path, print_down) -> t
     are classified as designed, with PRINT_DOWN as `down`, then the triangles turned: a rigid turn keeps
     every role, and the marks the model made stay in the model's coordinates.
     Returns the report lines (level, message, data; data for the "roles" line) and whether the 3MF was
-    rewritten. Over roles.ROLE_MAX_TRIANGLES, or when the classifier fails, the 3MF stays as exported.
+    rewritten. Over roles.ROLE_MAX_TRIANGLES or roles.ROLE_MAX_FACES, or when the classifier fails, the
+    3MF stays as exported.
     """
-    from cadlib import roles
-    from cadlib.checks import down_vector
     from cadlib.export import write_3mf
-    from cadlib.facemesh import from_mesh
     from cadlib.rolemap import in_role_order, summary, turn_for_print, write_role_map, zones
 
-    count = len(fm.face) if fm is not None else len(result.faces)
-    if count > roles.ROLE_MAX_TRIANGLES:
-        return [("info", f"no role map: {count} triangles, over the cap of {roles.ROLE_MAX_TRIANGLES}", {})], False
-    shape = None if fm is None else result
-    down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
-    try:
-        if fm is None:
-            fm = from_mesh(result)
-        rm = roles.classify(shape, fm, marks, down)
-    except Exception as e:  # noqa: BLE001 - the role map is an extra on top of the print-ready files
-        return [("warn", f"no role map: the classifier failed ({type(e).__name__}: {e})", {})], False
+    fm, rm, failed = _classify_part(result, fm, marks, print_down)
+    if failed:
+        level, why = failed
+        return [(level, f"no role map: {why}", {})], False
     fm = in_role_order(fm, rm)
     if print_down is not None:
         turn_for_print(fm, print_down)
@@ -1129,7 +1164,8 @@ def _orient_model(module, profile):
 
     The marks are cleared before build(p) and drained after, as the build does. Only marks that can
     change a score (`orient.marks_matter`) get the part meshed face by face, and then that per-face mesh
-    is the one ranked: the part is never held twice. A mesh part over roles.ROLE_MAX_TRIANGLES gets no roles.
+    is the one ranked: the part is never held twice. A mesh part over roles.ROLE_MAX_TRIANGLES, or a part
+    with more faces (regions) than roles.ROLE_MAX_FACES, gets no roles.
     """
     import trimesh
 
@@ -1147,6 +1183,8 @@ def _orient_model(module, profile):
     if not marks_matter(marks) or (is_mesh and len(result.faces) > roles.ROLE_MAX_TRIANGLES):
         return (result if is_mesh else shape_to_mesh(result)), None
     fm = from_mesh(result) if is_mesh else drop_degenerate(tessellate(result))
+    if roles.over_cap(len(fm.face), roles.face_count(fm)):
+        return (result if is_mesh else fm.mesh), None
     return fm.mesh, (fm, marks, None if is_mesh else result)
 
 

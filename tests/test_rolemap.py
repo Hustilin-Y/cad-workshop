@@ -181,3 +181,69 @@ def test_write_role_map_refuses_split_faces(tmp_path):
     order[[0, -1]] = order[[-1, 0]]                                  # the first and the last face swap a triangle
     with pytest.raises(ValueError, match="contiguous"):
         write_role_map(tmp_path / "x.roles.json", reorder(fm, order), rm, "x.3mf", "0" * 64, [])
+
+
+def test_mesh_over_the_region_cap_has_no_role_map(tmp_path, monkeypatch, capsys):
+    """The faces (a mesh part's regions) are capped as well as the triangles: the classifier's time
+    and the sidecar grow with them (ruling P35)."""
+    monkeypatch.setattr(roles, "ROLE_MAX_FACES", 5)
+    folder = _folder(tmp_path, MESH_PART)
+    assert cad.main(["build", str(folder), "--print-ready"]) == 0
+    assert not (folder / "out/part.roles.json").exists()
+    assert "roles" not in json.loads((folder / "out" / "part.print.json").read_text("utf-8"))
+    assert "no role map: 6 regions, over the cap of 5" in capsys.readouterr().out
+
+
+def test_brep_over_the_face_cap_has_no_role_map(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(roles, "ROLE_MAX_FACES", 5)
+    folder = _folder(tmp_path, HOLE_PART.format(extra=NO_RULES))
+    assert cad.main(["build", str(folder), "--print-ready"]) == 0
+    assert not (folder / "out/part.roles.json").exists()
+    assert "no role map: 7 faces, over the cap of 5" in capsys.readouterr().out
+
+
+# --- every single-part build reports its roles (ruling P36) -------------------------------------------
+
+SEAM_MISSED = (
+    "from build123d import Box, Pos\n"
+    "from cadlib import fasteners, roles\n"
+    "NAME = 'part'\n"
+    "def build(p):\n"
+    "    roles.mark(Pos(100, 0, 0) * Box(1, 1, 1), 'seam')   # nowhere near the part\n"
+    "    return Pos(0, 0, 5) * Box(30, 20, 10) - Pos(0, 0, 10) * fasteners.clearance_hole('M3', 10, p)\n"
+)
+
+
+def test_plain_build_reports_roles_and_notes(tmp_path, capsys):
+    folder = _folder(tmp_path, SEAM_MISSED)
+    assert cad.main(["build", str(folder)]) == 0
+    text = capsys.readouterr().out
+    assert "[INFO] Roles: bed" in text and "mating" in text
+    assert "[INFO] Roles: seam mark from model matched no face" in text
+    assert not (folder / "out" / "part.roles.json").exists()       # the sidecar stays --print-ready only
+
+
+def test_plain_build_finds_hidden_faces(tmp_path, capsys):
+    folder = _folder(tmp_path, (
+        "from build123d import Box, Pos\n"
+        "NAME = 'part'\n"
+        "EXPECTED_BODIES = 1\n"
+        "def build(p):\n"
+        "    return Pos(0, 0, 10) * Box(20, 20, 20) - Pos(0, 0, 10) * Box(6, 6, 6)   # a sealed pocket\n"))
+    assert cad.main(["build", str(folder)]) == 0
+    assert "hidden 216 mm²" in capsys.readouterr().out
+
+
+def test_plain_build_of_a_mesh_part_reports_roles(tmp_path, capsys, monkeypatch):
+    folder = _folder(tmp_path, MESH_PART)
+    assert cad.main(["build", str(folder)]) == 0
+    assert "[INFO] Roles: bed 400 mm² (25 %), cosmetic 1200 mm² (75 %)" in capsys.readouterr().out
+    monkeypatch.setattr(roles, "ROLE_MAX_FACES", 5)
+    assert cad.main(["build", str(folder)]) == 0
+    assert "[INFO] Roles: no face roles: 6 regions, over the cap of 5" in capsys.readouterr().out
+
+
+def test_pieces_get_no_roles_line(tmp_path, capsys):
+    folder = _folder(tmp_path, PIECES)
+    assert cad.main(["build", str(folder)]) == 0
+    assert "Roles:" not in capsys.readouterr().out
