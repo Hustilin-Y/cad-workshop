@@ -61,7 +61,7 @@ RULE_NAMES = ("bed_chamfer", "teardrop", "sacrificial_bridge", "overhang_chamfer
 KEEP_SHARP_ROLES = ("mating", "thread")   # a bed edge next to a face with one of these roles keeps its shape
 KEEP_ROUND_FITS = ("press", "slide")      # a `mating` hole with one of these fits gets no teardrop roof (ruling P23)
 
-BED_CHAMFER_MAX_EDGES = 200    # more bed edges than this (a lattice or biomech skin) and the chamfer is skipped: OCCT takes ~30 s on 1000
+BED_CHAMFER_MAX_EDGES = 300    # more bed edges than this (a lattice or biomech skin) and the chamfer is skipped: OCCT takes ~10 s on 336, ~30 s on 1000
 BED_CHAMFER_ANGLE_DEG = 45.0   # a bed edge whose other face leans this far from the bed or less needs no chamfer
 ROOF_ANGLE_DEG = 45.0          # a teardrop roof's flanks, from the vertical
 HORIZONTAL_TOL_DEG = 1.0       # a hole's axis this close to square to `down` counts as horizontal
