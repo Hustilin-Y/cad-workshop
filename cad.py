@@ -906,11 +906,31 @@ def _add_layer_lock(report, locks, profile) -> None:
                    data={"layer_mm": profile.layer_mm, "reasons": list(locks)})
 
 
+def _calibration(module, profile, mesh) -> dict | None:
+    """The model's CALIBRATION(p) block (cadlib.calibration), checked against the built height."""
+    make = getattr(module, "CALIBRATION", None)
+    if make is None:
+        return None
+    if not callable(make):
+        raise UserError("CALIBRATION must be a function of the profile, CALIBRATION(p) -> dict")
+    try:
+        block = make(profile)
+    except ValueError as e:
+        raise UserError(f"CALIBRATION: {e}") from e
+    sections = block.get("sections") if isinstance(block, dict) else None
+    if sections:
+        top, height = sections[-1]["z_to_mm"], float(mesh.extents[2])
+        if abs(top - height) > 0.01:
+            raise UserError(f"CALIBRATION: the sections end at {top:g} mm, the print is {height:.3f} mm high")
+    return block
+
+
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
                           locks=(), roles=None, rules=None) -> None:
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
+    calibration = _calibration(module, profile, mesh)
     overrides = _overrides(args)
     obj = {
         "name": name,
@@ -933,6 +953,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         layer_locked=list(locks),
         roles=roles,
         rules=rules,
+        calibration=calibration,
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
@@ -1069,6 +1090,11 @@ def cmd_coupon(args) -> int:
         return made.body
 
     module.build = build
+    if args.feature in coupon.fit_features():
+        from cadlib.calibration import block
+
+        samples = coupon.samples(coupon.series(args.feature, args.start, args.stop, args.step))
+        module.CALIBRATION = lambda p: block("fit", made.key, samples=samples)
     recorded = [f"FEATURE={args.feature}"] + [f"{k.upper()}={v}" for k, v in
                                               {**opts, "from": args.start, "to": args.stop, "step": args.step}.items()
                                               if v is not None]
