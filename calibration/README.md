@@ -36,6 +36,10 @@ The first layers at the holes are usually squeezed narrower (the elephant's foot
 
 `uv run cad.py coupon <feature>` makes a small labelled series of a single fit (holes for a rod, press or slide pins, magnet pockets, thread rings), see [coupons/README.md](coupons/README.md). The build ends with how to read it and the `printer.toml` key the value goes to.
 
+## Filament calibration prints
+
+For a new filament (with bambu-mcp, which slices each value): `calibration/temp-tower` (one block per nozzle temperature, see [temp-tower/README.md](temp-tower/README.md)) and `calibration/retraction` (one print per retraction value, see [retraction/README.md](retraction/README.md)). Their print manifests carry a `calibration` block naming the variable and the value of each section or print; so do the fit coupons, with their samples.
+
 ## openGrid test pieces
 
 `uv run cad.py build calibration/opengrid`: a back with a Multiconnect slot (snap-in detent) and a tile on an openGrid snap, about 10 g, printed as they lie. Lower the slot piece onto an official Multiconnect snap in a board, open end first: it should click into the detent and not lift off. Push the tile into a full board cell: it should click in and need a firm pull to come out. These sizes are the openGrid standard and are not tuned in `printer.toml`. If a piece is too tight or loose, check the tolerance gauge above first, then tell me what you felt.

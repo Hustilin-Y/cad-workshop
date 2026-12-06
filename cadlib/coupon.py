@@ -17,6 +17,7 @@ from typing import Callable
 
 from build123d import Align, Box, Cylinder, Part, Polygon, Pos, Rectangle, Rot, extrude
 
+from . import roles
 from .config import Profile
 from .magnets import Magnet, magnet, pocket_depth
 from .text import label
@@ -60,6 +61,8 @@ class Feature:
     build: Callable[..., Coupon]
     options: tuple[str, ...] = ()          # the options this feature takes (d, h, size, series)
     stepped: bool = True                   # False: no value series, --from/--to/--step are refused
+    fit: bool = True                       # the labels are a clearance for a printer.toml fit key: the
+                                           # print manifest names them (a `fit` calibration block)
 
 
 def values(start: float, stop: float, step: float) -> list[float]:
@@ -112,6 +115,12 @@ def _plate(xy: list[tuple[float, float]], cell_w: float, cell_d: float, t: float
 # --- features ------------------------------------------------------------------------------------
 
 
+def _fit_tool(r: float, h: float, fit: str, feature: str, boss: bool = False) -> Part:
+    """A round hole (or pin) under test, marked `mating` like the helpers' holes: the build's
+    geometry rules then treat it as they treat the fit it calibrates (no bed chamfer on its rim)."""
+    return roles.mark_tool(Cylinder(r, h), "mating", fit, source=f"coupon.{feature}", boss=boss)
+
+
 def _hole(cs: list[float], p: Profile, d: float = 8.0, **_) -> Coupon:
     widest = d + max(cs)
     cell_w = max(widest, 2 * LABEL_SIZE) + 2 * GAP
@@ -120,7 +129,8 @@ def _hole(cs: list[float], p: Profile, d: float = 8.0, **_) -> Coupon:
     hole_y = (cell_d - 2 * GAP) / 2 - widest / 2
     label_y = hole_y - widest / 2 - LABEL_GAP - LABEL_SIZE / 2
     body = _plate(xy, cell_w, cell_d, PLATE_T)
-    body -= [Pos(x, y + hole_y, PLATE_T / 2) * Cylinder((d + c) / 2, PLATE_T + 1) for c, (x, y) in zip(cs, xy)]
+    body -= [Pos(x, y + hole_y, PLATE_T / 2) * _fit_tool((d + c) / 2, PLATE_T + 1, "free", "hole")
+             for c, (x, y) in zip(cs, xy)]
     body += _labels(cs, [(x, y + label_y) for x, y in xy], PLATE_T, p)
     return Coupon(f"coupon-hole-d{d:g}", body, 1, "hole_clearance_mm",
                   f"Push a metal rod or drill shank of exactly {d:g} mm into each hole. The smallest c "
@@ -139,8 +149,10 @@ def _pin_hole(kind: str):
         hole_y, label_y = top - widest / 2, top - widest - LABEL_GAP - LABEL_SIZE / 2
         pin_y = label_y - LABEL_SIZE / 2 - LABEL_GAP - widest / 2
         plate = _plate(xy, cell_w, cell_d, PLATE_T)
-        plate -= [Pos(x, y + hole_y, PLATE_T / 2) * Cylinder((d + c) / 2, PLATE_T + 1) for c, (x, y) in zip(cs, xy)]
-        plate += [Pos(x, y + pin_y, PLATE_T + PIN_H / 2) * Cylinder((d - c) / 2, PIN_H) for c, (x, y) in zip(cs, xy)]
+        plate -= [Pos(x, y + hole_y, PLATE_T / 2) * _fit_tool((d + c) / 2, PLATE_T + 1, kind, kind)
+                  for c, (x, y) in zip(cs, xy)]
+        plate += [Pos(x, y + pin_y, PLATE_T + PIN_H / 2) * _fit_tool((d - c) / 2, PIN_H, kind, kind, boss=True)
+                  for c, (x, y) in zip(cs, xy)]
         plate += _labels(cs, [(x, y + label_y) for x, y in xy], PLATE_T, p)
 
         # the key: a ring with an exact d hole and an exact d pin on one bar, below the plate
@@ -589,14 +601,33 @@ FEATURES: dict[str, Feature] = {
     "slide": Feature((0.05, 0.4, 0.05), "slide_fit_mm", _pin_hole("slide"), ("d",)),   # 2026-12-02: .15 already free
     "magnet": Feature((0.0, 0.3, 0.05), "magnet_fit_mm", _magnet, ("d", "h", "size")),
     "thread": Feature((0.1, 0.4, 0.05), "thread_clearance_mm", _thread, ("size",)),   # 2026-12-02: .20 had a tiny play
-    "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak),
-    "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False),
+    "leak": Feature((2.0, 6.0, 2.0), "watertight_lines", _leak, fit=False),            # line counts
+    "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False, fit=False),
     "shaft": Feature((0.0, 0.45, 0.05), "shaft_press_mm", _shaft, ("size",)),
-    "snap": Feature((1.0, 4.0, 0.5), "", _snap),
-    "friction": Feature((10.0, 35.0, 2.5), "", _friction),
-    "detent": Feature((0.60, 1.05, 0.15), "", _detent),   # from just over the least bite snaps allows at a 0.25 slide fit
-    "pilot": Feature((2.4, 3.0, 0.1), "", _pilot, ("size",)),
+    "snap": Feature((1.0, 4.0, 0.5), "", _snap, fit=False),                           # strain in percent
+    "friction": Feature((10.0, 35.0, 2.5), "", _friction, fit=False),                 # ramp angles
+    "detent": Feature((0.60, 1.05, 0.15), "", _detent, fit=False),   # from just over the least bite snaps allows at a 0.25 slide fit
+    "pilot": Feature((2.4, 3.0, 0.1), "", _pilot, ("size",), fit=False),               # pilot diameters
 }
+
+
+def fit_features() -> list[str]:
+    """The features whose samples go into the print manifest as a `fit` calibration block."""
+    return [name for name, f in FEATURES.items() if f.stepped and f.fit and f.key]
+
+
+def series(feature: str, start: float | None = None, stop: float | None = None,
+           step: float | None = None) -> list[float]:
+    """The values a coupon steps through: the given range, else the feature's own."""
+    if feature not in FEATURES:
+        raise ValueError(f"no coupon {feature!r}, there are: {', '.join(FEATURES)}")
+    lo, hi, st = FEATURES[feature].defaults
+    return values(lo if start is None else start, hi if stop is None else stop, st if step is None else step)
+
+
+def samples(cs: list[float]) -> list[dict]:
+    """The `samples` of a fit coupon's calibration block: the printed label and the value of each."""
+    return [{"label": label_text(c), "value": c} for c in cs]
 
 
 def make(feature: str, p: Profile, *, start: float | None = None, stop: float | None = None,
@@ -607,8 +638,7 @@ def make(feature: str, p: Profile, *, start: float | None = None, stop: float | 
     f = FEATURES[feature]
     if not f.stepped and any(v is not None for v in (start, stop, step)):
         raise ValueError(f"the {feature} coupon has no value series: --from, --to and --step don't apply")
-    lo, hi, st = f.defaults
-    cs = values(lo if start is None else start, hi if stop is None else stop, st if step is None else step)
+    cs = series(feature, start, stop, step)
     opts = {k: v for k, v in opts.items() if v is not None}
     for name, value in opts.items():
         if name not in f.options:

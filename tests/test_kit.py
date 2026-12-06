@@ -116,7 +116,8 @@ def _kit_manifest(folder):
 
 
 def test_kit_writes_manifest_per_plate(tmp_path):
-    first = _kit(tmp_path, [[(".", 1)], [("../two", 1)]], {"one": (20, ""), "two": (30, "")})
+    as_drawn = "RULES_OFF = {'bed_chamfer', 'teardrop'}\n"      # the volumes as drawn: no bed chamfer
+    first = _kit(tmp_path, [[(".", 1)], [("../two", 1)]], {"one": (20, as_drawn), "two": (30, as_drawn)})
     assert main(["kit", str(first)]) == 0
     m = _kit_manifest(first)
     assert m["kind"] == "kit" and m["name"] == "demo" and m["file"] == "demo.3mf"
@@ -265,8 +266,8 @@ def _keys_cover(written, fixture, path=()):
         return
     if isinstance(fixture, dict):
         assert isinstance(written, dict), path
-        # hint_conflicts exists only on a plate that has conflicts
-        optional = {"hint_conflicts"} if path == ("plates", "[]") else set()
+        # hint_conflicts exists only on a plate that has conflicts, rules only when a rule changed a part
+        optional = {"hint_conflicts"} if path == ("plates", "[]") else {"rules"} if path == () else set()
         expected = set(fixture) | PRODUCER_ONLY.get(path, set())
         where = ".".join(path) or "<root>"
         assert set(written) - optional == expected - optional, f"{where}: {sorted(written)} != {sorted(expected)}"
@@ -286,6 +287,13 @@ def test_kit_manifest_has_the_fixtures_keys(tmp_path):
     _keys_cover(_kit_manifest(first), fixture)
     # the fixture's second plate shows the conflict shape: the same keys plus hint_conflicts
     assert set(fixture["plates"][1]) == set(fixture["plates"][0]) | {"hint_conflicts"}
+
+
+def test_kit_manifest_adds_up_the_rules_of_its_objects(tmp_path):
+    first = _kit(tmp_path, [[(".", 2)], [("../two", 1)]],
+                 {"one": (20, ""), "two": (30, "RULES_OFF = {'bed_chamfer'}\n")})
+    assert main(["kit", str(first)]) == 0
+    assert _kit_manifest(first)["rules"] == {"bed_chamfer": {"edges": 8}}       # 4 edges on each copy of one
 
 
 def test_kit_checks_a_remix_part_like_build(tmp_path, capsys):

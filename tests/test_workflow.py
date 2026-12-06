@@ -57,7 +57,7 @@ def test_orient_prefers_the_cap_of_a_mushroom(tmp_path):
 
 
 def test_print_ready_export_turns_mesh_files_only(tmp_path, capsys):
-    folder = write_model(tmp_path / "shroom", MUSHROOM)
+    folder = write_model(tmp_path / "shroom", MUSHROOM + "RULES_OFF = {'bed_chamfer', 'teardrop'}\n")  # the cap's full width
     assert main(["build", str(folder), "--print-ready"]) == 0
     assert "print-ready: STL/3MF turned with +Z on the bed" in capsys.readouterr().out
     for ext in ("stl", "3mf"):
