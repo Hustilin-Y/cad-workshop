@@ -34,6 +34,12 @@ ISLAND_PROBE_MM = 0.05      # slices just above and below an island candidate
 ISLAND_MERGE_MM = 1.0       # an island that joins the part within 1 mm (5 layers of 0.2) prints like an overhang
 MAX_ISLAND_CANDIDATES = 50  # organic shapes give hundreds of tiny minima; the largest are checked
 
+# Print-quality warnings (never fail): layers with a small section and tall thin walls.
+SMALL_LAYER_AREA_MM2 = 200.0  # a layer under this area is slowed by the slicer for cooling
+SMALL_LAYER_SHARE = 0.25      # warn when more than this share of the layers is small
+THIN_OFFSET_NOZZLES = 1.5     # a region that vanishes under offset(-1.5 nozzle) is thinner than 3 nozzle widths
+TALL_THIN_RATIO = 10.0        # warn when thin regions stack over this many times 3 nozzle widths
+
 AXIS_NAMES = {"+x": (1, 0, 0), "-x": (-1, 0, 0), "+y": (0, 1, 0), "-y": (0, -1, 0), "+z": (0, 0, 1), "-z": (0, 0, -1)}
 
 
@@ -94,10 +100,13 @@ def check_mesh(
     _check_fits_bed(printed, profile, report)
     _check_units(mesh, report)
     _check_base(printed, report)
-    _check_support(printed, report)
+    solid = _SharedSolid(printed)
+    _check_support(printed, report, solid)
     _check_ceilings(printed, profile, report)
     _check_overhangs(printed, report)
     _check_round_ceilings(printed, report)
+    _check_open_shell(printed, report)
+    _check_layer_quality(printed, profile, report, solid)
     return report
 
 
@@ -236,7 +245,27 @@ def _check_base(mesh: trimesh.Trimesh, report: Report) -> None:
                    data={"area_mm2": area, "share": share})
 
 
-def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
+class _SharedSolid:
+    """The printed mesh as one manifold, built on first use and shared by the checks that slice it."""
+
+    def __init__(self, mesh: trimesh.Trimesh) -> None:
+        self._mesh = mesh
+        self._solid = None
+        self._failed = False
+
+    def get(self):
+        """The manifold, or None for an open mesh (check 1 has failed already)."""
+        if self._solid is None and not self._failed:
+            from .mesh import to_manifold
+
+            try:
+                self._solid = to_manifold(self._mesh)
+            except ValueError:
+                self._failed = True
+        return self._solid
+
+
+def _check_support(mesh: trimesh.Trimesh, report: Report, solid: _SharedSolid | None = None) -> None:
     """Bodies that don't touch the bed, and islands: places where printing starts in the air."""
     floating = floating_bodies(mesh)
     if floating:
@@ -247,7 +276,7 @@ def _check_support(mesh: trimesh.Trimesh, report: Report) -> None:
             f"{len(floating)} of the bodies don't touch the bed (bottom at {where} mm): they print only on supports",
             data={"count": len(floating)},
         )
-    islands, healed, checked, total = find_islands(mesh)
+    islands, healed, checked, total = find_islands(mesh, solid)
     notes = []
     if healed:
         notes.append(f"small islands that join the part within {ISLAND_MERGE_MM:g} mm: {healed}")
@@ -275,7 +304,7 @@ def floating_bodies(mesh: trimesh.Trimesh) -> list[float]:
     return [h for h in lows if h > BASE_Z_TOL_MM]
 
 
-def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]], int, int, int]:
+def find_islands(mesh: trimesh.Trimesh, shared: _SharedSolid | None = None) -> tuple[list[tuple[float, float, float]], int, int, int]:
     """Islands as a slicer sees them: a contour of a layer that doesn't rest on the layer below.
 
     Candidates are the mesh's "low plateaus": connected areas of one height with no lower neighbour
@@ -285,12 +314,11 @@ def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]
     Bodies above the bed don't count (they get their own warning). An island that joins the
     supported part of the layer within ISLAND_MERGE_MM (a lip under a chin, a logo detail in a
     niche) prints like an overhang: those are only counted.
+    `shared` lets the caller slice one manifold for several checks.
     Returns ([(x, y, height above the bed)], joined, candidates checked, candidates in all).
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
-
-    from .mesh import to_manifold
 
     z = mesh.vertices[:, 2]
     z_min = float(z.min())
@@ -321,9 +349,8 @@ def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]
     if not total:
         return [], 0, 0, 0
     candidates = candidates[np.argsort(facing[candidates])][:MAX_ISLAND_CANDIDATES]  # largest first
-    try:
-        solid = to_manifold(mesh)
-    except ValueError:
+    solid = (shared or _SharedSolid(mesh)).get()
+    if solid is None:
         return [], 0, 0, total  # an open mesh: check 1 has failed already
 
     import manifold3d
@@ -360,6 +387,67 @@ def find_islands(mesh: trimesh.Trimesh) -> tuple[list[tuple[float, float, float]
     return islands, healed, len(candidates), total
 
 
+def layer_sections(solid, z_min: float, height: float, layer_mm: float, thin_r: float) -> tuple[np.ndarray, np.ndarray]:
+    """Per layer (sliced at its middle): the section area and whether a region of it is thin.
+
+    A region is thin when it vanishes under offset(-thin_r). Both come back as numpy arrays; the
+    sections themselves are dropped layer by layer.
+    """
+    import manifold3d
+
+    join = manifold3d.JoinType.Miter
+    count = max(1, int(np.ceil(height / layer_mm - 1e-9)))
+    area = np.zeros(count)
+    thin = np.zeros(count, bool)
+    for k in range(count):
+        section = solid.slice(z_min + (k + 0.5) * layer_mm)
+        if section.is_empty():
+            continue
+        area[k] = section.area()
+        thin[k] = any(part.offset(-thin_r, join).is_empty() for part in section.decompose())
+    return area, thin
+
+
+def _check_layer_quality(mesh: trimesh.Trimesh, profile: Profile, report: Report, shared: _SharedSolid) -> None:
+    """Two warnings on the section by layer: many small layers, and tall thin walls."""
+    solid = shared.get()
+    if solid is None:
+        return
+    z_min = float(mesh.bounds[0][2])
+    height = float(mesh.bounds[1][2]) - z_min
+    layer = profile.layer_mm
+    area, thin = layer_sections(solid, z_min, height, layer, THIN_OFFSET_NOZZLES * profile.nozzle_mm)
+    small = int(np.count_nonzero(area < SMALL_LAYER_AREA_MM2))
+    if small > SMALL_LAYER_SHARE * len(area):
+        report.add(
+            "Small layers",
+            "warn",
+            f"{small} of {len(area)} layers are under {SMALL_LAYER_AREA_MM2:g} mm2: the slicer slows them for "
+            "cooling and the wall may band; print several copies or add a sacrificial tower",
+            id="small_layers",
+            data={"small": small, "layers": len(area)},
+        )
+    limit = TALL_THIN_RATIO * 3 * profile.nozzle_mm
+    best, start = (0, 0), 0
+    for k in range(len(thin) + 1):
+        if k < len(thin) and thin[k]:
+            continue
+        if k - start > best[1] - best[0]:
+            best = (start, k)
+        start = k + 1
+    run = (best[1] - best[0]) * layer
+    if run > limit:
+        z0, z1 = best[0] * layer, best[1] * layer
+        report.add(
+            "Thin walls",
+            "warn",
+            f"walls thinner than {3 * profile.nozzle_mm:g} mm stand {run:.1f} mm tall (Z {z0:.1f} to {z1:.1f} mm): "
+            "they wobble while printing and may break; thicken them or print them lying down",
+            id="thin_walls",
+            data={"height_mm": round(run, 2), "z_mm": [round(z0, 2), round(z1, 2)]},
+        )
+
+
 def _floating_vertex_mask(mesh: trimesh.Trimesh) -> np.ndarray:
     """Vertices of the bodies that don't touch the bed."""
     z = mesh.vertices[:, 2]
@@ -383,6 +471,7 @@ def overhang_fraction(mesh: trimesh.Trimesh, angle_deg: float = OVERHANG_DEG) ->
 
 EXPECTED_DELTA_REL_TOL = 0.01  # ±1% of the expected volume change (the spec's criterion)
 EXPECTED_DELTA_FLOOR_REL = 0.001  # but no less than 0.1% of the original's volume
+NO_EDIT_MM3 = 1e-3              # a remix whose volume moved less than this (and size and place not at all) is unedited
 
 
 def compare_to_original(
@@ -390,8 +479,14 @@ def compare_to_original(
     result: trimesh.Trimesh,
     report: Report,
     expected_delta_mm3: float | None = None,
+    rules_delta_mm3: float = 0.0,
 ) -> None:
-    """Check 7: what the remix edit changed, and whether it touched anything else."""
+    """Check 7: what the remix edit changed, and whether it touched anything else.
+
+    rules_delta_mm3: the volume the build's geometry rules (cadlib.rules) changed on top of the model's
+    edit; "did the edit change anything?" and the expected change are about the model's own edit, so
+    both are checked with that volume left out.
+    """
     v0, v1 = float(original.volume), float(result.volume)
     delta = v1 - v0
     pct = delta / v0 * 100 if v0 else float("nan")
@@ -407,17 +502,21 @@ def compare_to_original(
         note += f"; moved by ({shift[0]:+.2f}, {shift[1]:+.2f}, {shift[2]:+.2f}) mm"
     report.add("7. Size vs original", "info", f"{dims} mm: {note}")
 
-    if abs(delta) < 1e-3 and not changed and not moved:
+    edit = delta - rules_delta_mm3
+    # the rules' change is a B-rep volume, `delta` a mesh one: allow a share of it for the tessellation
+    unchanged = NO_EDIT_MM3 + abs(rules_delta_mm3) * EXPECTED_DELTA_REL_TOL
+    if abs(edit) < unchanged and not changed and not moved:
         report.add("7. Edit", "warn", "the result equals the original: did the edit change anything?")
     if expected_delta_mm3 is not None:
-        err = abs(delta - expected_delta_mm3)
+        err = abs(edit - expected_delta_mm3)
         # With an expected zero (a move, a turn) 1% of zero is 0: allow a floor share of the original for tessellation noise.
         limit = max(abs(expected_delta_mm3) * EXPECTED_DELTA_REL_TOL, abs(v0) * EXPECTED_DELTA_FLOOR_REL)
         level = "ok" if err <= limit else "warn"
+        rules = f", the geometry rules' {rules_delta_mm3:+.1f} mm³ left out" if rules_delta_mm3 else ""
         report.add(
             "7. Expected change",
             level,
-            f"expected {expected_delta_mm3:+.1f} mm³, got {delta:+.1f} (off by {err:.1f}, tolerance ±{limit:.1f})",
+            f"expected {expected_delta_mm3:+.1f} mm³, got {edit:+.1f}{rules} (off by {err:.1f}, tolerance ±{limit:.1f})",
         )
 
 
@@ -529,6 +628,76 @@ def _check_round_ceilings(mesh: trimesh.Trimesh, report: Report) -> None:
         report.add("6. Round ceilings", "info", data={"count": len(found), "wide": 0}, message=
                    f"small holes lying along the bed: {where}{more}. They bridge with a little sag; "
                    "up= on the cadlib.fasteners tool gives them a teardrop roof if they must fit")
+
+
+OPEN_RIM_SHARE = 0.35        # an open end: material under this share of the footprint at that end
+OPEN_FLOOR_SHARE = 0.7       # the other end closed: at least this share
+OPEN_MIN_H = 8.0             # shallower than this is a plate, not a box
+OPEN_RECT = 0.85             # footprint hull over its bounding box: a box, not a round cup
+
+
+def _loop_area(loop: np.ndarray) -> float:
+    x, y = loop[:, 0], loop[:, 1]
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+
+
+def _inside(pt: np.ndarray, loop: np.ndarray) -> bool:
+    """Even-odd ray cast: is pt inside the closed loop."""
+    x, y = pt
+    xs, ys = loop[:, 0], loop[:, 1]
+    xn, yn = np.roll(xs, -1), np.roll(ys, -1)
+    cross = (ys > y) != (yn > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xi = xs + (y - ys) * (xn - xs) / (yn - ys)
+    return bool(np.count_nonzero(cross & (x < xi)) % 2)
+
+
+def _section_area(mesh: trimesh.Trimesh, z: float) -> float:
+    """Material area of the section at height z: loops inside an odd number of others are holes."""
+    from .preview import section_loops
+
+    loops = section_loops(mesh, "z", z)
+    total = 0.0
+    for i, lp in enumerate(loops):
+        depth = sum(_inside(lp[0], other) for j, other in enumerate(loops) if j != i)
+        total += abs(_loop_area(lp)) * (-1 if depth % 2 else 1)
+    return max(total, 0.0)
+
+
+def open_shell(mesh: trimesh.Trimesh) -> str | None:
+    """"top" or "bottom" when the part, as printed, is a box-like tray open at that end (a rim there,
+    a floor at the other end), else None. Round cups are left alone: a closed ring is stiff in twist."""
+    lo, hi = mesh.bounds
+    h = float(hi[2] - lo[2])
+    if h < OPEN_MIN_H:
+        return None
+    pts = mesh.vertices[:, :2]
+    try:
+        from scipy.spatial import ConvexHull
+        hull = float(ConvexHull(pts).volume)
+    except Exception:  # noqa: BLE001
+        return None
+    box = float((hi[0] - lo[0]) * (hi[1] - lo[1]))
+    if box <= 0 or hull / box < OPEN_RECT:
+        return None
+    near = min(0.5, h * 0.05)
+    bottom, top = _section_area(mesh, lo[2] + near) / hull, _section_area(mesh, hi[2] - near) / hull
+    if top < OPEN_RIM_SHARE and bottom > OPEN_FLOOR_SHARE:
+        return "top"
+    if bottom < OPEN_RIM_SHARE and top > OPEN_FLOOR_SHARE:
+        return "bottom"
+    return None
+
+
+def _check_open_shell(mesh: trimesh.Trimesh, report: Report) -> None:
+    side = open_shell(mesh)
+    if side is None:
+        return
+    report.add("Open shell", "info",
+               f"a box open at the {side} as printed twists easily (an open box is a mechanism in twist). "
+               "If it must hold its shape, close the open face: a lid that locates on it, X ribs, "
+               "corner gussets or an inner flange at three corners",
+               id="open_shell", data={"side": side})
 
 
 def _check_overhangs(mesh: trimesh.Trimesh, report: Report) -> None:

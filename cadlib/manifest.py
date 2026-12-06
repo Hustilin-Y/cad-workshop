@@ -10,12 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import tomllib
 from pathlib import Path
 from typing import Callable, Final
 
 from .checks import Report
-from .config import PRINTER_TOML, ROOT, Profile
+from .config import PRINTER_TOML, ROOT, Profile, material_names
 
 SCHEMA: Final = 1
 INFILL_PATTERNS: Final = (
@@ -67,11 +66,6 @@ HINT_KEYS: Final[dict[str, tuple[Callable[[object], bool], str]]] = {
 }
 
 
-def _material_names(printer_toml: Path) -> list[str]:
-    data = tomllib.loads(printer_toml.read_text(encoding="utf-8"))
-    return list(data.get("materials", {}))
-
-
 def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER_TOML) -> dict:
     """Check a part's PRINT_HINTS and return a cleaned copy; ValueError names the bad key and the allowed values.
 
@@ -89,7 +83,7 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
         if not ok(value):
             raise ValueError(f"PRINT_HINTS: {key} must be {allowed}, got {value!r}")
         if key == "material":
-            names = _material_names(printer_toml)
+            names = material_names(printer_toml)
             if value not in names:
                 raise ValueError(
                     f"PRINT_HINTS: material {value!r} isn't described in printer.toml, there are: {', '.join(names)}"
@@ -187,12 +181,22 @@ def build_manifest(
     hints: dict,
     original_sha256: str | None,
     layer_locked: list[str] | None = None,
+    roles: str | None = None,
+    rules: dict[str, dict[str, int]] | None = None,
+    calibration: dict | None = None,
 ) -> dict:
     """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
-    slicing side keeps `profile.layer_mm` when the list is not empty."""
+    slicing side keeps `profile.layer_mm` when the list is not empty. `roles`: the file name of the
+    part's role map (cadlib.rolemap), an optional top-level key left out when there is none.
+
+    `rules`: the geometry rules (cadlib.rules) that changed the part and how many things each changed,
+    `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}}` (units: cadlib.rules.UNITS; a kit or a
+    part in pieces adds up its objects), so the slice summary can say what the build changed. An
+    optional top-level key, left out when no rule changed anything. `calibration`: the block of
+    cadlib.calibration for a calibration print; the key is left out when None."""
     model_sha = _sha256(model_path)
     commit = _git_commit()
-    return {
+    manifest = {
         "schema": SCHEMA,
         "kind": kind,
         "name": name,
@@ -226,6 +230,13 @@ def build_manifest(
             "overrides": dict(overrides),
         },
     }
+    if roles is not None:
+        manifest["roles"] = roles
+    if rules:
+        manifest["rules"] = {name: dict(counts) for name, counts in rules.items()}
+    if calibration is not None:
+        manifest["calibration"] = calibration
+    return manifest
 
 
 def write_manifest(manifest: dict, path: Path) -> None:

@@ -92,7 +92,7 @@ def test_slide_defaults():
     c = cp.make("slide", P)
     assert c.key == "slide_fit_mm"
     plate = max(c.body.solids(), key=lambda s: s.volume)
-    assert len(_hole_diameters(plate, 1.0)) == 8              # 0.15 … 0.50
+    assert len(_hole_diameters(plate, 1.0)) == 8              # 0.05 … 0.40
 
 
 # --- magnet --------------------------------------------------------------------------------------
@@ -147,7 +147,7 @@ def test_magnet_fit_in_profile():
 
 def test_thread_rings():
     c = cp.make("thread", P)
-    cs = cp.values(0.2, 0.5, 0.05)
+    cs = cp.values(*cp.FEATURES["thread"].defaults)
     assert c.key == "thread_clearance_mm" and c.name == "coupon-thread-M8"
     solids = c.body.solids()
     assert len(solids) == c.bodies == len(cs)
@@ -207,6 +207,19 @@ def test_cli_print_ready_and_range(workshop, capsys):
 
     assert main(["coupon", "hole", "--from", "0.1", "--to", "0.3", "--step", "0.1", "--print-ready"]) == 0
     assert (workshop / "calibration" / "coupons" / "out" / "coupon-hole-d8.print.json").exists()
+
+
+def test_cli_print_ready_coupon_keeps_its_helper_marks(workshop, capsys):
+    """The coupon is made before its build clears the role marks: the thread's faces still come out thread."""
+    import json
+
+    from cad import main
+
+    assert main(["coupon", "thread", "--size", "M6", "--print-ready"]) == 0
+    out = workshop / "calibration" / "coupons" / "out"
+    roles = json.loads((out / "coupon-thread-M6.roles.json").read_text(encoding="utf-8"))
+    assert "thread" in roles["areas_mm2"]
+    assert json.loads((out / "coupon-thread-M6.print.json").read_text(encoding="utf-8"))["roles"] == "coupon-thread-M6.roles.json"
 
 
 def test_cli_magnet_bad_size_is_a_user_error(workshop, capsys):
@@ -461,3 +474,50 @@ def test_snap_coupon_arms_have_the_root_fillets():
     h = cp.SNAP_ARM_H
     assert c.body.is_inside(Vector(0.05, h + 0.05, cp.SNAP_WIDTH / 2))
     assert c.body.is_inside(Vector(0.05, -0.05, cp.SNAP_WIDTH / 2))
+
+
+# --- calibration block in the manifest (filament KB stage 5) -------------------------------------
+
+
+def _coupon_manifest(workshop, name):
+    import json
+
+    return json.loads((workshop / "calibration" / "coupons" / "out" / f"{name}.print.json").read_text(encoding="utf-8"))
+
+
+def test_coupon_manifest_has_samples(workshop, capsys):
+    from cad import main
+
+    assert main(["coupon", "press", "--print-ready"]) == 0
+    cal = _coupon_manifest(workshop, "coupon-press-d8")["calibration"]
+    assert cal["test"] == "fit"
+    assert cal["variable"] == "press_fit_mm"
+    assert cal["samples"][0] == {"label": ".00", "value": 0.0}   # label_text(0.0)
+    assert [s["value"] for s in cal["samples"]] == cp.values(*cp.FEATURES["press"].defaults)
+    assert [s["label"] for s in cal["samples"]] == [cp.label_text(c) for c in cp.values(0.0, 0.25, 0.05)]
+
+
+def test_coupon_samples_follow_the_range(workshop, capsys):
+    from cad import main
+
+    assert main(["coupon", "hole", "--from", "0.1", "--to", "0.3", "--step", "0.1", "--print-ready"]) == 0
+    cal = _coupon_manifest(workshop, "coupon-hole-d8")["calibration"]
+    assert cal == {"test": "fit", "variable": "hole_clearance_mm",
+                   "samples": [{"label": ".10", "value": 0.1}, {"label": ".20", "value": 0.2},
+                               {"label": ".30", "value": 0.3}]}
+
+
+@pytest.mark.parametrize("argv,name", [
+    (["bend", "--material", "petg", "--series", "A"], "coupon-bend-a"),    # no value series at all
+    (["leak", "--from", "2", "--to", "2"], "coupon-leak"),                  # line counts, not a clearance
+    (["snap", "--from", "2", "--to", "2.5", "--step", "0.5"], "coupon-snap"),  # percent, two possible keys
+])
+def test_coupon_that_is_not_a_fit_has_no_block(workshop, capsys, argv, name):
+    from cad import main
+
+    assert main(["coupon", *argv, "--print-ready"]) == 0
+    assert "calibration" not in _coupon_manifest(workshop, name)
+
+
+def test_fit_features_are_the_ones_with_a_block():
+    assert sorted(cp.fit_features()) == ["hole", "magnet", "press", "shaft", "slide", "thread"]

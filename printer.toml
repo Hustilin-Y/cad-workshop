@@ -35,17 +35,18 @@ outer_wall_line_mm = 0.82    # 0.40mm Standard @BBL P2S 0.8 nozzle
 inner_wall_line_mm = 0.82
 
 [tolerances]           # starting values for a 0.4 nozzle and PLA, refined by calibration
-hole_clearance_mm = 0.2      # added to the diameter of a hole for a shaft/screw
-press_fit_mm = 0.05
-slide_fit_mm = 0.3
+hole_clearance_mm = 0.3      # added to the diameter of a hole for a shaft/screw; hole coupon 2026-12-01 (M3 screw, PLA): .10 and .20 the screw threads in, .30 slides through
+press_fit_mm = 0.1           # press coupon 2026-12-02 (PLA, d8): .05 very tight, .10 in with force and holds; holes and pins alike
+slide_fit_mm = 0.15          # slide coupon 2026-12-02 (PLA, d8): .15, the coupon's smallest, already slides freely
 # A real (metal) shaft in a printed bore is another pair than a printed pin in a printed hole: the metal
 # does not give, and a printed hole comes out under size while a printed pin keeps close to nominal.
 shaft_press_mm = 0.05        # a real shaft pressed into a printed bore (cadlib.shafts.bore, a knob); UNVERIFIED: copied from press_fit_mm until the shaft coupon
 shaft_slide_mm = 0.3         # a real shaft sliding in a printed bore (a hub with a set screw); UNVERIFIED: copied from slide_fit_mm until the shaft coupon
 magnet_fit_mm = 0.05         # on a disc magnet's nominal Ø for its pocket (cadlib.magnets); magnet coupon 2026-11-28: 6x2 in PETG tight at 0.05, ideal at 0.10, minus PETG's 0.05
-thread_clearance_mm = 0.35   # on the major Ø of a printed nut; fit-test M8 rings (ISO profile): 0.25 tight, 0.4 runs well
+thread_clearance_mm = 0.2    # on the major Ø of a printed nut; thread coupon M8 2026-12-02 (PLA, printable profile): .20, the coupon's smallest, turns by hand all the way with a tiny play
 watertight_lines = 4         # wall lines (perimeters, an even count) of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it
 gridfinity_joint_mm = 0.1    # per joint between Gridfinity plate pieces laid in a drawer (printed pieces come out a little over size)
+print_in_place_gap_mm = 0.2  # between parts printed together that must move (cadlib.mechanisms); hinge series 2026-12-02, PLA at 0.16 layers: .15 freed after a first push, .20 ideal, .25 a little loose, .30 and .40 loose
 
 # Per-plastic additions to the tolerances (added to [tolerances]) and hints.
 [materials.PLA]
@@ -56,8 +57,8 @@ hdt_c = 57                  # HDT ISO 75 at 0.45 MPa, Bambu PLA Basic TDS V3.0
 tds_edition = "Bambu PLA Basic TDS V2.0"     # the sheet the strengths and moduli below come from
 tensile_xy_mpa = 39         # tensile strength ISO 527, along / across the layers
 tensile_z_mpa = 35          # (annealed, dried specimens: real prints are weaker, the safety factor covers it)
-snap_strain_once = 0.02      # snap-fit strain assembled once (cadlib.snaps): UNVERIFIED, the snap coupon sets it
-snap_strain_repeat = 0.01    # opened and closed often (the default): UNVERIFIED
+snap_strain_once = 0.035     # snap-fit strain assembled once (cadlib.snaps): snap coupon 2026-12-02, held a minute, clean up to 3.5%
+snap_strain_repeat = 0.025   # opened and closed often (the default): snap coupon 2026-12-02, 30 presses, marks at 3%, clean at 2.5%
 k_z_asprinted = 0.75        # share of tensile_z a real print keeps across the layers: UNVERIFIED until the bend coupon's series B
 young_xy_mpa = 2680         # Young's modulus ISO 527, same sheet
 young_z_mpa = 2160
@@ -224,3 +225,9 @@ beta_every_preliminary = 15
 percentile = 99             # the voxel stress read for sizing (the peak voxels are singular)
 tolerance = 0.15            # the sized safety may miss the target by this share
 rounds = 4                  # sizing runs at most
+sag_share = 0.01            # the most a load's point may sag, as a share of its lever (L/100, the owner's choice 2026-12-01); 0 = strength only
+
+[rules]                     # face roles and the part compiler's geometry rules (cadlib.rolemap, cadlib.rules)
+zone_margin_mm = 3.0        # a mating or thread face group's reinforce zone in the role map: its bounding box grown by this
+bed_chamfer_mm = 0.4        # bed_chamfer rule: a chamfer on the bed faces' edges against the elephant's foot (not next to mating or thread faces)
+teardrop_max_d_mm = 20.0    # teardrop rule: horizontal holes up to this diameter get a 45 deg roof (larger ones are left to the slicer)

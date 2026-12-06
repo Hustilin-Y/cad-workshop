@@ -23,7 +23,6 @@ frame that goes on the bed.
 from __future__ import annotations
 
 import math
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,8 +31,10 @@ from build123d import Circle, Part, Polygon, Pos, Rectangle, extrude
 
 from .checks import Report, down_vector
 from .config import PRINTER_TOML, Profile
+from .config import material as plastic_table
+from .config import material_names
 
-FRICTION = 0.3          # plastic on plastic, unverified
+FRICTION = 0.3          # plastic on plastic when printer.toml has no friction_mu for it (the friction coupon measures it)
 K_CONSTANT = 0.67
 K_TAPERED = 1.09
 WARN_SHARE = 0.8        # a strain above this share of the allowable warns
@@ -80,27 +81,28 @@ def thickest(*, undercut: float, length: float, strain: float, taper: bool = Tru
     return strain * (K_TAPERED if taper else K_CONSTANT) * length ** 2 / undercut
 
 
-def _over(p_def: float, deg: float) -> float:
+def friction(material: str, path: Path = PRINTER_TOML) -> float:
+    """μ of the plastic on itself, wall on wall: printer.toml's friction_mu (the friction coupon), else FRICTION."""
+    mat = plastic_table(material, path)
+    return float(mat["friction_mu"]) if "friction_mu" in mat else FRICTION
+
+
+def _over(p_def: float, deg: float, mu: float = FRICTION) -> float:
     if deg >= 90.0 - 1e-9:
         return math.inf
     t = math.tan(math.radians(deg))
-    den = 1 - FRICTION * t
-    return math.inf if den <= 0 else p_def * (FRICTION + t) / den
+    den = 1 - mu * t
+    return math.inf if den <= 0 else p_def * (mu + t) / den
 
 
-def forces(arm: Arm, young: float) -> Forces:
+def forces(arm: Arm, young: float, mu: float = FRICTION) -> Forces:
     p_def = arm.width * arm.thickness ** 2 / 6 * young * strain(arm) / arm.length
-    return Forces(p_def, _over(p_def, arm.lead_deg), _over(p_def, arm.retain_deg))
-
-
-def _materials(path: Path) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f).get("materials", {})
+    return Forces(p_def, _over(p_def, arm.lead_deg, mu), _over(p_def, arm.retain_deg, mu))
 
 
 def allowable(material: str, *, repeat: bool = True, across: bool = False, path: Path = PRINTER_TOML) -> float | None:
     """The allowable snap strain of the plastic (a fraction), None without data (TPU)."""
-    mat = _materials(path).get(material.upper(), {})
+    mat = plastic_table(material, path)
     key = "snap_strain_repeat" if repeat else "snap_strain_once"
     if key not in mat:
         return None
@@ -126,7 +128,7 @@ def check_snap(report: Report, arm: Arm, material: str, *, repeat: bool = True, 
     level = "fail" if eps > allow else "warn" if eps > WARN_SHARE * allow else "ok"
     msg = f"strain {100 * eps:.2f}% against {100 * allow:.2f}% for {material} {use}{way}"
     if level != "ok":
-        better = [m for m in _materials(path)
+        better = [m for m in material_names(path)
                   if (a := allowable(m, repeat=repeat, across=across, path=path)) is not None and eps <= WARN_SHARE * a]
         msg += (f": a longer or thinner arm, a smaller undercut" +
                 (f", or {', '.join(better)}" if better else ""))
@@ -136,7 +138,7 @@ def check_snap(report: Report, arm: Arm, material: str, *, repeat: bool = True, 
     if young is None:
         report.add("Snap force", "info", f"{material} has no Young's modulus in printer.toml: forces not estimated")
     else:
-        f = forces(arm, young)
+        f = forces(arm, young, friction(material, path))
         held = "does not come apart" if math.isinf(f.separation) else f"pulls out at ≈ {f.separation:.0f} N"
         report.add("Snap force", "info", f"≈ {f.mating:.0f} N to snap in ({f.deflection:.0f} N to bend the arm), {held}")
     if across:

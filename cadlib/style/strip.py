@@ -268,7 +268,9 @@ def _hull(poly: np.ndarray) -> np.ndarray:
 def _voronoi_holes(ax, s0, s1, h_med, seeds, bar, round_share, round_min=0.0) -> list[np.ndarray]:
     """The Voronoi cells of `seeds` (local s, n mm) on the strip, mapped to world, shrunk by half their
     bar and rounded by round_share of their inner radius (at least round_min mm)."""
-    seeds = np.array(seeds)
+    seeds = np.array(seeds, float).reshape(-1, 2)
+    if not len(seeds):                      # no cell fits: a member too short or too narrow
+        return []
     lo, hi = np.array([s0, -h_med]), np.array([s1, h_med])
     mirrored = [seeds]                      # mirrored seeds close the outer cells on the rectangle
     for axis in (0, 1):

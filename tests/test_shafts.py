@@ -152,7 +152,7 @@ def test_the_hub_keeps_a_wall_round_the_nut_corners(name):
     # the pocket's outer corners are where min_hub_r counts them, a wall inside the hub
     from build123d import Vector
 
-    nut_w, _, _, y_far = sh._nut(s, P, "M2", P.slide_fit_mm)
+    nut_w, _, _, y_far = sh._nut(s, P, "M2", sh.clearance(P, "slide"))   # the bore takes shaft_slide_mm
     assert hole.is_inside(Vector(nut_w / 2 - 0.05, y_far - 0.05, -7))
     assert not hole.is_inside(Vector(nut_w / 2 + 0.05, y_far + 0.05, -7))
     assert math.hypot(nut_w / 2, y_far) == pytest.approx(hub_r - P.min_wall_mm)
@@ -173,7 +173,7 @@ def test_the_lead_in_follows_the_profile():
     mesh = shape_to_mesh(sh.bore(s, P, 8.0, fit="press"))
     mouth = mesh.section(plane_normal=(0, 0, 1), plane_origin=(0, 0, -0.02)).bounds
     side = (mouth[1] - mouth[0])[0]
-    assert side == pytest.approx(8 + P.press_fit_mm + 2 * sh.LEAD_IN, abs=0.08)     # square corners widened too
+    assert side == pytest.approx(8 + sh.clearance(P, "press") + 2 * sh.LEAD_IN, abs=0.08)   # shaft_press_mm; square corners widened too
     d = shape_to_mesh(sh.bore(sh.shaft("pot-6d"), P, 8.0, fit="press"))
     top = d.section(plane_normal=(0, 0, 1), plane_origin=(0, 0, -0.25)).bounds
     assert top[1][1] < 3.0 - 0.1                         # the flat is there right below the mouth

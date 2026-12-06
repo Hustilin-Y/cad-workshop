@@ -19,6 +19,8 @@ PRINT_DOWN = None   # the side on the bed when printed, if not the model's botto
 # LOADS = [{"kg": 5, "at": (120, 0, 10), "dir": "-z", "class": "held"}]   # what it carries ("n": 50 for newtons; class: short, repeated, held, cyclic + "cycles")
 # SUPPORT = "-x"            # where it is held: one side (a cantilever) or ("-x", "+x") (a beam on two supports)
 # ENVIRONMENT = "car-dash"   # where it lives (printer.toml [environments]): the build checks the plastic's heat limit; or SERVICE_TEMP_C = 65
+# RULES_OFF = {"bed_chamfer", "teardrop", "sacrificial_bridge", "overhang_chamfer"}   # turn the compiler's geometry rules off (all four are on by default)
+# LOAD_DIR = (0, 0, -1)     # direction of the load, set by hand: orient prefers layers along it (never derived from LOADS)
 
 # Hints for the slicing step (written into out/<name>.print.json by `build --print-ready`); all optional.
 # Keys: walls (1..10), infill_pct (0..100), infill_pattern (grid, gyroid, honeycomb, cubic, line, rectilinear,

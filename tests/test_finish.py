@@ -75,3 +75,69 @@ def test_soften_notes_dropped_edges():
     assert body.is_valid and len(body.solids()) == 1
     notes = log.drain()
     assert notes and notes[0].tool == "finish" and "skipped" in notes[0].message
+
+
+def test_the_note_says_where_the_skipped_edges_are():
+    from cadlib.style import log
+
+    log.drain()
+    soften(block(), vertical_edges(block()), 50.0)
+    (n,) = log.drain()
+    assert "4 skipped (at (" in n.message and "10.0" in n.message
+
+
+def test_strict_raises_instead_of_halving_or_skipping():
+    with pytest.raises(ValueError, match="strict=True"):
+        soften(block(), vertical_edges(block()), 12.0, strict=True)     # would halve
+    with pytest.raises(ValueError, match="skipped"):
+        soften(block(), vertical_edges(block()), 50.0, strict=True)     # would skip
+    body, done = soften(block(), vertical_edges(block()), 2.0, strict=True)
+    assert done == 4
+
+
+def _plate_on_pegs():
+    """A plate on six 2 x 2 mm pegs, one of them 0.3 mm wide: a 0.4 mm chamfer on all their bottom
+    edges at once is refused, one by one most go in."""
+    body = Pos(0, 0, 2) * Box(16, 12, 2)
+    pegs = [Pos(-6 + 4 * k + 2, y, 0.5) * Box(2, 2, 1) for k in range(3) for y in (-3, 3)]
+    pegs[0] = Pos(-4, -3, 0.5) * Box(0.3, 2, 1)
+    for peg in pegs:
+        body = body + peg
+    return body.solids()[0]
+
+
+def bottom_edges(body):
+    return [e for e in body.edges() if abs(e.center().Z) < 1e-6]
+
+
+def test_one_by_one_limit_raises_and_keeps_the_body():
+    from cadlib.finish import OneByOneLimit
+
+    body = _plate_on_pegs()
+    with pytest.raises(OneByOneLimit, match="refused 24 edges at once, over the one-by-one limit of 23"):
+        bevel(body, bottom_edges(body), 0.4, one_by_one_max=23)
+    out, done = bevel(body, bottom_edges(body), 0.4, one_by_one_max=24)
+    assert 0 < done < 24 and out.volume < body.volume
+
+
+def test_one_by_one_measures_the_body_once_per_change(monkeypatch):
+    """Finding each edge again after a chamfer measures the body's edges once per accepted chamfer,
+    not once per edge looked up (OCCT's centre is the cost: 1957 calls here before, about 1200 now)."""
+    from build123d import Edge
+
+    body = _plate_on_pegs()
+    edges = bottom_edges(body)
+    calls = 0
+    real = Edge.center
+
+    def counted(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Edge, "center", counted)
+    out, done = bevel(body, edges, 0.4)
+    measured = calls
+    monkeypatch.setattr(Edge, "center", real)
+    assert 0 < done < len(edges)
+    assert measured <= (done + 1) * len(out.edges()) + len(edges) + 10   # + the report's few positions

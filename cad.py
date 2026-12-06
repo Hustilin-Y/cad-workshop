@@ -173,10 +173,12 @@ def apply_overrides(module: ModuleType, items: list[str] | None):
     hanger.ROUND_R) for one run. Values are Python literals (45, 0.3, False, "text", (1, 2));
     anything else is taken as text. Returns a function that puts the old values back.
 
-    Only what build(p) reads at run time changes: a value computed from parameters at import
-    (TOTAL = WIDTH + 2 * WALL at module level) keeps its old value.
+    A value computed from a set parameter at import (TOTAL = WIDTH + 2 * WALL at module level) is
+    computed again from the new value, its line run once more in source order; a name also given
+    with --set keeps the given value.
     """
     saved = []
+    names: dict[ModuleType, set[str]] = {}
     try:
         for item in items or []:
             name, sep, raw = item.partition("=")
@@ -197,13 +199,77 @@ def apply_overrides(module: ModuleType, items: list[str] | None):
             except (ValueError, SyntaxError):
                 value = raw.strip()
             saved.append((target, attr, getattr(target, attr, _ABSENT)))
+            names.setdefault(target, set()).add(attr)
             setattr(target, attr, value)
             was = "not set" if saved[-1][2] is _ABSENT else repr(saved[-1][2])
             print(f"  set {name} = {value!r} (was {was})")
+        for target, attrs in names.items():
+            _recompute(target, attrs, saved)
     except Exception:
         _restore(saved)
         raise
     return lambda: _restore(saved)
+
+
+def _recompute(target: ModuleType, attrs: set[str], saved: list) -> None:
+    """Runs again the module-level lines that compute an UPPER_CASE name from the set ones."""
+    given = {a: getattr(target, a) for a in attrs}
+    for node, names in _derived(target, attrs):
+        old = {n: getattr(target, n, _ABSENT) for n in names}
+        saved.extend((target, n, v) for n, v in old.items())
+        try:
+            exec(compile(ast.Module([node], type_ignores=[]), str(target.__file__), "exec"), target.__dict__)
+        except Exception as e:
+            where = getattr(target, "__name__", "the model")
+            raise UserError(f"--set: {where} line {node.lineno} computes {', '.join(names)} from a set value "
+                            f"and failed on the new one ({type(e).__name__}: {e}); set {', '.join(names)} too") from e
+        for a, v in given.items():  # a line like `A, B = ...` must not undo a value given with --set
+            setattr(target, a, v)
+        for n in names:
+            was = "not set" if old[n] is _ABSENT else repr(old[n])
+            print(f"  recomputed {n} = {getattr(target, n)!r} (was {was})")
+
+
+def derived_from(module: ModuleType, changed: set[str]) -> dict[str, tuple[int, set[str]]]:
+    """UPPER_CASE module-level names whose value is computed at import from one of `changed`, directly
+    or through another such name: {name: (line, the changed names behind it)}. Read from the source."""
+    found: dict[str, tuple[int, set[str]]] = {}
+    _derived(module, changed, found)
+    return found
+
+
+def _derived(module: ModuleType, changed: set[str], found: dict | None = None) -> list[tuple[ast.stmt, list[str]]]:
+    """The module-level statements behind derived_from, in source order, each with its UPPER_CASE names."""
+    found = {} if found is None else found
+    out: list[tuple[ast.stmt, list[str]]] = []
+    try:
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, TypeError, ValueError):
+        return out
+    for node in tree.body:  # in source order, so a chain A -> B -> C resolves in one pass
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        uses = {n.id for n in ast.walk(value) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            uses.add(node.target.id)
+        src = set(uses & changed)
+        for u in uses & found.keys():
+            src |= found[u][1]
+        if not src:
+            continue
+        hit = []
+        for t in targets:
+            for n in ast.walk(t):
+                if isinstance(n, ast.Name) and n.id.isupper() and n.id not in changed:
+                    found[n.id] = (node.lineno, src)
+                    hit.append(n.id)
+        if hit:
+            out.append((node, hit))
+    return out
 
 
 def _restore(saved) -> None:
@@ -322,9 +388,11 @@ def _build(args, module) -> int:
     section = args.section or getattr(module, "SECTION", None)
     out_dir = folder / "out"
     manifest_path = out_dir / f"{name}.print.json"
+    roles_path = out_dir / f"{name}.roles.json"
     from cadlib.manifest import remove_stale, validate_hints
 
     remove_stale(manifest_path)  # first, so that no exit path (error, failed check) leaves an old manifest behind
+    remove_stale(roles_path)     # the role map goes with it
     source, source_hash = _source(module, folder)
 
     try:
@@ -333,27 +401,36 @@ def _build(args, module) -> int:
         raise UserError(str(e)) from e
     service = _service(module)
     declared = _loads(module)
+    rules_off = _rules_off(module)
 
+    from cadlib import roles, rules
     from cadlib.layers import drain_locks
     from cadlib.style.log import drain
 
     drain()  # clears leftovers of an earlier build
     drain_locks()
+    roles.drain()
+    rules.drain_bridges()
     import cadlib.topology as topology
 
     topology.MODE = "full" if getattr(args, "topo", False) else "auto"
     result = run_model(module, profile)
     locks = drain_locks()
+    marks = roles.drain()
+    bridges = rules.drain_bridges()
     if isinstance(result, list):
         if declared is not None:
             raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
                             "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
-                             section, hints, result, t0, service, locks)
+                             section, hints, result, t0, service, locks, marks, rules_off, bridges)
+    result, rule_lines, rules_delta, rules_applied = _apply_rules(result, marks, profile, print_down, rules_off,
+                                                                  bridges)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
-                                                 expected_bodies, print_down)
+                                                 expected_bodies, print_down, marks=marks, rule_lines=rule_lines)
+    del marks   # they hold faces of the part: not needed past the role map
     corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
-                                   source, source_hash)
+                                   source, source_hash, rules_delta)
     if getattr(args, "fea", False):
         _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
     _add_layer_lock(report, locks, profile)
@@ -364,11 +441,16 @@ def _build(args, module) -> int:
     _write_web_preview([(plate_mesh, None, 0)], out_dir / f"{name}.preview.bin")
     if getattr(args, "print_ready", False) and not report.failed:
         if "3mf" in files:
+            roles_file = _roles_file(report)
             _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash,
-                                  locks)
+                                  locks, roles_file, rules_applied)
             print(f"  JSON {_rel(manifest_path)}")
+            if roles_file:
+                print(f"  JSON {_rel(roles_path)}")
         else:
             print("  no manifest: FORMATS has no 3mf")
+    if report.failed:
+        roles_path.unlink(missing_ok=True)   # no manifest points at it
     print()
     print(report.format())
     print()
@@ -381,6 +463,42 @@ def _build(args, module) -> int:
 
 
 MESH_CHECK_IDS = frozenset({"mesh", "volume", "bodies", "cavities"})   # the file's own mesh, not its placement
+MESH_PART_RULES = "geometry rules: mesh part, skipped"
+
+
+def _rules_off(module, where: str = "") -> frozenset[str]:
+    """The model's RULES_OFF, checked against cadlib.rules.RULE_NAMES."""
+    from cadlib.rules import validate_off
+
+    try:
+        return validate_off(getattr(module, "RULES_OFF", None))
+    except ValueError as e:
+        raise UserError(f"{where}{e}") from e
+
+
+def _apply_rules(result, marks, profile, print_down, off, bridges=()) -> tuple[object, list[str], float, dict]:
+    """The part compiler's geometry rules (cadlib.rules) on a B-rep body, lying on PRINT_DOWN as the
+    role map has it → (body, the report lines, the volume the rules changed in mm³, the rules that
+    changed it with their counts for the manifest's "rules" key). A mesh body comes back as it is.
+    `bridges`: the bridge candidates drained with the marks.
+
+    The topology key and the frozen topology.npz are made inside build(p), before the rules: a rule
+    never invalidates them.
+    """
+    import trimesh
+
+    from cadlib.checks import down_vector
+    from cadlib.rules import run_rules
+
+    if isinstance(result, trimesh.Trimesh):
+        return result, [MESH_PART_RULES], 0.0, {}
+    down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
+    ruled = run_rules(result, down, marks, profile, off, bridges)
+    delta = 0.0 if ruled.shape is result else ruled.shape.volume - result.volume
+    return ruled.shape, ruled.lines, delta, ruled.applied
+
+
+NO_ROLE_MAP = "no role map (face roles cover single parts only)"
 
 
 def _add_notes(report, notes) -> None:
@@ -392,8 +510,20 @@ def _add_notes(report, notes) -> None:
             report.add("Style", n.level, f"{n.tool}: {n.message}")
 
 
-def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down):
-    """Export one body, turn it for --print-ready, check it; → (files, mesh, plate mesh, report)."""
+def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, print_down, marks=None,
+               rule_lines=()):
+    """Export one body, turn it for --print-ready, check it; → (files, mesh, plate mesh, report).
+
+    `rule_lines`: what the geometry rules did (`_apply_rules`), as the report's "Rules" lines.
+
+    `marks` (cadlib.roles, a part built whole; None for a piece): the report gets a "Roles" line with
+    the area per role and the classifier's notes. A --print-ready build also writes the 3MF from the
+    per-face mesh in role order, turned as printed, and its role map `<name>.roles.json` beside it; its
+    "roles" line carries the role map's file name. The mesh the checks, loads and FEA see is the one
+    read back from the STL, as without a role map.
+    """
+    import gc
+
     import trimesh
 
     from cadlib.checks import check_mesh
@@ -401,30 +531,49 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
     from cadlib.meshio import load_mesh
     from cadlib.style.log import drain
 
+    fm = None
     if isinstance(result, trimesh.Trimesh):
         files = export_mesh(result, out_dir, name, formats)
     else:
         files = export_all(result, out_dir, name, formats)
+        fm, files.face_mesh = files.face_mesh, None
 
     print(f"== {name} ({profile.printer}, nozzle {profile.nozzle_mm:g}, {profile.material})")
     for fmt, path in files.items():
         print(f"  {fmt.upper():4} {_rel(path)}  {path.stat().st_size / 1024:.0f} KB")
 
-    mesh = load_mesh(files["stl"]) if "stl" in files else load_mesh(next(iter(files.values())))
+    print_ready = getattr(args, "print_ready", False)
+    source = files["stl"] if "stl" in files else next(iter(files.values()))
+    mesh = load_mesh(source) if source.suffix == ".3mf" else None   # read before the role map rewrites it
+    role_lines, roles_3mf = [], False
+    if marks is not None and print_ready and "3mf" in files:
+        role_lines, roles_3mf = _role_map(profile, name, result, fm, marks, files["3mf"], print_down)
+    elif marks is not None:
+        role_lines = _role_lines(result, fm, marks, print_down)
+    if fm is not None:
+        del fm
+        gc.collect()   # a trimesh mesh refers to itself (its visuals): let the per-face mesh go before the checks
+    if mesh is None:
+        mesh = load_mesh(source)
     plate_mesh = mesh  # what lies on the bed: the turned mesh for --print-ready with PRINT_DOWN
-    if getattr(args, "print_ready", False):
+    if print_ready:
         if print_down is None:
             print("  print-ready: no PRINT_DOWN, the files already lie as printed (bottom on the bed)")
         else:
             from cadlib.checks import down_vector
-            from cadlib.orient import label_for, print_ready
+            from cadlib.orient import label_for, print_ready as turn
 
-            turned = print_ready(mesh, print_down)
-            export_mesh(turned, out_dir, name, tuple(f for f in formats if f != "step"))
+            turned = turn(mesh, print_down)
+            done = ("step", "3mf") if roles_3mf else ("step",)   # the role map wrote its 3MF turned already
+            export_mesh(turned, out_dir, name, tuple(f for f in formats if f not in done))
             plate_mesh = turned
             print(f"  print-ready: STL/3MF turned with {label_for(down_vector(print_down))} on the bed; STEP as designed")
     report = check_mesh(mesh, profile, expected_bodies, print_down)
     _add_notes(report, drain())
+    for line in rule_lines:
+        report.add("Rules", "info", line)
+    for level, message, data in role_lines:
+        report.add("Roles", level, message, id="roles" if data is not None else None, data=data)
     if "3mf" in files and "stl" in files:
         mesh_3mf = load_mesh(files["3mf"])
         for c in check_mesh(mesh_3mf, profile, expected_bodies).checks:
@@ -435,10 +584,88 @@ def _make_part(args, profile, out_dir, name, result, formats, expected_bodies, p
     return files, mesh, plate_mesh, report
 
 
+def _roles_file(report) -> str | None:
+    """The role map's file name the report's "roles" line carries, or None without a role map."""
+    check = report.get("roles")
+    return check.data.get("file") if check is not None else None
+
+
+def _classify_part(result, fm, marks, print_down):
+    """The face roles of a single part as designed, with PRINT_DOWN as `down` → (fm, rm, None), or
+    (None, None, (level, why not)) over roles.ROLE_MAX_TRIANGLES or roles.ROLE_MAX_FACES (a mesh part:
+    its regions) or when the classifier fails.
+
+    fm: the per-face mesh of a B-rep part (None for a mesh part: its regions stand for faces, found here).
+    """
+    import trimesh
+
+    from cadlib import roles
+    from cadlib.checks import down_vector
+    from cadlib.facemesh import from_mesh
+
+    if fm is None and not isinstance(result, trimesh.Trimesh):
+        return None, None, ("info", "no face mesh (FORMATS has no stl or 3mf)")   # a B-rep part exported as STEP only
+    triangles = len(fm.face) if fm is not None else len(result.faces)
+    why = roles.over_cap(triangles, None if fm is None else roles.face_count(fm))
+    if why:
+        return None, None, ("info", why)
+    shape = None if fm is None else result
+    down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
+    try:
+        if fm is None:
+            fm = from_mesh(result)
+            why = roles.over_cap(triangles, roles.face_count(fm), "regions")
+            if why:
+                return None, None, ("info", why)
+        rm = roles.classify(shape, fm, marks, down)
+    except Exception as e:  # noqa: BLE001 - the roles are an extra on top of the part
+        return None, None, ("warn", f"the classifier failed ({type(e).__name__}: {e})")
+    return fm, rm, None
+
+
+def _role_lines(result, fm, marks, print_down) -> list:
+    """The report's "Roles" line (area per role) and the classifier's notes for a build without a role
+    map: (level, message, None) each. The role map itself is written by --print-ready only."""
+    from cadlib.rolemap import summary
+
+    fm, rm, failed = _classify_part(result, fm, marks, print_down)
+    if failed:
+        level, why = failed
+        return [(level, f"no face roles: {why}", None)]
+    return [("info", summary(rm), None)] + [("info", note, None) for note in rm.notes]
+
+
+def _role_map(profile, name, result, fm, marks, path_3mf: Path, print_down) -> tuple[list, bool]:
+    """Classify the part's faces, rewrite its 3MF in role order (turned as printed) and write the role map.
+
+    fm: the per-face mesh of a B-rep part (None for a mesh part: its regions stand for faces). The faces
+    are classified as designed, with PRINT_DOWN as `down`, then the triangles turned: a rigid turn keeps
+    every role, and the marks the model made stay in the model's coordinates.
+    Returns the report lines (level, message, data; data for the "roles" line) and whether the 3MF was
+    rewritten. Over roles.ROLE_MAX_TRIANGLES or roles.ROLE_MAX_FACES, or when the classifier fails, the
+    3MF stays as exported.
+    """
+    from cadlib.export import write_3mf
+    from cadlib.rolemap import in_role_order, summary, turn_for_print, write_role_map, zones
+
+    fm, rm, failed = _classify_part(result, fm, marks, print_down)
+    if failed:
+        level, why = failed
+        return [(level, f"no role map: {why}", {})], False
+    fm = in_role_order(fm, rm)
+    if print_down is not None:
+        turn_for_print(fm, print_down)
+    write_3mf(fm.mesh, path_3mf, name)
+    roles_path = path_3mf.with_name(f"{name}.roles.json")
+    write_role_map(roles_path, fm, rm, path_3mf.name, _sha256(path_3mf), zones(fm, rm, profile.zone_margin_mm))
+    return [("info", summary(rm), {"file": roles_path.name})] + [("info", note, None) for note in rm.notes], True
+
+
 def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down, section,
-                  hints, pieces, t0, service=None, locks=()) -> int:
+                  hints, pieces, t0, service=None, locks=(), marks=(), rules_off=frozenset(), bridges=()) -> int:
     """A part in several pieces: each piece built and checked as its own part (<name>-<piece>.*),
-    then <name>.3mf with a plate per copy and, for --print-ready, its manifest."""
+    then <name>.3mf with a plate per copy and, for --print-ready, its manifest. The geometry rules
+    run on each B-rep piece, with all the model's marks."""
     from cadlib.estimate import estimate
     from cadlib.export import write_plates_3mf
     from cadlib.orient import print_ready
@@ -456,8 +683,9 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     plates, plate_parts, failed = [], [], []
     for piece, body, count in pieces:
         pname = f"{name}-{piece}"
+        body, rule_lines, _, applied = _apply_rules(body, list(marks), profile, print_down, rules_off, bridges)
         _, mesh, plate_mesh, report = _make_part(args, profile, out_dir, pname, body, formats,
-                                                 expected_bodies, print_down)
+                                                 expected_bodies, print_down, rule_lines=rule_lines)
         if print_down is not None and plate_mesh is mesh:
             plate_mesh = print_ready(mesh, print_down)
         _add_service(report, service, hints, profile)
@@ -471,7 +699,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         print()
         if report.failed:
             failed.append(pname)
-        info = {"hints": hints, "report": report, "locks": list(locks)}
+        info = {"hints": hints, "report": report, "locks": list(locks), "rules": applied}
         for k in range(count):
             plates.append([(pname if count == 1 else f"{pname}#{k + 1}", plate_mesh)])
             plate_parts.append([info])
@@ -491,6 +719,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     if getattr(args, "print_ready", False):
         _write_plates_manifest(name, path, plates, plate_parts, profile, Path(module.__file__), _overrides(args))
         print(f"  JSON {_rel(out_dir / f'{name}.print.json')}")
+        print(f"  {NO_ROLE_MAP}: a part in pieces")
     print(f"Done in {elapsed:.1f} s. Open the 3MF in Bambu Studio and make sure it shows no mesh warnings.")
     return 0
 
@@ -506,13 +735,14 @@ def _source(module, folder: Path, where: str = "") -> tuple[Path | None, str | N
 
 
 def _part_checks(report, module, folder: Path, mesh, profile, print_down, hints, service, declared,
-                 source: Path | None, source_hash: str | None) -> tuple[list, float]:
+                 source: Path | None, source_hash: str | None, rules_delta: float = 0.0) -> tuple[list, float]:
     """The checks `build` and `kit` both add after the mesh checks: service environment, the beam
-    estimate from LOADS, and for a remix its untouched original and the volume change against it."""
+    estimate from LOADS, and for a remix its untouched original and the volume change against it
+    (`rules_delta`: the volume the geometry rules changed, not part of the model's own edit)."""
     _add_service(report, service, hints, profile)
     corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
     if source:
-        _check_source(folder, source, source_hash, mesh, module, report)
+        _check_source(folder, source, source_hash, mesh, module, report, rules_delta)
     return corners, raised
 
 
@@ -623,6 +853,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
     checks, hints and weight."""
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, merge_checks, plate_hints, write_manifest
+    from cadlib.rules import merge_applied
 
     manifest_plates = []
     for n, (plate, used) in enumerate(zip(plates, plate_parts), start=1):
@@ -658,6 +889,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
         hints={},
         original_sha256=None,
         layer_locked=[r for used in plate_parts for i in used for r in i.get("locks", [])],
+        rules=merge_applied([i.get("rules", {}) for used in plate_parts for i in used]),   # per object on the plates
     )
     write_manifest(manifest, path.parent / f"{name}.print.json")
 
@@ -674,11 +906,31 @@ def _add_layer_lock(report, locks, profile) -> None:
                    data={"layer_mm": profile.layer_mm, "reasons": list(locks)})
 
 
+def _calibration(module, profile, mesh) -> dict | None:
+    """The model's CALIBRATION(p) block (cadlib.calibration), checked against the built height."""
+    make = getattr(module, "CALIBRATION", None)
+    if make is None:
+        return None
+    if not callable(make):
+        raise UserError("CALIBRATION must be a function of the profile, CALIBRATION(p) -> dict")
+    try:
+        block = make(profile)
+    except ValueError as e:
+        raise UserError(f"CALIBRATION: {e}") from e
+    sections = block.get("sections") if isinstance(block, dict) else None
+    if sections:
+        top, height = sections[-1]["z_to_mm"], float(mesh.extents[2])
+        if abs(top - height) > 0.01:
+            raise UserError(f"CALIBRATION: the sections end at {top:g} mm, the print is {height:.3f} mm high")
+    return block
+
+
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
-                          locks=()) -> None:
+                          locks=(), roles=None, rules=None) -> None:
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
+    calibration = _calibration(module, profile, mesh)
     overrides = _overrides(args)
     obj = {
         "name": name,
@@ -699,12 +951,18 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         hints=hints,
         original_sha256=original_sha256,
         layer_locked=list(locks),
+        roles=roles,
+        rules=rules,
+        calibration=calibration,
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
 
-def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, module, report) -> None:
-    """The original is untouched (hash before/after the build and the one in SOURCE.md) + check 7."""
+def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, module, report,
+                  rules_delta: float = 0.0) -> None:
+    """The original is untouched (hash before/after the build and the one in SOURCE.md) + check 7.
+
+    EXPECTED_VOLUME_DELTA is the model's own edit: the geometry rules' `rules_delta` is left out of it."""
     from cadlib.checks import compare_to_original
     from cadlib.meshio import load_mesh
 
@@ -715,7 +973,8 @@ def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, mod
         report.add("Original", "fail", f"the hash of {source.name} differs from SOURCE.md: the source was replaced or changed")
     elif recorded:
         report.add("Original", "ok", f"{source.name} unchanged (SHA-256 matches SOURCE.md)")
-    compare_to_original(load_mesh(source), result_mesh, report, getattr(module, "EXPECTED_VOLUME_DELTA", None))
+    compare_to_original(load_mesh(source), result_mesh, report, getattr(module, "EXPECTED_VOLUME_DELTA", None),
+                        rules_delta_mm3=rules_delta)
 
 
 def _recorded_hash(source_md: Path) -> str | None:
@@ -803,14 +1062,18 @@ def cmd_check(args) -> int:
 
 def cmd_coupon(args) -> int:
     """Builds a coupon from cadlib.coupon through the normal build: checks, PNG, files, manifest."""
-    from cadlib import coupon
+    from cadlib import coupon, roles, rules
 
     profile = _profile(args)
     opts = {"d": args.d, "h": args.h, "size": args.size, "series": args.series}
+    roles.drain()
+    rules.drain_bridges()
     try:
         made = coupon.make(args.feature, profile, start=args.start, stop=args.stop, step=args.step, **opts)
     except ValueError as e:
         raise UserError(str(e)) from e
+    marks = roles.drain()   # the build clears the registry before build(p): the coupon's marks go back in there
+    bridges = rules.drain_bridges()   # and so do its bridge candidates
     module = ModuleType(f"coupon_{args.feature}")
     module.__file__ = coupon.__file__
     module.NAME = made.name
@@ -820,7 +1083,18 @@ def cmd_coupon(args) -> int:
         hints["goal"] = made.goal if isinstance(made.goal, str) else list(made.goal)
         hints["goal_reason"] = f"calibration coupon for {made.key or made.goes_into}"
     module.PRINT_HINTS = hints
-    module.build = lambda p: made.body
+
+    def build(p):
+        roles.restore(marks)
+        rules.restore_bridges(bridges)
+        return made.body
+
+    module.build = build
+    if args.feature in coupon.fit_features():
+        from cadlib.calibration import block
+
+        samples = coupon.samples(coupon.series(args.feature, args.start, args.stop, args.step))
+        module.CALIBRATION = lambda p: block("fit", made.key, samples=samples)
     recorded = [f"FEATURE={args.feature}"] + [f"{k.upper()}={v}" for k, v in
                                               {**opts, "from": args.start, "to": args.stop, "step": args.step}.items()
                                               if v is not None]
@@ -857,24 +1131,21 @@ def cmd_inspect(args) -> int:
 
 
 def cmd_orient(args) -> int:
-    import trimesh
-
     from cadlib.checks import down_vector
-    from cadlib.export import shape_to_mesh
     from cadlib.orient import label_for, print_ready, rank_orientations
     from cadlib.preview import render_preview
 
     profile = _profile(args)
     path = args.path.resolve()
-    current = None
+    current = load_dir = part_roles = None
     if path.is_dir():
         module = load_model(path)
         restore = apply_overrides(module, getattr(args, "set", None))
         try:
-            result = run_model(module, profile)
+            load_dir = _load_dir(module)
+            mesh, part_roles = _orient_model(module, profile)
         finally:
             restore()
-        mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
         name = getattr(module, "NAME", path.name)
         out_dir = path / "out"
         current = _print_down(getattr(module, "PRINT_DOWN", None), "PRINT_DOWN")
@@ -883,9 +1154,18 @@ def cmd_orient(args) -> int:
         name = path.stem
         out_dir = _out_dir_for(path)
 
-    ranked = rank_orientations(mesh, profile)
+    try:
+        ranked = rank_orientations(mesh, profile, roles=part_roles, load_dir=load_dir)
+    except Exception as e:  # noqa: BLE001 - the roles are an extra on top of the support checks, as in the build
+        if part_roles is None:
+            raise
+        print(f"  roles not scored: the classifier failed ({type(e).__name__}: {e})")
+        ranked = rank_orientations(mesh, profile, load_dir=load_dir)
+    del part_roles   # faces of the part: not needed past the ranking
     current_label = label_for(down_vector(current)) if current is not None else "-Z"
     print(f"== {name}: {len(ranked)} candidate sides, best first (now printed with {current_label} on the bed)")
+    if load_dir is not None:
+        print(f"  LOAD_DIR ({', '.join(f'{c:.3f}' for c in load_dir)}): layers along the load preferred")
     print(f"  {'#':>2}  {'on the bed':<20} {'height':>8} {'base':>9} {'base %':>6} {'overhang':>8}  notes")
     for k, o in enumerate(ranked[: max(args.top, 1)], 1):
         mark = "  <- now" if o.label == current_label else ""
@@ -902,6 +1182,45 @@ def cmd_orient(args) -> int:
         return 1
     print(f"Best: PRINT_DOWN = {best.print_down}   (in model.py; for a file: check --down / build --print-ready)")
     return 0
+
+
+def _load_dir(module):
+    """The model's LOAD_DIR as a unit vector, or None; checked up front."""
+    from cadlib.orient import load_direction
+
+    try:
+        return load_direction(getattr(module, "LOAD_DIR", None))
+    except ValueError as e:
+        raise UserError(str(e)) from e
+
+
+def _orient_model(module, profile):
+    """Run the model for `orient` → (the mesh to rank, the roles for `rank_orientations` or None).
+
+    The marks are cleared before build(p) and drained after, as the build does. Only marks that can
+    change a score (`orient.marks_matter`) get the part meshed face by face, and then that per-face mesh
+    is the one ranked: the part is never held twice. A mesh part over roles.ROLE_MAX_TRIANGLES, or a part
+    with more faces (regions) than roles.ROLE_MAX_FACES, gets no roles.
+    """
+    import trimesh
+
+    from cadlib import roles, rules
+    from cadlib.export import shape_to_mesh
+    from cadlib.facemesh import drop_degenerate, from_mesh, tessellate
+    from cadlib.orient import marks_matter
+
+    roles.drain()
+    rules.drain_bridges()
+    result = run_model(module, profile)
+    marks = roles.drain()
+    rules.drain_bridges()   # the bridge candidates serve the build's rules only
+    is_mesh = isinstance(result, trimesh.Trimesh)
+    if not marks_matter(marks) or (is_mesh and len(result.faces) > roles.ROLE_MAX_TRIANGLES):
+        return (result if is_mesh else shape_to_mesh(result)), None
+    fm = from_mesh(result) if is_mesh else drop_degenerate(tessellate(result))
+    if roles.over_cap(len(fm.face), roles.face_count(fm)):
+        return (result if is_mesh else fm.mesh), None
+    return fm.mesh, (fm, marks, None if is_mesh else result)
 
 
 def cmd_build_all(args) -> int:
@@ -1105,6 +1424,12 @@ def cmd_kit(args) -> int:
     kits = getattr(kit_module, "KITS", None)
     if not isinstance(kits, dict) or not kits:
         raise UserError("kit.py needs KITS = {name: [plate, ...]}, a plate being [(part folder, count), ...]")
+    from cadlib import dfa
+
+    try:
+        bought = dfa.fasteners(getattr(kit_module, "FASTENERS", None), list(kits), "kit.py: ")
+    except ValueError as e:
+        raise UserError(str(e)) from e
     profile = _profile(args)
     bed_xy = profile.build_volume_mm[:2]
     out_dir = folder / "out"
@@ -1127,19 +1452,37 @@ def cmd_kit(args) -> int:
                 raise UserError(f"{_rel(path)}: {e}") from e
             service = _service(module, f"{_rel(path)}: ")
             declared = _loads(module, f"{_rel(path)}: ")
+            rules_off = _rules_off(module, f"{_rel(path)}: ")
             source, source_hash = _source(module, path, f"{_rel(path)}: ")
+            try:
+                reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), f"{_rel(path)}: ")
+                told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), f"{_rel(path)}: ")
+            except ValueError as e:
+                raise UserError(str(e)) from e
+            from cadlib import roles, rules
             from cadlib.layers import drain_locks
             from cadlib.style.log import drain
 
             drain()
             drain_locks()
+            roles.drain()
+            rules.drain_bridges()
             result = run_model(module, profile)
             locks = drain_locks()
-            mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
+            marks = roles.drain()   # a kit gets no role map: its parts' marks serve the rules only
+            bridges = rules.drain_bridges()
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
+            if isinstance(result, list):
+                raise UserError(f"{_rel(path)}: a part in pieces cannot go into a kit: list its pieces as parts")
+            result, rule_lines, rules_delta, applied = _apply_rules(result, marks, profile, down, rules_off, bridges)
+            del marks
+            mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
             _add_notes(report, drain())
-            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash)
+            for line in rule_lines:
+                report.add("Rules", "info", line)
+            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash,
+                         rules_delta)
             _add_layer_lock(report, locks, profile)
             built[path] = {
                 "name": getattr(module, "NAME", path.name),
@@ -1148,6 +1491,9 @@ def cmd_kit(args) -> int:
                 "hints": hints,
                 "report": report,
                 "locks": locks,
+                "rules": applied,
+                "reasons": reasons,
+                "distinct_by": told,
             }
         return built[path]
 
@@ -1155,11 +1501,13 @@ def cmd_kit(args) -> int:
         manifest_path = out_dir / f"{kit_name}.print.json"
         plates = []
         plate_parts = []  # per plate: the built part behind each object
+        counts: dict[str, int] = {}  # part folder -> copies in the whole kit, in kit.py's order
         for plate in plate_list:
             objects = []
             used = []
             for rel, count in plate:
                 info = part(rel)
+                counts[info["folder"]] = counts.get(info["folder"], 0) + count
                 name = info["name"]
                 objects += [(name if count == 1 else f"{name}#{k + 1}", info["mesh"]) for k in range(count)]
                 used += [info] * count
@@ -1192,6 +1540,12 @@ def cmd_kit(args) -> int:
                              f"{kit_name}: the plates as in the 3MF")
         print(f"  PNG  {_rel(png)}")
         _write_web_preview([(m, None, n) for m, n in zip(placed, placed_plates)], out_dir / f"{kit_name}.preview.bin")
+        by_folder = {i["folder"]: i for i in built.values()}
+        dfa_report = dfa.summary([
+            dfa.KitPart(f, by_folder[f]["name"], c, by_folder[f]["mesh"], by_folder[f]["reasons"], by_folder[f]["distinct_by"])
+            for f, c in counts.items()], bought.get(kit_name))
+        for line in dfa_report.format().splitlines():
+            print(f"  {line}")
         failed = sorted({i["folder"] for used in plate_parts for i in used if i["report"].failed})
         if failed:
             verb = "fails its" if len(failed) == 1 else "fail their"
@@ -1200,6 +1554,7 @@ def cmd_kit(args) -> int:
             continue
         _write_plates_manifest(kit_name, path, plates, plate_parts, profile, kit_file, {})
         print(f"  JSON {_rel(manifest_path)}")
+        print(f"  {NO_ROLE_MAP}: a kit")
     elapsed = time.perf_counter() - t0
     if failures:
         for line in failures:

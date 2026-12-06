@@ -7,6 +7,10 @@ SUPPORT is clamped (two supports: both end faces held only across the beam, the 
 the node nearest its middle, so the beam rests and turns like the estimate's), each load from LOADS is spread
 over the nodes around its point, weighted by its class like the beam estimate (force over k_duration).
 
+Region supports (cadlib.regions): a face or a box is clamped in its `fix` directions; a screw bore
+is held by stiff springs on its wall, radial and along the screw but free round it, so one screw is
+a pivot and a moment needs two (the same model as cadlib.topology).
+
 The stress is projected to the corner nodes and read per layer direction: the stress normal to the
 layers (the print's up, from PRINT_DOWN) against the Z strength as printed, the larger principal stress
 in the layer plane against the X-Y strength. Single node peaks at a clamp, a load point or an
@@ -35,8 +39,17 @@ import trimesh
 from .checks import Report, down_vector
 from .config import PRINTER_TOML
 
-VERSION = 4                     # bump when the method changes, so old caches are not reused
+VERSION = 5                     # bump when the method changes, so old caches are not reused
 CLAMP_TOL = 0.3                 # nodes this close to the held end's plane are clamped, mm
+CG_MAXITER = 2000                # AMG-preconditioned CG converges in tens to hundreds; past this it is stuck
+CG_RTOL = 1e-8
+
+
+class LoosePieces(ValueError):
+    """Some of the part is not connected to anything held: its stiffness is singular, no solve."""
+
+
+BORE_SPRING = 10.0              # a screw bore's springs, per node: this times E times the mesh's edge
 
 
 def available() -> bool:
@@ -134,13 +147,18 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
     comp = _comp_of(ib)
     if not support.is_beam:
         clamped = region_dofs(locs.T, comp, support.regions)
+        springs = bore_springs(ib, support.regions, young, _mean_edge(points, tets))
+        k = k + springs
+        held = np.union1d(clamped, np.flatnonzero(springs.diagonal()))
     else:
         clamped = _beam_clamp(support, locs, comp)
+        held = clamped
+    _check_held(points, tets, ib, held)
 
     def rhs(loads) -> np.ndarray:
         f = np.zeros(ib.N)
         for load in loads:
-            dist = np.linalg.norm(locs.T - load.at, axis=1)
+            dist = _to_load(locs.T, load)
             near = np.flatnonzero(dist < load_radius)
             if len(near) < 3:
                 near = np.argsort(dist)[:30]
@@ -152,18 +170,105 @@ def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: f
     return _solve_cases(m, ib, k, locs, comp, clamped, cases, rhs, lam, mu)
 
 
+def _to_load(points: np.ndarray, load) -> np.ndarray:
+    """Each point's distance to the load: its point, or the nearest point of its contact zone."""
+    zone = getattr(load, "zone", None)
+    if zone is None:
+        return np.linalg.norm(points - load.at, axis=1)
+    from scipy.spatial import cKDTree
+
+    return cKDTree(zone).query(points)[0]
+
+
+def _grow(r) -> float:
+    return max(CLAMP_TOL, 0.02 * getattr(r, "d", 0.0))          # a faceted bore lies a little off its circle
+
+
 def region_dofs(points: np.ndarray, comp: np.ndarray, regions) -> np.ndarray:
-    """The dofs held by region supports (cadlib.regions): every node in a region, in its `fix`
-    directions. A region that holds nothing is an error (it missed the part)."""
+    """The dofs held by face and box supports (cadlib.regions): every node in a region, in its `fix`
+    directions. Screw bores are not clamped (bore_springs). A region that holds nothing is an error (it
+    missed the part); a lone bore with nothing else is refused, as by cadlib.topology."""
+    from .regions import Hole
+
     bounds = (points.min(axis=0), points.max(axis=0))
     held = np.zeros(len(comp), bool)
     for r in regions:
-        grow = max(CLAMP_TOL, 0.02 * getattr(r, "d", 0.0))      # a faceted bore lies a little off its circle
-        inside = r.contains(points, bounds, grow)
+        inside = r.contains(points, bounds, _grow(r))
         if not inside.any():
             raise ValueError(f"SUPPORT {r.describe()} holds no point of the part: it misses it")
-        held |= inside & np.isin(comp, r.fix)
+        if not isinstance(r, Hole):
+            held |= inside & np.isin(comp, r.fix)
+    if not held.any() and sum(isinstance(r, Hole) for r in regions) < 2:
+        raise ValueError("SUPPORT: one screw alone lets the part turn round it; add a second screw or a "
+                         "face or box the part rests on")
     return np.flatnonzero(held)
+
+
+def _mean_edge(points: np.ndarray, tets: np.ndarray) -> float:
+    return float(np.linalg.norm(points[tets[:, 0]] - points[tets[:, 1]], axis=1).mean())
+
+
+def bore_springs(ib, regions, young: float, edge: float):
+    """Stiff springs on every node of a screw bore's wall (cadlib.regions.hole), radial and along the
+    screw but free round it, so one screw is a pivot and a moment needs two, as on the real part and
+    in cadlib.topology. Stiffness: BORE_SPRING times E times the mesh's edge per node and direction."""
+    import scipy.sparse as sp
+
+    from .regions import Hole
+
+    holes = [r for r in regions if isinstance(r, Hole)]
+    n = ib.N
+    if not holes:
+        return sp.csr_matrix((n, n))
+    triples = np.vstack([np.column_stack([ib.nodal_dofs[c] for c in range(3)]),
+                         np.column_stack([ib.edge_dofs[c].ravel() for c in range(3)])])
+    pts = ib.doflocs[:, triples[:, 0]].T
+    bounds = (pts.min(axis=0), pts.max(axis=0))
+    k = BORE_SPRING * young * edge
+    rows, cols, vals = [], [], []
+    for r in holes:
+        a = np.asarray(r.axis, float)
+        for i in np.flatnonzero(r.contains(pts, bounds, _grow(r))):
+            v = pts[i] - np.asarray(r.centre)
+            radial = v - (v @ a) * a
+            dirs = [a]
+            if np.linalg.norm(radial) > 1e-9:
+                dirs.append(radial / np.linalg.norm(radial))
+            for d in dirs:
+                for ci in range(3):
+                    for cj in range(3):
+                        if d[ci] * d[cj] != 0.0:
+                            rows.append(triples[i, ci])
+                            cols.append(triples[i, cj])
+                            vals.append(k * d[ci] * d[cj])
+    return sp.csr_matrix((vals, (rows, cols)), shape=(n, n))
+
+
+def _check_held(points: np.ndarray, tets: np.ndarray, ib, held: np.ndarray) -> None:
+    """Raises LoosePieces when a connected piece of the mesh has no held degree of freedom (a loose
+    lattice island, a part cut in two): its stiffness matrix is singular and CG would never converge."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(points)
+    a = np.repeat(tets, 4, axis=1).ravel()
+    b = np.tile(tets, (1, 4)).ravel()
+    count, label = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
+    if count == 1:
+        return
+    vertex = np.full(ib.N, -1)
+    for c in range(3):
+        vertex[ib.nodal_dofs[c]] = np.arange(n)
+    held_v = vertex[held]
+    held_pieces = set(label[held_v[held_v >= 0]].tolist())
+    loose = [i for i in range(count) if i not in held_pieces]
+    if not loose:
+        return
+    p = points[tets]
+    vol = np.abs(np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), p[:, 3] - p[:, 0])) / 6
+    piece = label[tets[:, 0]]
+    sizes = ", ".join(f"{vol[piece == i].sum() / 1000:.2f}" for i in loose)
+    raise LoosePieces(f"{len(loose)} piece(s) of {sizes} cm³ not connected to the support")
 
 
 def _beam_clamp(support, locs: np.ndarray, comp: np.ndarray) -> np.ndarray:
@@ -197,7 +302,10 @@ def _solve_cases(m, ib, k, locs, comp, clamped, cases, rhs, lam, mu) -> list[Fie
     out = []
     for loads in cases:
         u = np.zeros(ib.N)
-        u[free] = solve(kk, rhs(loads)[free], solver=solver_iter_pcg(M=ml.aspreconditioner(), rtol=1e-8))
+        b = rhs(loads)[free]
+        u[free] = solve(kk, b, solver=solver_iter_pcg(M=ml.aspreconditioner(), rtol=CG_RTOL, maxiter=CG_MAXITER))
+        if np.linalg.norm(kk @ u[free] - b) > 1e3 * CG_RTOL * max(np.linalg.norm(b), 1e-30):
+            raise RuntimeError(f"FEA: the solver did not converge in {CG_MAXITER} iterations")
         strain = sym_grad(ib.interpolate(u))
         sig = 2 * mu * strain + lam * eye(trace(strain), 3)
         stress = np.empty((m.nvertices, 3, 3))
@@ -258,7 +366,7 @@ def _kept(points: np.ndarray, loads, support, band: float, radius: float, exclud
         if len(support.sides) == 2:
             keep &= s < s1 - band
     for load in loads:
-        keep &= np.linalg.norm(points - load.at, axis=1) > radius
+        keep &= _to_load(points, load) > radius
     for spot, r in exclude:
         keep &= np.linalg.norm(points - np.asarray(spot, float), axis=1) > r
     return keep
@@ -269,7 +377,9 @@ def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer) -> st
     h.update(np.ascontiguousarray(np.round(mesh.vertices, 6)).tobytes())
     h.update(np.ascontiguousarray(mesh.faces).tobytes())
     h.update(json.dumps({
-        "v": VERSION, "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir)] for l in weighted],
+        "v": VERSION, "loads": [[l.force_n, *map(float, l.at), *map(float, l.dir)]
+                                + ([] if getattr(l, "zone", None) is None else np.round(l.zone, 4).ravel().tolist())
+                                for l in weighted],
         "cases": [l.case for l in weighted], "support": list(support.sides) + [repr(r) for r in support.regions], "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
         "exclude": [[*map(float, p), float(r)] for p, r in exclude], "layer": layer,
     }, sort_keys=True).encode())
@@ -321,8 +431,12 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
         runs = []                                         # per mesh size: {case: run}
         for edge in edges:
             pts, tets = tet_mesh(mesh, edge, cfg["envelope"])
-            fields = analyse_cases(pts, tets, [g for _, g in groups], support, young, poisson,
-                                   load_radius=max(2.0, 0.5 * edge))
+            try:
+                fields = analyse_cases(pts, tets, [g for _, g in groups], support, young, poisson,
+                                       load_radius=max(2.0, 0.5 * edge))
+            except LoosePieces as e:
+                report.add("FEA", "fail", f"not solved: {e}; a loose piece cannot carry load (join it or drop it)")
+                return None
             band = max(held_band(layer), 1.5 * edge)
             per = {}
             for (name, group), field in zip(groups, fields):

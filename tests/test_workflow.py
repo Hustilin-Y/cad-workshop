@@ -57,7 +57,7 @@ def test_orient_prefers_the_cap_of_a_mushroom(tmp_path):
 
 
 def test_print_ready_export_turns_mesh_files_only(tmp_path, capsys):
-    folder = write_model(tmp_path / "shroom", MUSHROOM)
+    folder = write_model(tmp_path / "shroom", MUSHROOM + "RULES_OFF = {'bed_chamfer', 'teardrop'}\n")  # the cap's full width
     assert main(["build", str(folder), "--print-ready"]) == 0
     assert "print-ready: STL/3MF turned with +Z on the bed" in capsys.readouterr().out
     for ext in ("stl", "3mf"):
@@ -119,6 +119,43 @@ def test_set_overrides_a_parameter_for_one_run(tmp_path, capsys):
     assert "set WIDTH = 55 (was 40.0)" in capsys.readouterr().out
     assert load_mesh(folder / "out" / "plate.stl").extents[0] == pytest.approx(55)
     assert "WIDTH = 40.0" in (folder / "model.py").read_text(encoding="utf-8")   # the file is untouched
+
+
+DERIVED = (
+    "from build123d import Box, Pos\n"
+    "WIDTH = 40.0\n"
+    "WALL = 2.0\n"
+    "TOTAL = WIDTH + 2 * WALL       # computed at import\n"
+    "HALF = TOTAL / 2\n"
+    "def build(p):\n"
+    "    return Pos(0, 0, 2) * Box(TOTAL, 20, 4)\n"
+)
+
+
+def test_set_recomputes_values_derived_at_import(tmp_path, capsys):
+    folder = write_model(tmp_path / "plate", DERIVED)
+    assert main(["build", str(folder), "--set", "WIDTH=50"]) == 0
+    out = capsys.readouterr().out
+    assert "recomputed TOTAL = 54.0 (was 44.0)" in out and "recomputed HALF = 27.0 (was 22.0)" in out
+    assert load_mesh(folder / "out" / "plate.stl").extents[0] == pytest.approx(54)
+
+
+def test_a_derived_value_given_with_set_is_kept(tmp_path, capsys):
+    folder = write_model(tmp_path / "plate", DERIVED)
+    assert main(["build", str(folder), "--set", "WIDTH=50", "--set", "TOTAL=60"]) == 0
+    out = capsys.readouterr().out
+    assert "recomputed TOTAL" not in out and "recomputed HALF = 30.0" in out
+    assert load_mesh(folder / "out" / "plate.stl").extents[0] == pytest.approx(60)
+
+
+def test_derived_from_follows_chains_and_is_undone(tmp_path):
+    folder = write_model(tmp_path / "plate", DERIVED)
+    module = cad.load_model(folder)
+    assert {k: sorted(v[1]) for k, v in cad.derived_from(module, {"WALL"}).items()} == {"TOTAL": ["WALL"], "HALF": ["WALL"]}
+    restore = cad.apply_overrides(module, ["WALL=5"])
+    assert module.TOTAL == 50 and module.HALF == 25
+    restore()
+    assert (module.WALL, module.TOTAL, module.HALF) == (2.0, 44.0, 22.0)
 
 
 def test_set_rejects_unknown_names(tmp_path, capsys):

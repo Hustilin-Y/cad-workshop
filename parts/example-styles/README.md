@@ -24,6 +24,16 @@ uv run cad.py build parts/example-styles --set STYLE='gaudi'
 - `PRINT_DOWN = "-y"`: lying on its side every opening is a vertical through-cut and the load acts along the layers, the strong direction. The archetype can also rebuild for `"-x"` (standing on the wall plate): voids then get 45° roofs, holes 45° caps.
 - The plate's back (x = -`PLATE_T`) goes against the wall. The load hook for later stages is a 20 N pull straight down at the tip hole.
 
+## Load-driven (roadmap 7d)
+
+`--set DRIVEN=True` lays the bracket out by its load instead of by proportions: the archetype's wall
+plate (with its keyhole slots) and the tip eye are kept, the space between them is the design domain,
+and `cadlib.topology.styled` optimises it and draws it in the dialect (hitech a truss, gaudi arches and
+ties, parametric and biomech a graded lattice; gothic stays cosmetic). `LOAD_N` (30 N) at the tip, or
+anywhere on the arm with `--set LOAD_ALONG='shelf'`. The first build is a preliminary optimisation,
+`--topo` the full one; both are frozen in `topology.npz`. `--set LEGACY=True` builds the deprecated
+bracket-only layouts of 7a/7b (`cantilever_for_load`) instead.
+
 ## Key sizes
 
 | Parameter | Value | Source |
@@ -40,3 +50,4 @@ uv run cad.py build parts/example-styles --set STYLE='gaudi'
 - 2026-11-27: created with the style module (cantilever archetype, four dialects).
 - 2026-11-27: owner review: gothic became a flying buttress, parametric's hex field fills the web with visible grading, hitech's lattice moved to the arm's side as pockets, new biomech dialect, screws through keyhole slots instead of a bay in the web.
 - 2026-11-27: owner review 2: biomech became an organic cell web (new `organic` lattice kind), gothic got a pointed window under the arm and a spear finial; lying down, the keyhole lip over the slot has a 46° underside; standing up, relief ribs end in slopes instead of flat shelves.
+- 2026-12-01: DRIVEN now goes through tp.styled (roadmap 7d), the 7a/7b layouts under LEGACY.

@@ -17,7 +17,9 @@ from dataclasses import dataclass
 
 from build123d import Cylinder, Part, Pos
 
+from . import roles
 from .config import Profile
+from .fasteners import vent_groove
 from .layers import lock, snap
 
 EPS = 0.01            # the tool sticks out of the surface this much so the boolean leaves no skin
@@ -54,7 +56,12 @@ def pocket_depth(m: Magnet, p: Profile) -> float:
     return snap(m.h + TOLERANCE_MM, p, "up")
 
 
-def pocket(m: Magnet, p: Profile, depth: float | None = None) -> Part:
-    """A pocket for a press-fit magnet, to subtract; top at Z = 0, Ø = nominal d + p.magnet_fit_mm."""
+def pocket(m: Magnet, p: Profile, depth: float | None = None, vent: bool = False) -> Part:
+    """A pocket for a press-fit magnet, to subtract; top at Z = 0, Ø = nominal d + p.magnet_fit_mm.
+    `vent`: a groove down the wall lets the air out as the magnet goes in (fasteners.vent_groove)."""
     depth = pocket_depth(m, p) if depth is None else depth
-    return Pos(0, 0, (EPS - depth) / 2) * Cylinder((m.d + p.magnet_fit_mm) / 2, depth + EPS)
+    d = m.d + p.magnet_fit_mm
+    out = Pos(0, 0, (EPS - depth) / 2) * Cylinder(d / 2, depth + EPS)
+    if vent:
+        out += vent_groove(d, depth, p)
+    return roles.mark_tool(out, "mating", "press", source="magnets.pocket")   # its wall: a press fit

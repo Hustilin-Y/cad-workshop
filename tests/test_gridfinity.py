@@ -41,7 +41,10 @@ def test_drawer_525x296_petg_still_7():
 
 
 def test_tight_width_drops_a_cell():
-    lay = gf.baseplate_layout(525, 294.5, P)
+    # 0.05 mm short of 7 cells with their wall gaps (slide fit each side) and one joint between pieces
+    tight = 7 * gf.PITCH + 2 * P.slide_fit_mm + P.gridfinity_joint_mm - 0.05
+    assert gf.baseplate_layout(525, tight + 0.1, P).cells_y == 7
+    lay = gf.baseplate_layout(525, tight, P)
     assert lay.cells_y == 6 and sum(lay.rim[2:]) > 40
 
 

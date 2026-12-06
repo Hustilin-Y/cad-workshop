@@ -35,6 +35,17 @@ Edges follow the dialect: gothic chamfers, the others round.
 - An arm wider than the bed (246 mm usable, less a 10 mm margin) is cut square to its centreline into the fewest equal segments that fit, each cut a dovetail in a solid band across the arm. The example's arms fit whole.
 - Hooks for later stages: the load is two 7.5 N pulls straight down at the cradle floors, the support the mount's ceiling face, tunables `arm_t`, `depth`, `mount_h`.
 
+## Assembly
+
+The mount is the base part (first in `kit.py`): it goes up first, the rest hangs from it.
+
+1. Screw the mount to the ceiling, room face down, with two countersunk 3 mm wood screws driven straight up.
+2. Slide arm A (the 16 mm cradle) into the mount's -X socket from +Y until the detent snaps.
+3. Slide arm B (the 7.2 mm cradle) into the +X socket the same way.
+4. Lift the object over the cradles and lower it in (or slide it in from +Y): its 16 mm end in arm A, its flat end in arm B, against the -Y walls.
+
+Steps 2-3 run along Y instead of the screws' Z: on a ceiling the screws have to go up, while the dovetails slide sideways so the arms cannot drop out under load.
+
 ## Key sizes
 
 | Parameter | Value | Source |

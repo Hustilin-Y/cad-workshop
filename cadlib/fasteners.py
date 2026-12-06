@@ -6,6 +6,9 @@ For a side face turn the tool: `Pos(...) * Rot(0, 90, 0) * ...` (the entry faces
 
 Tolerances come from the printer profile (printer.toml), not from code.
 
+Every hole tool registers its round faces as `mating` faces (cadlib.roles): `free` for screw holes and
+nut pockets, `press` for heat-set inserts. A nut pocket's faces are planes, which no signature matches.
+
 Printing (opt-in, today's shapes stay the default):
 - `up=(x, y, 0)`: the direction that is up on the bed, in the tool's own axes before you turn it.
   A hole lying along the bed then gets a 45° roof (a teardrop), a nut pocket a 45° roof over its
@@ -13,7 +16,19 @@ Printing (opt-in, today's shapes stay the default):
 - `bridge="stepped"` on `counterbore_hole` and `nut_pocket`, for a pocket whose entry face lies on
   the bed: the first layer above the pocket keeps a slot as wide as the screw hole, the next a
   square, so every layer bridges straight between solid edges. `"sacrificial"` leaves a two-layer
-  membrane to pierce after printing instead.
+  membrane to pierce after printing instead. Without `bridge` the tool registers a bridge candidate
+  (cadlib.rules): the build's `sacrificial_bridge` rule leaves that membrane where the step ends up
+  facing down on the bed.
+- `vent=True` on blind holes something is pressed into (`insert_hole`, and `locate.press_holes`,
+  `magnets.pocket`, `shafts.bore`): a groove down the hole's wall to the bottom lets the trapped air
+  out, so the pin, magnet or shaft goes all the way in. `vent_groove` is the groove alone.
+
+Checks for a model's `_validate` (they raise ValueError with what to change):
+- `check_engagement(size, depth)`: a screw holds in plastic when it goes in at least 2 × its
+  diameter; `self_tap_hole` notes it in the report when its pilot is shorter.
+- `check_screw_access(body, at, into, size)`: a screwdriver needs `ACCESS_MM` from the screw's
+  axis to the nearest wall along its way in, or a tool channel. `at` is the hole's mouth on the
+  part's surface, so a counterbore below it is not in the way (a recessed entry helps).
 """
 
 from __future__ import annotations
@@ -25,7 +40,9 @@ from dataclasses import dataclass
 from build123d import (Box, CenterArc, Cone, Cylinder, Face, Line, Part, Pos, RegularPolygon, Rot, Wire,
                        extrude, loft)
 
+from . import roles, rules
 from .config import Profile
+from .style.log import note
 
 EPS = 0.01  # tools stick out of the surface this much so the boolean leaves no skin
 
@@ -168,6 +185,11 @@ def _down_cylinder(d: float, depth: float, up: Up = None) -> Part:
     return Pos(0, 0, -depth) * extrude(_teardrop(d, angle), amount=depth + EPS)
 
 
+def _mating(tool: Part, fit: str, name: str) -> Part:
+    """Register the tool's round faces as `mating` with `fit` (cadlib.roles) and return it unchanged."""
+    return roles.mark_tool(tool, "mating", fit, source=f"fasteners.{name}")
+
+
 def _check_bridge(bridge: str | None, up: Up) -> None:
     if bridge is None:
         return
@@ -188,7 +210,7 @@ def _stepped_layers(top: float, span: float, hole_d: float, layer: float) -> Par
 
 def clearance_hole(size: str, depth: float, p: Profile, up: Up = None) -> Part:
     """Through or blind hole for a screw: ISO 273 fine (ASME close fit for inch) + the printer's clearance."""
-    return _down_cylinder(clearance_d(size, p), depth, up)
+    return _mating(_down_cylinder(clearance_d(size, p), depth, up), "free", "clearance_hole")
 
 
 def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | None = None,
@@ -202,17 +224,20 @@ def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | No
     hole_d, cb_d = clearance_d(size, p), cbore_d(size, p)
     head = _down_cylinder(cb_d, head_depth, up)
     if bridge == "sacrificial":
-        membrane = head_depth + 2 * p.layer_mm
-        return head + Pos(0, 0, -membrane) * _down_cylinder(hole_d, depth - membrane)
-    hole = _down_cylinder(hole_d, depth, up) + head
+        membrane = head_depth + rules.MEMBRANE_LAYERS * p.layer_mm
+        hole = head + Pos(0, 0, -membrane) * _down_cylinder(hole_d, depth - membrane)
+    else:
+        hole = _down_cylinder(hole_d, depth, up) + head
     if bridge == "stepped":
         hole += _stepped_layers(head_depth, cb_d, hole_d, p.layer_mm)
-    return hole
+    if bridge is None:   # the sacrificial_bridge rule closes it when it prints upside down
+        rules.bridge_candidate(hole, through_d=hole_d, source="fasteners.counterbore_hole")
+    return _mating(hole, "free", "counterbore_hole")
 
 
 def countersunk_hole(size: str, depth: float, p: Profile, up: Up = None) -> Part:
     """Hole for a 90° countersunk screw: a cone from the head diameter down to the hole."""
-    return _countersink(clearance_d(size, p), csk_d(size, p), depth, up)
+    return _mating(_countersink(clearance_d(size, p), csk_d(size, p), depth, up), "free", "countersunk_hole")
 
 
 # Countersunk wood/plug screws with a 90° head: d → head diameter dk.
@@ -225,7 +250,8 @@ WOOD_SCREW_CLEARANCE = 0.4  # added to the thread diameter, like ISO 273 fine, s
 def wood_screw_countersunk_hole(d: float, depth: float, p: Profile, head_d: float | None = None,
                                 up: Up = None) -> Part:
     """Through hole for a countersunk wood screw of diameter d (mm): the thread passes freely, the head sits flush."""
-    return _countersink(wood_clearance_d(d, p), wood_head_d(d, p, head_d), depth, up)
+    return _mating(_countersink(wood_clearance_d(d, p), wood_head_d(d, p, head_d), depth, up), "free",
+                   "wood_screw_countersunk_hole")
 
 
 def _countersink(hole_d: float, head_d: float, depth: float, up: Up = None) -> Part:
@@ -280,7 +306,9 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
         pocket += Pos(slot / 2, 0, (EPS - depth) / 2) * Box(slot, s, depth + EPS)
     if bridge == "stepped":
         pocket += _stepped_layers(depth, nut_corners(size, p), clearance_d(size, p), p.layer_mm)
-    return pocket
+    if bridge is None:   # the sacrificial_bridge rule closes the screw hole when it prints upside down
+        rules.bridge_candidate(pocket, through_d=clearance_d(size, p), source="fasteners.nut_pocket")
+    return _mating(pocket, "free", "nut_pocket")
 
 
 # Пилотное отверстие, чтобы метрический винт сам нарезал резьбу в пластике: ≈ внутренний
@@ -295,11 +323,27 @@ def self_tap_hole(size: str, depth: float, up: Up = None) -> Part:
     if key not in SELF_TAP_D:
         raise ValueError(f"Пилот под {size} не описан, есть: {', '.join(SELF_TAP_D)}")
     d = SELF_TAP_D[key]
-    return _down_cylinder(d, depth, up) + chamfer_ring(d, 0.3)
+    if depth < ENGAGE_D * nominal_d(key) - 1e-9:
+        note("fasteners", f"self_tap_hole {key} {depth:g} mm deep: under {ENGAGE_D:g} × d = "
+                          f"{ENGAGE_D * nominal_d(key):g} mm, the screw may strip the plastic")
+    return _mating(_down_cylinder(d, depth, up) + chamfer_ring(d, 0.3), "free", "self_tap_hole")
+
+
+def vent_width(p: Profile) -> float:
+    """A vent groove's width and depth into the wall: two lines, at least 1 mm, so it stays open."""
+    return max(1.0, 2 * p.nozzle_mm)
+
+
+def vent_groove(d: float, depth: float, p: Profile, angle: float = 0.0) -> Part:
+    """A square groove down the wall of a Ø`d` hole, `depth` deep, at `angle` degrees from +X about Z:
+    the air under a pressed-in part escapes up it. Top at Z = 0, to subtract with the hole."""
+    w = vent_width(p)
+    groove = Pos(d / 2 + w / 2 - EPS, 0, (EPS - depth) / 2) * Box(w + 2 * EPS, w, depth + EPS)
+    return Rot(0, 0, angle) * groove
 
 
 def insert_hole(size: str, p: Profile, hole_d: float | None = None, length: float | None = None, extra: float = 1.0,
-                up: Up = None) -> Part:
+                up: Up = None, vent: bool = False) -> Part:
     """Hole for a heat-set insert: the maker's diameter, depth = insert length + `extra` for displaced plastic.
 
     No printer clearance is added: the makers' D3 is meant for a printed hole, and the insert has to
@@ -310,4 +354,78 @@ def insert_hole(size: str, p: Profile, hole_d: float | None = None, length: floa
     length = m.insert_l if length is None else length
     if d is None or length is None:
         raise ValueError(f"insert size for {size} isn't described: measure the insert and pass hole_d and length")
-    return _down_cylinder(d, length + extra, up) + chamfer_ring(d, 0.4)
+    hole = _down_cylinder(d, length + extra, up) + chamfer_ring(d, 0.4)
+    if vent:
+        hole += vent_groove(d, length + extra, p)
+    return _mating(hole, "press", "insert_hole")
+
+
+# --- checks for _validate ------------------------------------------------------------
+
+ENGAGE_D = 2.0          # a screw into plastic engages at least this many diameters (Smyth)
+ACCESS_MM = 16.0        # from a screw's axis to the nearest wall along the driver's way in (DFMA)
+ACCESS_REACH = 50.0     # how far out from the entry the driver's way is looked at, mm
+
+
+def nominal_d(size: str) -> float:
+    """A metric screw's nominal diameter: "M3" -> 3.0."""
+    try:
+        return float(size.upper().lstrip("M"))
+    except ValueError:
+        raise ValueError(f"{size!r} is not a metric size like M3") from None
+
+
+def check_engagement(size: str, depth: float, name: str = "") -> None:
+    """Raise if a screw goes into plastic less than ENGAGE_D × its diameter (it strips)."""
+    need = ENGAGE_D * nominal_d(size)
+    if depth < need - 1e-9:
+        what = f"{name} " if name else ""
+        raise ValueError(f"{what}{size} screw engages {depth:g} mm: at least {need:g} ({ENGAGE_D:g} × d), "
+                         "or use a heat-set insert or a nut")
+
+
+def screw_clearance(body: Part, at: Sequence[float], into: Sequence[float], *, core_d: float = 0.0,
+                    reach: float = ACCESS_REACH, need: float = ACCESS_MM) -> float:
+    """The free radius round a screw's axis along the driver's way in: from `at` (the hole's mouth on
+    the part) back out against `into` (the direction the screw goes), `reach` long. The way widens at
+    45° from the mouth to the tested radius, then runs straight: the driver's shaft is thin at the
+    tip and the hand is higher, so a low fillet beside the mouth is no obstacle but a tall wall is.
+    Nothing of `body` inside `core_d` counts. Capped at `need`; to 0.25 mm."""
+    import numpy as np
+    from build123d import Plane
+
+    a, d = np.asarray(at, float), np.asarray(into, float)
+    d = d / np.linalg.norm(d)
+    out = Plane(origin=tuple(a), z_dir=tuple(-d))          # +Z of this plane points out of the part
+
+    r0 = max(core_d / 2, 1.0)                              # the way's radius at the mouth
+
+    def hit(r: float) -> bool:
+        if r <= r0:
+            return False
+        flare = r - r0                                       # 45°: as high as it widens
+        way = out * (Pos(0, 0, EPS + flare / 2) * Cone(r0, r, flare)
+                     + Pos(0, 0, EPS + flare + (reach - flare) / 2) * Cylinder(r, max(reach - flare, EPS)))
+        if core_d > 0:
+            way -= out * Pos(0, 0, reach / 2) * Cylinder(core_d / 2, reach + 2 * EPS)
+        return (body & way).volume > 1e-6
+
+    if not hit(need):
+        return need
+    lo, hi = core_d / 2, need
+    while hi - lo > 0.25:
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if hit(mid) else (mid, hi)
+    return lo
+
+
+def check_screw_access(body: Part, at: Sequence[float], into: Sequence[float], size: str,
+                       *, core_d: float = 0.0, need: float = ACCESS_MM, name: str = "") -> None:
+    """Raise if a wall stands nearer than `need` to a screw's axis on the driver's way in, from the
+    hole's mouth `at` (on the part's surface) back out against `into`. `core_d`: a Ø round the axis
+    to ignore (a boss the driver goes through)."""
+    free = screw_clearance(body, at, into, core_d=core_d, need=need)
+    if free < need:
+        what = f"{name} " if name else ""
+        raise ValueError(f"{what}{size} screw at {tuple(round(float(v), 2) for v in at)}: a wall {free:.1f} mm "
+                         f"from its axis, a screwdriver wants {need:g}. Move the screw or open a tool channel")

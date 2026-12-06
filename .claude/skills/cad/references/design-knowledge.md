@@ -66,6 +66,12 @@ All CNC Kitchen [COMM], M3, PLA or PETG.
   objective scoring with an anisotropic strength term reported up to 3× tensile gain from
   orientation alone [PR] Shen 2020. `cad.py orient` today ranks islands, base and overhangs.
 
+## Face roles and the compiler's rules
+
+- Each face of a part has a role (bed, mating, thread, cosmetic, hidden, seam). Helpers tag cylinders, cones and threads by signature; planar mating faces (a D-shaft flat, square or knurled bores, nut pockets) are never matched, so the model marks them with `roles.mark(faces, "mating", fit)`. The geometry rules cannot recognise such faces either.
+- Fits live in the helpers, where the clearance comes from `printer.toml` and from the coupons. The compiler never offsets a mating face, so a rule that shaped it would silently change a tested fit. For the same reason `teardrop` leaves press and slide holes round, and `overhang_chamfer` chamfers a convex fillet tangent to its arc, so the part keeps the fillet's material.
+- Cosmetic-zone caveat (print-quality spike, Bambu 3MF modifiers): a modifier that cuts a cosmetic outer face splits the outer wall there and adds seam-like lines on the visible face. Reinforce zones should end inside hidden or seam faces, which is why the role map flags a zone `touches_cosmetic`.
+
 ## Infill and walls
 
 - Walls carry bending. Infill matters less than expected for mass: dropping PLA infill from

@@ -30,7 +30,6 @@ reads the real shape). The safety factor in printer.toml covers the rest.
 from __future__ import annotations
 
 import math
-import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -38,7 +37,7 @@ import numpy as np
 import trimesh
 
 from .checks import Report, down_vector
-from .config import PRINTER_TOML
+from .config import PRINTER_TOML, printer_data
 
 G = 9.81
 CLASSES = ("short", "repeated", "held", "cyclic")
@@ -64,6 +63,8 @@ class Load:
     cycles: int = 0
     stated: bool = True        # the model gave the class (or "held")
     case: str | None = None    # acts only in this load case; None: in every case
+    contact: tuple | None = None    # (kind, mm): "pad" length, "face" size, "eye" pin Ø; None: at a point
+    zone: np.ndarray | None = None  # (k, 3) points the force is spread over (cadlib.topology sets them)
 
     @property
     def held(self) -> bool:
@@ -82,8 +83,7 @@ class Support:
 
 
 def _data(path: Path = PRINTER_TOML) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return printer_data(path)
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ def _load(i: int, raw) -> Load:
     where = f"LOADS[{i}]"
     if not isinstance(raw, dict):
         raise ValueError(f"{where}: a dict like {{'kg': 5, 'at': (x, y, z), 'dir': '-z'}}")
-    unknown = set(raw) - {"kg", "n", "at", "dir", "held", "class", "cycles", "case"}
+    unknown = set(raw) - {"kg", "n", "at", "dir", "held", "class", "cycles", "case", "contact"}
     if unknown:
         raise ValueError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
     if ("kg" in raw) == ("n" in raw):
@@ -168,7 +168,29 @@ def _load(i: int, raw) -> Load:
     case = raw.get("case")
     if "case" in raw and (not isinstance(case, str) or not case.strip()):
         raise ValueError(f"{where}: case {case!r} must be a name like \"tip\" (loads with one case act together)")
-    return Load(force, at, _vec(raw.get("dir"), f"{where} dir"), cls, cycles, stated, case)
+    return Load(force, at, _vec(raw.get("dir"), f"{where} dir"), cls, cycles, stated, case,
+                _contact(where, raw["contact"]) if "contact" in raw else None)
+
+
+CONTACT_EXTENT = {"pad": "length", "face": "size", "eye": "d"}
+
+
+def _contact(where: str, raw) -> tuple[str, float]:
+    """("pad" | "face" | "eye", mm) from a LOADS "contact" like {"kind": "pad", "length": 80}; the kind
+    defaults to "pad"."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: contact {raw!r} must be a dict like {{'kind': 'pad', 'length': 80}}")
+    kind = raw.get("kind", "pad")
+    if kind not in CONTACT_EXTENT:
+        raise ValueError(f"{where}: contact kind {kind!r} is not one of {', '.join(CONTACT_EXTENT)}")
+    key = CONTACT_EXTENT[kind]
+    unknown = set(raw) - {"kind", key}
+    if unknown:
+        raise ValueError(f"{where}: contact {kind!r} takes {key!r} (mm), not {', '.join(sorted(unknown))}")
+    mm = raw.get(key)
+    if isinstance(mm, bool) or not isinstance(mm, (int, float)) or not mm > 0:
+        raise ValueError(f"{where}: contact {kind!r} needs {key!r}, a size in mm above 0")
+    return kind, float(mm)
 
 
 def cases_of(loads: list[Load]) -> list[tuple[str | None, list[Load]]]:
