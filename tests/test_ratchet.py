@@ -9,14 +9,14 @@ from cadlib import ratchet as rt
 from cadlib.checks import check_mesh
 from cadlib.config import load_profile
 from cadlib.export import shape_to_mesh
-from cadlib.snaps import FRICTION
+from cadlib.snaps import friction
 
 P = load_profile()          # 0.4 nozzle
 
 
 def test_default_undercut_pulls_the_pawl_in():
     g = rt.layout(12, 20, 3, P)
-    assert math.tan(math.radians(g.undercut)) == pytest.approx(rt.UNDERCUT_MARGIN * FRICTION)
+    assert math.tan(math.radians(g.undercut)) == pytest.approx(rt.UNDERCUT_MARGIN * friction(P.material))
     rt.check_ratchet(g)
     with pytest.raises(ValueError, match="does not pull the pawl in"):
         rt.check_ratchet(rt.layout(12, 20, 3, P, undercut=10))

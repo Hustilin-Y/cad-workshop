@@ -491,6 +491,110 @@ def _snap(cs: list[float], p: Profile, **_) -> Coupon:
                   goes_into=f"[materials.{p.material}] snap_strain_repeat or snap_strain_once in printer.toml")
 
 
+# --- friction: ramps at stepped angles and a block -------------------------------------------
+
+RAMP_L = 30.0          # a ramp's base, mm
+RAMP_T = 12.0          # its thickness: the coupon's height on the bed, mm
+RAMP_GAP = 4.0
+FRICTION_BLOCK = (10.0, 10.0, 12.0)   # the sliding block, printed standing: its sides are walls
+
+
+def _friction(cs: list[float], p: Profile, **_) -> Coupon:
+    """Ramps standing on the bed, their slopes vertical walls drawn by perimeters (as a ratchet's face
+    or a snap's side), each labelled with its angle on top, and a block whose sides are walls too."""
+    body = None
+    per_row = max(1, int((p.usable_volume_mm[0] - 2 * EDGE) // (RAMP_L + RAMP_GAP)))
+    row_h = RAMP_L * math.tan(math.radians(max(cs))) + RAMP_GAP
+    for i, a in enumerate(cs):
+        x, y = (i % per_row) * (RAMP_L + RAMP_GAP), -(i // per_row) * row_h
+        h = RAMP_L * math.tan(math.radians(a))
+        ramp = extrude(Polygon((x, y), (x + RAMP_L, y), (x, y + h), align=None), amount=RAMP_T)
+        ramp -= extrude(Pos(x + RAMP_L / 4, y + h / 4, RAMP_T - _relief(p)) * label(f"{a:g}", LABEL_SIZE * 0.8),
+                        amount=_relief(p) + 0.01)
+        body = ramp if body is None else body + ramp
+    bx, by, bz = FRICTION_BLOCK
+    rows = (len(cs) - 1) // per_row + 1
+    body += Pos(bx / 2, -(rows - 1) * row_h - BODY_GAP - by / 2, bz / 2) * Box(bx, by, bz)   # below the ramps
+    return Coupon("coupon-friction", body, len(cs) + 1, "",
+                  "Lay each ramp on its long base side, slope up, and put the block on the slope on one of its "
+                  "sides, its layer lines running down the slope (as a ratchet's or a snap's face meets its "
+                  "partner). Start at the lowest angle: the first angle where the block slides off by itself from "
+                  "rest is the friction angle. tan of it goes into friction_mu (12.5° → 0.22, 15° → 0.27, "
+                  "17.5° → 0.32, 20° → 0.36, 22.5° → 0.41, 25° → 0.47). Tell me the angle.",
+                  whole=True, goal="fit",
+                  goes_into=f"[materials.{p.material}] friction_mu in printer.toml (tan of the angle)")
+
+
+# --- detent: rotors with stepped notch depth on pins, a spring arm each ------------------------
+
+DETENT_R = 12.0
+DETENT_H = 5.0
+DETENT_PIN_D = 6.0
+DETENT_BASE_T = 2.0
+
+
+def _detent(cs: list[float], p: Profile, **_) -> Coupon:
+    from .detent import Detent, detent_arm, notches
+
+    pitch_x = 2 * DETENT_R + 28.0
+    per_row = max(1, int((p.usable_volume_mm[0] - 2 * EDGE) // pitch_x))
+    pitch_y = 2 * DETENT_R + 24.0
+    stator_rows = (len(cs) - 1) // per_row + 1
+    parts, rotors = None, None
+    for i, c in enumerate(cs):
+        cx, cy = (i % per_row) * pitch_x, -(i // per_row) * pitch_y
+        d = Detent(r=DETENT_R, angles=(0, 45, 90, 135, 180, 225, 270, 315), p=p, depth=c, height=DETENT_H)
+        arm, _ = detent_arm(d, length=12.0, width=DETENT_H)
+        # the stator: a base plate with an axle pin, the arm standing on the plate
+        base = Pos(cx + 6, cy - 2, DETENT_BASE_T / 2) * Box(2 * DETENT_R + 24, 2 * DETENT_R + 20, DETENT_BASE_T)
+        pin = Pos(cx, cy, DETENT_BASE_T + (DETENT_H + 1) / 2) * Cylinder(DETENT_PIN_D / 2, DETENT_H + 1)
+        stator = base + pin + Pos(cx, cy, DETENT_BASE_T) * arm
+        stator += extrude(Pos(cx - DETENT_R + 3, cy - DETENT_R - 6, DETENT_BASE_T) * label(label_text(c), LABEL_SIZE),
+                          amount=_relief(p))
+        parts = stator if parts is None else parts + stator
+        # the rotor, printed beside: notched rim, a slide-fit bore for the pin
+        rotor = Pos(0, 0, DETENT_H / 2) * Cylinder(DETENT_R, DETENT_H) - notches(d)
+        rotor -= Pos(0, 0, DETENT_H / 2) * Cylinder((DETENT_PIN_D + p.print_in_place_gap_mm) / 2 + 0.05, DETENT_H + 1)   # turns: a slide fit needed grease
+        # its depth debossed on top, between the bore and the rim: rotors come off the plate and get mixed up
+        rotor -= extrude(Pos(0, DETENT_R / 2 + 0.5, DETENT_H - _relief(p)) * label(label_text(c), LABEL_SIZE * 0.8),
+                         amount=_relief(p) + 0.01)
+        rx = (i % per_row) * pitch_x
+        ry = -stator_rows * pitch_y - (i // per_row) * (2 * DETENT_R + BODY_GAP)
+        rotor = Pos(rx, ry, 0) * rotor
+        rotors = rotor if rotors is None else rotors + rotor
+    return Coupon("coupon-detent", parts + rotors, 2 * len(cs), "",
+                  "Each stator and its rotor are labelled with the notch depth. Put the rotor with the same label on its pin, "
+                  "notches at the spring arm's bump, and turn it by hand both ways a few times. The depth that "
+                  "clicks clearly into every notch and turns without forcing goes to Detent's default depth; "
+                  "say too if the arm whitens at its root.",
+                  whole=True, goal="fit", goes_into="cadlib.detent's default notch depth (tell me the depth)")
+
+
+# --- pilot: self-tapping screw pilots at stepped diameters -------------------------------------
+
+PILOT_DEPTH = 8.0
+
+
+def _pilot(cs: list[float], p: Profile, size: str = "M3", **_) -> Coupon:
+    """Blind pilots of the stated diameters (no clearance added: the screw cuts its own thread), each
+    PILOT_DEPTH deep (over 2 × d), in a block."""
+    widest = max(cs)
+    cell_w = max(widest, 2 * LABEL_SIZE) + 2 * GAP + 2
+    cell_d = widest + LABEL_GAP + LABEL_SIZE + 2 * GAP
+    xy = _grid(len(cs), cell_w, cell_d, p)
+    t = PILOT_DEPTH + 2.0
+    hole_y = (cell_d - 2 * GAP) / 2 - widest / 2
+    label_y = hole_y - widest / 2 - LABEL_GAP - LABEL_SIZE / 2
+    body = _plate(xy, cell_w, cell_d, t)
+    body -= [Pos(x, y + hole_y, t - PILOT_DEPTH / 2 + 0.01) * Cylinder(c / 2, PILOT_DEPTH + 0.02) for c, (x, y) in zip(cs, xy)]
+    body += [extrude(Pos(x, y + label_y, t) * label(f"{c:.1f}", LABEL_SIZE), amount=_relief(p)) for c, (x, y) in zip(cs, xy)]
+    return Coupon(f"coupon-pilot-{size}", body, 1, "",
+                  f"Drive a real {size} self-tapping (or machine) screw into each hole with a screwdriver. The "
+                  "smallest diameter that takes the screw all the way without cracking the plastic or a "
+                  "wrist-breaking torque, and holds when you pull on it, is the pilot for self_tap_hole.",
+                  whole=True, goal="fit", goes_into=f"cadlib.fasteners SELF_TAP_D['{size}'] (tell me the diameter)")
+
+
 FEATURES: dict[str, Feature] = {
     "hole": Feature((0.0, 0.5, 0.1), "hole_clearance_mm", _hole, ("d",)),
     "press": Feature((0.0, 0.25, 0.05), "press_fit_mm", _pin_hole("press"), ("d",)),
@@ -501,6 +605,9 @@ FEATURES: dict[str, Feature] = {
     "bend": Feature((0.0, 0.0, 1.0), "", _bend, ("series",), stepped=False, fit=False),
     "shaft": Feature((0.0, 0.45, 0.05), "shaft_press_mm", _shaft, ("size",)),
     "snap": Feature((1.0, 4.0, 0.5), "", _snap, fit=False),                           # strain in percent
+    "friction": Feature((10.0, 35.0, 2.5), "", _friction, fit=False),                 # ramp angles
+    "detent": Feature((0.60, 1.05, 0.15), "", _detent, fit=False),   # from just over the least bite snaps allows at a 0.25 slide fit
+    "pilot": Feature((2.4, 3.0, 0.1), "", _pilot, ("size",), fit=False),               # pilot diameters
 }
 
 

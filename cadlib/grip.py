@@ -3,7 +3,8 @@
 The form of a grip picks the motion, so each tool is for one motion, and goes only where the hand
 acts (a one-sided pad also tells which way up the part is held):
 
-    flutes(d, height, p)          a round knob that turns: grooves down its side
+    fluted_knob(d, height, p)     a round knob that turns: the knob itself, grooves with rounded edges
+    flutes(d, height, p)          the grooves alone, as a cutter (their edges stay sharp)
     ribs(width, length, p)        a pad that is pressed or slid along: low ribs across the motion
     finger_groove(length, p)      a lid that slides: a shallow dish with no overhang, it can only be pushed
 
@@ -23,7 +24,7 @@ from __future__ import annotations
 
 import math
 
-from build123d import Box, Cylinder, Part, Pos, Rot
+from build123d import Box, Circle, Cylinder, Part, Pos, Rot, Sketch, extrude, offset
 
 from .config import Profile
 from .layers import snap
@@ -66,6 +67,29 @@ def flutes(d: float, height: float, p: Profile, pitch: float = FLUTE_PITCH, n: i
         f = Rot(0, 0, 360.0 * k / n) * one
         out = f if out is None else out + f
     return out
+
+
+EDGE_R = 0.6            # a knob's flute edges are rounded this much: sharp ones cut the hand when turned hard
+
+
+def fluted_knob(d: float, height: float, p: Profile, pitch: float = FLUTE_PITCH, n: int | None = None,
+                edge_r: float = EDGE_R) -> Part:
+    """A round knob Ø`d`, `height` along Z from z = 0, with flutes down its side whose edges are rounded
+    by `edge_r` (test plate 2026-12-05: sharp lands cut the hand). Fuse a shaft bore or a base to it."""
+    if d <= 0 or height <= 0:
+        raise ValueError("fluted_knob: d and height must be positive")
+    n = flute_count(d, p, pitch) if n is None else n
+    step = math.pi * d / n
+    r = step / 3
+    if step - 2 * r < _min_w(p):
+        raise ValueError(f"fluted_knob: {n} flutes round Ø{d:g} leave lands under two lines: fewer flutes or a larger knob")
+    rr = min(edge_r, (step - 2 * r) / 3)
+    section = Sketch() + Circle(d / 2)
+    for k in range(n):
+        a = math.radians(360.0 * k / n)
+        section -= Pos(d / 2 * math.cos(a), d / 2 * math.sin(a)) * Circle(r)
+    section = offset(offset(section, amount=-rr), amount=rr)      # an opening: rounds the land edges
+    return extrude(section, amount=height)
 
 
 def ribs(width: float, length: float, p: Profile, pitch: float = RIB_PITCH, layers: int = RIB_LAYERS) -> Part:
