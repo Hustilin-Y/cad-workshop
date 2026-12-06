@@ -19,6 +19,7 @@ Three ways to name a role, collected while the model builds and drained afterwar
 
 `classify` then gives every face of the final shape one role: an override beats a helper mark, a helper
 mark beats the automatic rules (bed, then hidden, the rest cosmetic), a later override beats an earlier one.
+The strips between a thread's turns (round faces a thread helper cannot mark) take its `thread` role.
 Face i of the result is the shape's i-th face as `facemesh.tessellate` walks them (`fm.face == i`).
 """
 
@@ -51,6 +52,11 @@ HIDDEN_SAMPLES = 3         # sample points per face (its largest triangles)
 HIDDEN_BLOCKED = 0.9       # a face is hidden when every sample has at least this share of its rays blocked
 BED_TOL_MM = 0.05          # a bed face lies this close to the part's extreme along `down`
 ROLE_MAX_TRIANGLES = 300_000  # a mesh part over this gets no role map (the server's memory)
+# A part with more faces (or mesh regions) than this gets no role map: the classifier's time and the
+# sidecar grow with the faces, not the triangles (32 rays from up to 3 points per face: 1-5 ms a face
+# on the PC, 53 450 regions of a faceted mesh took 69 s). The largest today: 1 357 regions
+# (example-topology), 616 faces (calibration); at the cap, about 5-20 s on the PC. Ruling P35.
+ROLE_MAX_FACES = 4_000
 
 BED_ANGLE_DEG = 1.0        # a bed face's normal is this close to `down`
 OVERRIDE_ANGLE_DEG = 5.0   # an overridden face's normal is this close to the marked face's
@@ -58,6 +64,9 @@ RAY_OFFSET_MM = 0.01       # hidden-face rays start this far off the face, along
 THREAD_UV_SAMPLES = 9      # a thread tool's helical faces are sampled on this grid for their radial span
 RAY_PAIR_BATCH = 250_000   # ray-triangle pairs tested at once by the hidden-face rays: ~75 MB of temporaries
 RAY_PROBE_RAYS = 64        # the first block of rays per segment round, before the candidates per ray are known
+HIDDEN_SAMPLE_BATCH = 2_048   # hidden-face sample points sent to the ray caster at once (x HIDDEN_RAYS rays)
+THREAD_SECTORS = 8         # a thread face winds round an axis when its points fall in
+THREAD_SECTORS_MIN = 6     # at least this many of this many sectors round it
 
 
 @dataclass(frozen=True)
@@ -235,6 +244,21 @@ def restore(marks: Iterable[Mark]) -> None:
     _marks.extend(marks)
 
 
+def over_cap(triangles: int, faces: int | None = None, what: str = "faces") -> str | None:
+    """Why a part gets no roles: its triangles over ROLE_MAX_TRIANGLES, or its faces (`what`: "regions"
+    for a mesh part's) over ROLE_MAX_FACES; None when it is within both."""
+    if triangles > ROLE_MAX_TRIANGLES:
+        return f"{triangles} triangles, over the cap of {ROLE_MAX_TRIANGLES}"
+    if faces is not None and faces > ROLE_MAX_FACES:
+        return f"{faces} {what}, over the cap of {ROLE_MAX_FACES}"
+    return None
+
+
+def face_count(fm: FaceMesh) -> int:
+    """The faces (or mesh regions) `fm` numbers."""
+    return int(fm.face.max()) + 1 if len(fm.face) else 0
+
+
 def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[float, float, float],
              *, find_hidden: bool = True) -> RoleMap:
     """One role per face of `shape` (or per region of a mesh part, `shape` None), the part lying on `down`.
@@ -274,6 +298,8 @@ def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[f
         notes.append("helper marks ignored: a mesh part has no B-rep faces to match")
     elif helpers:
         _apply_helpers(helpers, faces, fm, groups, role, fit, reason, notes)
+    if faces is not None:
+        _tag_thread_strips(faces, fm, groups, role, fit, reason)
 
     free = np.array([r is None for r in role], dtype=bool)
     bed = bed_faces(fm, d, n) & free
@@ -522,6 +548,58 @@ def _thread_rule(i: int, threads: list[_Rule], axes, fm: FaceMesh, groups: _Grou
     return None
 
 
+def _tag_thread_strips(faces: list[Face], fm: FaceMesh, groups: _Groups, role, fit, reason) -> None:
+    """Give the strips between a thread's turns the role, fit and reason of the thread face they lie in.
+
+    A thread helper marks only its helical faces: the strips between the turns (the root, the crest) are
+    plain cylinders or cones it cannot mark by signature, as a threaded tube's wall would match any hole
+    of its radius. A strip: a round face no mark took, a `thread` face winding round its axis (points in
+    at least THREAD_SECTORS_MIN of THREAD_SECTORS sectors round it) over the same stretch, the strip's
+    radii between the thread face's. The geometry rules read the role, so they keep strips as they are.
+    """
+    threads = [j for j, r in enumerate(role) if r == "thread"]
+    if not threads:
+        return
+    for i, face in enumerate(faces):
+        if role[i] is None:
+            j = _strip_of(face, groups.of(i), threads, fm, groups)
+            if j is not None:
+                role[i], fit[i], reason[i] = "thread", fit[j], reason[j]
+
+
+def _strip_of(face: Face, tris: np.ndarray, threads: list[int], fm: FaceMesh, groups: _Groups) -> int | None:
+    """The thread face (of `threads`) the round face (its triangles `tris`) lies between the turns of."""
+    surface = BRepAdaptor_Surface(face.wrapped)
+    kind = surface.GetType()
+    if kind not in (GeomAbs_Cylinder, GeomAbs_Cone) or len(tris) == 0:
+        return None
+    geom = surface.Cylinder() if kind == GeomAbs_Cylinder else surface.Cone()
+    base, axis = np.array(geom.Location().Coord()), np.array(geom.Axis().Direction().Coord())
+    side = np.cross(axis, [1.0, 0, 0] if abs(axis[0]) < 0.9 else [0, 1.0, 0])
+    side /= np.linalg.norm(side)
+
+    def about(t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(radius, position along the axis, angle round it) of the mesh points of triangles `t`."""
+        rel = fm.mesh.vertices[np.unique(fm.mesh.faces[t])] - base
+        along = rel @ axis
+        radial = rel - np.outer(along, axis)
+        angle = np.arctan2(radial @ np.cross(axis, side), radial @ side)
+        return np.linalg.norm(radial, axis=1), along, angle
+
+    r, along, _ = about(tris)
+    for j in threads:
+        t = groups.of(j)
+        if len(t) == 0:
+            continue
+        tr, talong, tangle = about(t)
+        sectors = np.unique(np.floor((tangle + np.pi) / (2 * np.pi) * THREAD_SECTORS).astype(int) % THREAD_SECTORS)
+        if (len(sectors) >= THREAD_SECTORS_MIN
+                and tr.min() - MATCH_TOL_MM <= r.min() and r.max() <= tr.max() + MATCH_TOL_MM
+                and talong.min() - MATCH_TOL_MM <= along.max() and along.min() <= talong.max() + MATCH_TOL_MM):
+            return j
+    return None
+
+
 # --- automatic rules -----------------------------------------------------------------------------
 
 def bed_faces(fm: FaceMesh, d: np.ndarray, n: int) -> np.ndarray:
@@ -550,7 +628,8 @@ def _hidden_faces(fm: FaceMesh, groups: _Groups, candidates: np.ndarray) -> np.n
     """Faces whose every sample point (up to HIDDEN_SAMPLES largest triangles) has at least
     HIDDEN_BLOCKED of its HIDDEN_RAYS rays blocked by the part itself.
 
-    The samples go rank by rank, so a face drops out at its first open sample (most faces at the first).
+    The samples go rank by rank, so a face drops out at its first open sample (most faces at the first),
+    and HIDDEN_SAMPLE_BATCH at a time, so the rays' arrays stay bounded however many faces there are.
     """
     hidden = candidates & (np.bincount(fm.face, minlength=len(candidates)) > 0)
     local = _hemisphere()
@@ -560,18 +639,26 @@ def _hidden_faces(fm: FaceMesh, groups: _Groups, candidates: np.ndarray) -> np.n
         samples = samples[fm.mesh.area_faces[samples] > 0]
         if len(samples) == 0:
             break
-        normal = fm.mesh.face_normals[samples]
-        origin = fm.mesh.triangles_center[samples] + RAY_OFFSET_MM * normal
-        # an orthonormal frame per sample, the hemisphere's Z along the normal
-        helper = np.where(np.abs(normal[:, :1]) < 0.9, [[1.0, 0, 0]], [[0, 1.0, 0]])
-        t1 = np.cross(normal, helper)
-        t1 /= np.linalg.norm(t1, axis=1)[:, None]
-        t2 = np.cross(normal, t1)
-        dirs = local[None, :, :1] * t1[:, None] + local[None, :, 1:2] * t2[:, None] + local[None, :, 2:] * normal[:, None]
-        hit = _blocked(fm.mesh, np.repeat(origin, HIDDEN_RAYS, axis=0), dirs.reshape(-1, 3))
-        open_ = hit.reshape(-1, HIDDEN_RAYS).mean(axis=1) < HIDDEN_BLOCKED
-        hidden[fm.face[samples[open_]]] = False
+        for start in range(0, len(samples), HIDDEN_SAMPLE_BATCH):
+            batch = samples[start:start + HIDDEN_SAMPLE_BATCH]
+            open_ = _open_samples(fm.mesh, batch, local)
+            hidden[fm.face[batch[open_]]] = False
     return hidden
+
+
+def _open_samples(mesh, samples: np.ndarray, local: np.ndarray) -> np.ndarray:
+    """Whether each sample triangle's centre sees out: under HIDDEN_BLOCKED of its rays (the hemisphere
+    `local` turned to its normal) blocked by the mesh."""
+    normal = mesh.face_normals[samples]
+    origin = mesh.triangles_center[samples] + RAY_OFFSET_MM * normal
+    # an orthonormal frame per sample, the hemisphere's Z along the normal
+    helper = np.where(np.abs(normal[:, :1]) < 0.9, [[1.0, 0, 0]], [[0, 1.0, 0]])
+    t1 = np.cross(normal, helper)
+    t1 /= np.linalg.norm(t1, axis=1)[:, None]
+    t2 = np.cross(normal, t1)
+    dirs = local[None, :, :1] * t1[:, None] + local[None, :, 1:2] * t2[:, None] + local[None, :, 2:] * normal[:, None]
+    hit = _blocked(mesh, np.repeat(origin, HIDDEN_RAYS, axis=0), dirs.reshape(-1, 3))
+    return hit.reshape(-1, HIDDEN_RAYS).mean(axis=1) < HIDDEN_BLOCKED
 
 
 def _blocked(mesh, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
@@ -583,7 +670,9 @@ def _blocked(mesh, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
     first hit or where it leaves the mesh's box.
 
     Memory stays bounded: the rays go to the r-tree in blocks sized from the candidates per ray seen so
-    far (RAY_PROBE_RAYS first, at most doubling), and the pairs are tested RAY_PAIR_BATCH at a time.
+    far (at most doubling), and the pairs are tested RAY_PAIR_BATCH at a time. The first block of each
+    round, before any count is known, is RAY_PROBE_RAYS rays, fewer on a big mesh: no more rays than
+    RAY_PAIR_BATCH pairs would hold if each ray met every triangle (at least one ray).
     """
     lo, hi = mesh.bounds
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -591,12 +680,13 @@ def _blocked(mesh, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
         far = np.nanmin(np.maximum((lo - origins) * inv, (hi - origins) * inv), axis=1)   # where it leaves the box
     tree = mesh.triangles_tree
     triangles = mesh.triangles
+    probe = max(min(RAY_PROBE_RAYS, RAY_PAIR_BATCH // max(len(triangles), 1)), 1)
     hit = np.zeros(len(origins), dtype=bool)
     active = np.flatnonzero(far > 0)
     t0, step = 0.0, max(float(np.linalg.norm(hi - lo)) / 64, RAY_OFFSET_MM)
     while len(active):
         t1 = t0 + step
-        start, size = 0, RAY_PROBE_RAYS
+        start, size = 0, probe
         while start < len(active):
             block = active[start:start + size]
             start += len(block)

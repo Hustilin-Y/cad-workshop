@@ -167,3 +167,66 @@ def test_marks_are_validated_and_drained():
     assert roles.mark_tool(tool, "mating", "free", source="x") is tool
     assert [m.source for m in roles.drain()] == ["x"]       # one mark per distinct signature
     assert roles.drain() == []
+
+
+def test_first_probe_block_is_bounded_on_a_big_mesh(monkeypatch):
+    """The first block of rays of each round goes to the r-tree before any count is known: on a mesh
+    of more triangles than RAY_PAIR_BATCH it is a single ray, so its candidates stay within one ray's
+    worth (64 rays x 300k triangles were ~150 MB of ids)."""
+    mesh = a_hollow_box(3)
+    origins, dirs = random_rays(200, 5)
+    expected = roles._blocked(mesh, origins, dirs)
+    monkeypatch.setattr(roles, "RAY_PAIR_BATCH", len(mesh.faces) // 2)    # fewer pairs than triangles
+    tree = mesh.triangles_tree
+    blocks = []
+    real = tree.intersection_v
+
+    def recorded(lo, hi):
+        blocks.append(len(lo))
+        return real(lo, hi)
+
+    monkeypatch.setattr(tree, "intersection_v", recorded)
+    assert (roles._blocked(mesh, origins, dirs) == expected).all()
+    assert blocks[0] == 1
+
+
+def test_hidden_samples_go_in_bounded_batches(monkeypatch):
+    part = Box(20, 20, 20) - Box(6, 6, 6) - Pos(5, 5, 0) * Cylinder(1, 20)   # a sealed pocket and a hole
+    fm = tessellate(part)
+    whole = roles.classify(part, fm, [], down=(0, 0, -1))
+    sizes = []
+    real = roles._blocked
+
+    def recorded(mesh, origins, dirs):
+        sizes.append(len(origins))
+        return real(mesh, origins, dirs)
+
+    monkeypatch.setattr(roles, "HIDDEN_SAMPLE_BATCH", 4)
+    monkeypatch.setattr(roles, "_blocked", recorded)
+    batched = roles.classify(part, fm, [], down=(0, 0, -1))
+    assert max(sizes) <= 4 * roles.HIDDEN_RAYS and len(sizes) > 1
+    assert batched.faces == whole.faces
+    assert whole.areas()["hidden"] >= 0.99 * 6 * 6 * 6       # the pocket (and the narrow hole's wall)
+
+
+def test_over_cap_names_triangles_then_faces(monkeypatch):
+    monkeypatch.setattr(roles, "ROLE_MAX_TRIANGLES", 100)
+    monkeypatch.setattr(roles, "ROLE_MAX_FACES", 10)
+    assert roles.over_cap(100, 10) is None
+    assert roles.over_cap(101, 11) == "101 triangles, over the cap of 100"
+    assert roles.over_cap(50, 11, "regions") == "11 regions, over the cap of 10"
+    assert roles.over_cap(50) is None
+
+
+def test_thread_strips_take_the_thread_role():
+    """The cylinders between a thread's turns (root and crest) are thread, as the rules treat them:
+    before, they came out cosmetic or hidden in the role map (rod-cap: 14 strips, ~800 mm²)."""
+    tube = threads.internal_thread_tube(16, 10, 1.5, 10)
+    roles.mark_tool(tube, "thread", source="threads.internal_thread_tube", helical_only=True)
+    part = tube
+    rm = roles.classify(part, tessellate(part), roles.drain(), down=(0, 0, -1))
+    strips = [(face, r) for face, r in zip(part.faces(), rm.faces)
+              if face.geom_type.name == "CYLINDER" and face.radius < 8 - 0.1]
+    assert strips and all(r.role == "thread" and r.reason == "helper:threads.internal_thread_tube" for _, r in strips)
+    wall = [r for face, r in zip(part.faces(), rm.faces) if face.geom_type.name == "CYLINDER" and face.radius > 8 - 0.1]
+    assert wall and all(r.role == "cosmetic" for r in wall)

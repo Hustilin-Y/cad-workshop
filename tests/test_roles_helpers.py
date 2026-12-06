@@ -124,12 +124,18 @@ def test_external_thread_rod_is_thread():
     assert_covers(rod, rm, ("thread", None, "helper:threads.external_thread_rod"))
 
 
-def test_internal_thread_tube_tags_only_its_helical_faces():
+def test_internal_thread_tube_tags_its_helical_faces_and_strips():
+    """The helical faces by signature, the root and crest strips between the turns by the thread they
+    lie in (ruling P38); the tube's outer wall (radius 8) stays untagged."""
     tube = threads.internal_thread_tube(16, 10, 1.5, 10, p=P)
     rm = classify(tube)
     assert tagged(rm) == {("thread", None, "helper:threads.internal_thread_tube")}
+    wall = sum(face.area for face in tube.faces() if face.geom_type == GeomType.CYLINDER
+               and face.radius == pytest.approx(8))
+    strips = curved_area(tube, ROUND) - wall
     helical = curved_area(tube) - curved_area(tube, ROUND)
-    assert rm.areas()["thread"] == pytest.approx(helical, rel=0.02)
+    assert strips > 0
+    assert rm.areas()["thread"] == pytest.approx(helical + strips, rel=0.02)
 
 
 def test_plain_hole_of_the_tube_outer_radius_is_not_thread():
@@ -140,5 +146,7 @@ def test_plain_hole_of_the_tube_outer_radius_is_not_thread():
     for face, role in zip(part.faces(), rm.faces):
         if face.geom_type == GeomType.CYLINDER and face.radius == pytest.approx(8):
             assert role.role != "thread"
+    strips = sum(face.area for face in part.faces() if face.geom_type == GeomType.CYLINDER
+                 and face.radius < 8 - 0.1)      # the root and crest strips between the turns
     helical = curved_area(part) - curved_area(part, ROUND)
-    assert rm.areas()["thread"] == pytest.approx(helical, rel=0.02)
+    assert rm.areas()["thread"] == pytest.approx(helical + strips, rel=0.02)
