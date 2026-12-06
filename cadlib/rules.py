@@ -15,6 +15,16 @@ The build applies them after the model's build(p) and before export, with the pa
   prints without support. A hole drawn with `up=` (cadlib.fasteners) already has its roof: its round
   face spans 270 deg and is left alone. A roof that would leave less than `p.min_wall_mm` above it is
   skipped and named in the report.
+- `sacrificial_bridge`: a counterbore or nut pocket cut with `bridge=None` registers a bridge candidate
+  (`bridge_candidate`: its through hole's Ø and its step's area). Where the part has such a step facing
+  `down` (the pocket's entry on the bed, the step a ceiling round the hole), a membrane of
+  MEMBRANE_LAYERS layers closes the hole at the step, as `bridge="sacrificial"` leaves it: the step
+  then prints as a whole ceiling, and the membrane is drilled or pushed through after printing.
+- `overhang_chamfer`: a fillet (a cylinder or torus blend tangent to the two faces it joins, spanning
+  less than a half turn) whose lowest normal points more than OVERHANG_ANGLE_DEG below horizontal is
+  removed (`BRepAlgoAPI_Defeaturing`) and the restored edge gets a 45 deg chamfer of the fillet's
+  radius (`finish.bevel`). Not a fillet that is or touches a `mating` or `thread` face or a thread's strip.
+  It runs first, so the rules after it see the chamfer.
 
 A model opts out with `RULES_OFF = {"bed_chamfer", ...}` (names from RULE_NAMES). A rule that OCCT
 refuses leaves the geometry as it was and says so in its report line: the part never breaks over a rule.
@@ -23,13 +33,17 @@ refuses leaves the geometry as it was and says so in its report line: the part n
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-from build123d import Compound, Edge, Face, Shape, ShapeList, Solid, Vector, Wire
+from build123d import Compound, Edge, Face, Plane, Shape, ShapeList, Solid, Vector, Wire
 from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
+from OCP.BRepGProp import BRepGProp_Face
 from OCP.BRepTools import BRepTools
-from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder
+from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Torus
+from OCP.gp import gp_Pnt, gp_Vec
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp
 from OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _EdgeFaces
@@ -54,6 +68,15 @@ ROOF_PROBES = (0.25, 0.5, 0.75)  # where along a hole the material above its roo
 THREAD_SECTORS = 8             # a thread face winds round an axis when its points fall in
 THREAD_SECTORS_MIN = 6         # at least this many of this many sectors round it
 
+MEMBRANE_LAYERS = 2            # a sacrificial bridge's membrane, in layers (as fasteners' bridge="sacrificial")
+STEP_DOWN_TOL_DEG = 1.0        # a counterbore's step faces `down` within this
+STEP_AREA_TOL = 0.01           # a step's area matches its candidate's within this share
+OVERHANG_ANGLE_DEG = 45.0      # a fillet whose lowest normal points further below horizontal is chamfered
+TANGENT_TOL_DEG = 1.0          # a blend's normal and its neighbour's agree within this along their edge
+BLEND_MAX_SPAN_DEG = 180.0     # a blend's arc spans less than this; a hole or a boss spans more
+BLEND_UV_SAMPLES = 9           # a blend's normals are sampled on this grid for the lowest one
+DEFEATURE_ONE_BY_ONE_MAX = 12  # when the batched removal is refused, at most this many fillets go one by one
+
 
 def validate_off(value) -> frozenset[str]:
     """A model's RULES_OFF as a frozenset; ValueError naming an entry that is no rule."""
@@ -68,46 +91,120 @@ def validate_off(value) -> frozenset[str]:
     return frozenset(value)
 
 
+# --- bridge candidates: a module-level registry, drained after build(p) like the roles marks ---------
+
+@dataclass(frozen=True)
+class BridgeCandidate:
+    """A counterbore or nut pocket that may print upside down: its through hole's Ø and the area of
+    its step round that hole (the tool's outline at the step, less the hole), mm and mm²."""
+
+    through_d: float
+    step_area: float
+    source: str
+
+
+_bridges: list[BridgeCandidate] = []
+
+
+def bridge_candidate(tool: Shape, *, through_d: float, source: str) -> Shape:
+    """Register `tool` (a pocket tool at the origin, its entry at Z = 0, going down -Z) as a bridge
+    candidate for the `sacrificial_bridge` rule and return it unchanged. Its step is its shallowest
+    planar face facing -Z; `through_d` the screw hole that goes on from there."""
+    candidate = BridgeCandidate(through_d, _step_area(tool, through_d), source)
+    if not any(c.source == candidate.source and abs(c.through_d - candidate.through_d) <= AXIS_TOL_MM
+               and math.isclose(c.step_area, candidate.step_area, rel_tol=STEP_AREA_TOL) for c in _bridges):
+        _bridges.append(candidate)
+    return tool
+
+
+def drain_bridges() -> list[BridgeCandidate]:
+    """The bridge candidates registered so far; clears the registry."""
+    out = list(_bridges)
+    _bridges.clear()
+    return out
+
+
+def restore_bridges(candidates: Sequence[BridgeCandidate]) -> None:
+    """Register candidates drained earlier again (a coupon made before its build, as roles.restore)."""
+    _bridges.extend(candidates)
+
+
+def _step_area(tool: Shape, through_d: float) -> float:
+    """The area of the tool's step round the through hole: the outline of its shallowest faces facing
+    -Z, less a Ø `through_d` disc."""
+    down = [f for f in tool.faces() if BRepAdaptor_Surface(f.wrapped).GetType() == GeomAbs_Plane
+            and f.normal_at(f.center()).Z < -math.cos(math.radians(STEP_DOWN_TOL_DEG))]
+    if not down:
+        return 0.0
+    level = max(f.center().Z for f in down)
+    outline = sum(Face(f.outer_wire()).area for f in down if abs(f.center().Z - level) <= AXIS_TOL_MM)
+    return outline - math.pi * (through_d / 2) ** 2
+
+
+# --- the rules -----------------------------------------------------------------------------------
+
+LABELS = {"bed_chamfer": "bed chamfer", "teardrop": "teardrop", "sacrificial_bridge": "sacrificial bridge",
+          "overhang_chamfer": "overhang chamfer"}
+
+
 def apply_rules(shape: Shape, down: tuple[float, float, float], marks: list[roles.Mark], p: Profile,
-                off: frozenset[str]) -> tuple[Shape, list[str]]:
+                off: frozenset[str], bridges: Sequence[BridgeCandidate] = ()) -> tuple[Shape, list[str]]:
     """The part with the rules applied and the report lines, one per rule (applied, off or skipped).
 
     `down`: the side on the bed, in the model's coordinates. `marks`: the roles drained after build(p).
-    `off`: rule names not to apply (validated with `validate_off`). The shape comes back unchanged
-    (the same object) when no rule changed it.
+    `off`: rule names not to apply (validated with `validate_off`). `bridges`: the bridge candidates
+    drained after build(p) (`drain_bridges`). The shape comes back unchanged (the same object) when no
+    rule changed it. The lines come in RULE_NAMES order; overhang_chamfer runs first, the rest on its result.
     """
     d = np.asarray(down, dtype=float)
     d = d / np.linalg.norm(d)
-    if {"bed_chamfer", "teardrop"} <= off:
-        return shape, ["bed chamfer off (RULES_OFF)", "teardrop off (RULES_OFF)"]
-    faces = list(shape.faces())
+    lines: dict[str, list[str]] = {name: [f"{LABELS[name]} off (RULES_OFF)"] for name in RULE_NAMES if name in off}
+    if len(lines) == len(RULE_NAMES):
+        return shape, [line for name in RULE_NAMES for line in lines[name]]
     try:
-        fm = tessellate(shape)
-        rm = roles.classify(shape, fm, marks, tuple(d), find_hidden=False)
+        base, faces, fm, role, fit = shape, *_faces_and_roles(shape, marks, d)
     except Exception as e:  # noqa: BLE001 - the rules are an extra: the part builds without them
         return shape, [f"geometry rules skipped: the face roles failed ({type(e).__name__}: {e})"]
-    role = [face.role for face in rm.faces]
-    fit = [face.fit for face in rm.faces]
 
-    lines: list[str] = []
     out = shape
-    if "bed_chamfer" in off:
-        lines.append("bed chamfer off (RULES_OFF)")
-    else:
+    if "overhang_chamfer" not in off:
+        try:
+            out, lines["overhang_chamfer"] = _overhang_chamfer(shape, faces, role, fm, d)
+        except Exception as e:  # noqa: BLE001
+            lines["overhang_chamfer"] = [f"overhang chamfer skipped: {type(e).__name__}: {e}, geometry unchanged"]
+        if out is not shape:
+            try:   # the rules after it work on the chamfered part's faces
+                base, faces, fm, role, fit = out, *_faces_and_roles(out, marks, d)
+            except Exception as e:  # noqa: BLE001
+                rest = f"skipped: the face roles failed after the overhang chamfer ({type(e).__name__}: {e})"
+                for name in RULE_NAMES:
+                    lines.setdefault(name, [f"{LABELS[name]} {rest}"])
+                return out, [line for name in RULE_NAMES for line in lines[name]]
+
+    if "bed_chamfer" not in off:
         try:
             out, line = _bed_chamfer(out, faces, role, fm, d, p)
         except Exception as e:  # noqa: BLE001
             line = f"bed chamfer skipped: {type(e).__name__}: {e}, geometry unchanged"
-        lines.append(line)
-    if "teardrop" in off:
-        lines.append("teardrop off (RULES_OFF)")
-    else:
+        lines["bed_chamfer"] = [line]
+    if "teardrop" not in off:
         try:
-            out, more = _teardrop(shape, out, faces, role, fit, fm, d, p)
+            out, lines["teardrop"] = _teardrop(base, out, faces, role, fit, fm, d, p)
         except Exception as e:  # noqa: BLE001
-            more = [f"teardrop skipped: {type(e).__name__}: {e}, geometry unchanged"]
-        lines.extend(more)
-    return out, lines
+            lines["teardrop"] = [f"teardrop skipped: {type(e).__name__}: {e}, geometry unchanged"]
+    if "sacrificial_bridge" not in off:
+        try:
+            out, lines["sacrificial_bridge"] = _sacrificial_bridge(base, out, faces, role, bridges, d, p)
+        except Exception as e:  # noqa: BLE001
+            lines["sacrificial_bridge"] = [f"sacrificial bridge skipped: {type(e).__name__}: {e}, geometry unchanged"]
+    return out, [line for name in RULE_NAMES for line in lines[name]]
+
+
+def _faces_and_roles(shape: Shape, marks: list[roles.Mark], d: np.ndarray):
+    """(faces, face mesh, role per face, fit per face) of the shape lying on `d`."""
+    fm = tessellate(shape)
+    rm = roles.classify(shape, fm, marks, tuple(d), find_hidden=False)
+    return list(shape.faces()), fm, [face.role for face in rm.faces], [face.fit for face in rm.faces]
 
 
 def _count(n, what: str) -> str:
@@ -408,3 +505,358 @@ def _where(holes: list[_Hole], limit: int = 3) -> str:
     pts = [f"({c[0]:.1f}, {c[1]:.1f}, {c[2]:.1f})" for c in (h.centre() for h in holes[:limit])]
     more = f" and {len(holes) - limit} more" if len(holes) > limit else ""
     return ", ".join(pts) + more
+
+
+def _fuse(shape: Shape, tools: list[Solid]) -> Shape | None:
+    """shape plus the tools when that is as many valid solids as before, else None."""
+    try:
+        result = shape.fuse(*tools)
+    except Exception:  # noqa: BLE001 - OCCT raises various exceptions on a failed boolean
+        return None
+    if isinstance(result, ShapeList):
+        result = Compound(list(result))
+    solids = result.solids()
+    if len(solids) != len(shape.solids()) or not all(s.is_valid for s in solids):
+        return None
+    return solids[0] if len(solids) == 1 else result
+
+
+# --- sacrificial bridge ----------------------------------------------------------------------------
+
+@dataclass
+class _Step:
+    """An upside-down step round a through hole: where the hole's axis meets it, up (against `down`),
+    the hole's radius and how far the hole reaches up from the step."""
+
+    point: np.ndarray
+    up: np.ndarray
+    radius: float
+    reach: float
+
+    def centre(self) -> np.ndarray:
+        return self.point
+
+
+def _sacrificial_bridge(base: Shape, shape: Shape, faces: list[Face], role: list[str],
+                        bridges: Sequence[BridgeCandidate], d: np.ndarray, p: Profile) -> tuple[Shape, list[str]]:
+    """Close the through hole at each upside-down step of `base` (whose faces and roles these are) in
+    `shape`, the part as the rules before have left it."""
+    steps = _upside_down_steps(base, faces, role, bridges, d)
+    if not steps:
+        return shape, ["sacrificial bridge: no upside-down counterbore"]
+    membranes = [_membrane(s, p) for s in steps]
+    fused = _fuse(shape, membranes)
+    if fused is not None:
+        return fused, [_bridge_line(len(steps))]
+    done, refused = 0, []
+    for step, membrane in zip(steps, membranes):
+        fused = _fuse(shape, [membrane])
+        if fused is None:
+            refused.append(step)
+        else:
+            shape, done = fused, done + 1
+    lines = [_bridge_line(done)] if done else []
+    lines.append(f"sacrificial bridge skipped on {_count(refused, 'counterbore')}: OCCT refused, "
+                 f"geometry unchanged (at {_where(refused)})")
+    return shape, lines
+
+
+def _bridge_line(n: int) -> str:
+    return f"sacrificial bridge on {_count(n, 'counterbore')} (drill or push through after printing)"
+
+
+def _upside_down_steps(shape: Shape, faces: list[Face], role: list[str], bridges: Sequence[BridgeCandidate],
+                       d: np.ndarray) -> list[_Step]:
+    """Where a candidate's step faces `down`: a concave cylinder of the candidate's through Ø (within
+    roles.MATCH_TOL_MM), its axis along `down` (within STEP_DOWN_TOL_DEG), sharing an edge with a plane
+    whose normal is `down` (within STEP_DOWN_TOL_DEG), which is no bed face and whose area is the
+    candidate's step area (within STEP_AREA_TOL). Each step once, however many candidates match it."""
+    if not bridges:
+        return []
+    index = {hash(face): i for i, face in enumerate(faces)}
+    owners = _EdgeFaces()
+    TopExp.MapShapesAndAncestors_s(shape.wrapped, TopAbs_EDGE, TopAbs_FACE, owners)
+    square = math.cos(math.radians(STEP_DOWN_TOL_DEG))
+    steps: list[_Step] = []
+    for i, face in enumerate(faces):
+        hole = _concave_cylinder(face)
+        if hole is None:
+            continue
+        origin, axis, radius = hole
+        sizes = [c for c in bridges if abs(c.through_d / 2 - radius) <= roles.MATCH_TOL_MM]
+        if not sizes or abs(axis @ d) < square:
+            continue
+        for edge in face.edges():
+            if not owners.Contains(edge.wrapped):
+                continue
+            for j in {index.get(hash(Face(g))) for g in owners.FindFromKey(edge.wrapped)} - {None, i}:
+                floor = faces[j]
+                if (role[j] == "bed" or BRepAdaptor_Surface(floor.wrapped).GetType() != GeomAbs_Plane
+                        or roles._normal_at(floor, np.array(tuple(edge.position_at(0.5)))) @ d < square
+                        or not any(math.isclose(floor.area, c.step_area, rel_tol=STEP_AREA_TOL) for c in sizes)):
+                    continue
+                up = -d
+                point = origin + ((np.array(tuple(floor.center())) - origin) @ axis) * axis
+                reach = max((np.array(tuple(v)) - point) @ up for v in face.vertices())
+                if reach > AXIS_TOL_MM and not any(np.linalg.norm(s.point - point) <= AXIS_TOL_MM for s in steps):
+                    steps.append(_Step(point, up, radius, reach))
+    return steps
+
+
+def _concave_cylinder(face: Face) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """(a point on the axis, the axis, the radius) when the face is a concave cylinder (a hole's wall)."""
+    surface = BRepAdaptor_Surface(face.wrapped)
+    if surface.GetType() != GeomAbs_Cylinder:
+        return None
+    cylinder = surface.Cylinder()
+    origin = np.array(cylinder.Location().Coord())
+    axis = np.array(cylinder.Axis().Direction().Coord())
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face.wrapped)
+    point = np.array(surface.Value((u0 + u1) / 2, (v0 + v1) / 2).Coord())
+    radial = point - origin - ((point - origin) @ axis) * axis
+    if np.array(tuple(face.normal_at(Vector(*point)))) @ radial >= 0:
+        return None
+    return origin, axis, cylinder.Radius()
+
+
+def _membrane(step: _Step, p: Profile) -> Solid:
+    """MEMBRANE_LAYERS layers across the hole from the step up (less where the hole is shorter), a
+    little wider than the hole, so it never only touches its wall."""
+    height = min(MEMBRANE_LAYERS * p.layer_mm, step.reach)
+    plane = Plane(origin=tuple(step.point), z_dir=tuple(step.up))
+    return Solid.make_cylinder(step.radius + ROOF_OVERLAP_MM, height, plane)
+
+
+# --- overhang chamfer ------------------------------------------------------------------------------
+
+@dataclass
+class _Blend:
+    """A fillet facing down: face `face` of the part, its radius (the chamfer's size), its centre."""
+
+    face: int
+    size: float
+    point: np.ndarray
+
+    def centre(self) -> np.ndarray:
+        return self.point
+
+
+def _overhang_chamfer(shape: Shape, faces: list[Face], role: list[str], fm, d: np.ndarray) -> tuple[Shape, list[str]]:
+    blends, kept = _overhanging_blends(shape, faces, role, fm, d)
+    left = f", {kept} next to mating or thread faces left round" if kept else ""
+    if not blends:
+        return shape, [f"overhang chamfer: no fillet facing down{left}"]
+    solids = [Solid(s.wrapped) for s in shape.solids()]
+    owner = {hash(face): k for k, solid in enumerate(solids) for face in solid.faces()}
+    done: list[_Blend] = []
+    refused: list[_Blend] = []
+    for k in range(len(solids)):
+        mine = [b for b in blends if owner.get(hash(faces[b.face])) == k]
+        if mine:
+            solids[k], ok, bad = _replace_blends(solids[k], mine, faces)
+            done += ok
+            refused += bad
+    refused += [b for b in blends if hash(faces[b.face]) not in owner]
+    if not done:
+        return shape, [f"overhang chamfer skipped on {_count(refused, 'fillet')}: OCCT refused, geometry unchanged "
+                       f"(at {_where(refused)}){left}"]
+    sizes = ", ".join(f"{s:g}" for s in sorted({round(b.size, 2) for b in done}))
+    lines = [f"overhang chamfer on {_count(done, 'fillet')} ({sizes} mm){left}"]
+    if refused:
+        lines.append(f"overhang chamfer skipped on {_count(refused, 'fillet')}: OCCT refused, those fillets kept "
+                     f"(at {_where(refused)})")
+    return (solids[0] if len(solids) == 1 else Compound(solids)), lines
+
+
+def _overhanging_blends(shape: Shape, faces: list[Face], role: list[str], fm,
+                        d: np.ndarray) -> tuple[list[_Blend], int]:
+    """The fillets to chamfer, and how many fillets facing down a mating or thread face keeps round."""
+    owners = _EdgeFaces()
+    TopExp.MapShapesAndAncestors_s(shape.wrapped, TopAbs_EDGE, TopAbs_FACE, owners)
+    index = {hash(face): i for i, face in enumerate(faces)}
+    steep = math.sin(math.radians(OVERHANG_ANGLE_DEG + ANGLE_TOL_DEG))
+    blends, kept = [], 0
+    for i, face in enumerate(faces):
+        size = _blend_size(face)
+        if size is None or _lowest(face, d) <= steep:
+            continue
+        near = [index[h] for h in map(hash, _tangent_faces(face, owners)) if h in index]
+        if len(near) < 2:
+            continue     # no blend: a hole, a boss, a rounded end
+        if any(role[j] in KEEP_SHARP_ROLES or _thread_strip(j, faces, role, fm) for j in (i, *near)):
+            kept += 1
+            continue
+        blends.append(_Blend(i, size, np.array(tuple(face.center()))))
+    return blends, kept
+
+
+def _blend_size(face: Face) -> float | None:
+    """A cylinder's radius or a torus's minor radius when the face's arc spans under BLEND_MAX_SPAN_DEG."""
+    surface = BRepAdaptor_Surface(face.wrapped)
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face.wrapped)
+    if surface.GetType() == GeomAbs_Cylinder:
+        size, span = surface.Cylinder().Radius(), u1 - u0
+    elif surface.GetType() == GeomAbs_Torus:
+        size, span = surface.Torus().MinorRadius(), v1 - v0
+    else:
+        return None
+    return size if math.degrees(span) < BLEND_MAX_SPAN_DEG - ANGLE_TOL_DEG else None
+
+
+def _lowest(face: Face, d: np.ndarray) -> float:
+    """The largest share of `down` in the face's normal, over a BLEND_UV_SAMPLES grid of its parameters."""
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face.wrapped)
+    prop = BRepGProp_Face(face.wrapped)
+    best = -1.0
+    for u in np.linspace(u0, u1, BLEND_UV_SAMPLES):
+        for v in np.linspace(v0, v1, BLEND_UV_SAMPLES):
+            point, normal = gp_Pnt(), gp_Vec()
+            prop.Normal(u, v, point, normal)
+            n = np.array(normal.Coord())
+            length = np.linalg.norm(n)
+            if length > 0:
+                best = max(best, float(n @ d / length))
+    return best
+
+
+def _tangent_faces(face: Face, owners) -> list[Face]:
+    """The other faces that meet the face along an edge, tangent to it there (normals within
+    TANGENT_TOL_DEG at the edge's middle), not on the face's own surface (a split blend's other part)."""
+    tangent = math.cos(math.radians(TANGENT_TOL_DEG))
+    out: list[Face] = []
+    for edge in face.edges():
+        if not owners.Contains(edge.wrapped):
+            continue
+        point = np.array(tuple(edge.position_at(0.5)))
+        for g in owners.FindFromKey(edge.wrapped):
+            if g.IsSame(face.wrapped) or any(g.IsSame(o.wrapped) for o in out):
+                continue
+            other = Face(g)
+            if _same_surface(face, other):
+                continue
+            if roles._normal_at(face, point) @ roles._normal_at(other, point) >= tangent:
+                out.append(other)
+    return out
+
+
+def _same_surface(a: Face, b: Face) -> bool:
+    """Whether two cylinders or two tori lie on one surface (one blend split in parts)."""
+    sa, sb = BRepAdaptor_Surface(a.wrapped), BRepAdaptor_Surface(b.wrapped)
+    if sa.GetType() != sb.GetType() or sa.GetType() not in (GeomAbs_Cylinder, GeomAbs_Torus):
+        return False
+    ga, gb = (sa.Cylinder(), sb.Cylinder()) if sa.GetType() == GeomAbs_Cylinder else (sa.Torus(), sb.Torus())
+    radii = ((ga.Radius(), gb.Radius()),) if sa.GetType() == GeomAbs_Cylinder else (
+        (ga.MajorRadius(), gb.MajorRadius()), (ga.MinorRadius(), gb.MinorRadius()))
+    if any(abs(x - y) > AXIS_TOL_MM for x, y in radii):
+        return False
+    axis = np.array(ga.Axis().Direction().Coord())
+    if np.linalg.norm(np.cross(axis, gb.Axis().Direction().Coord())) > AXIS_TOL_MM:
+        return False
+    offset = np.array(gb.Location().Coord()) - np.array(ga.Location().Coord())
+    if sa.GetType() == GeomAbs_Cylinder:
+        offset = offset - (offset @ axis) * axis      # any point of the axis will do
+    return np.linalg.norm(offset) <= AXIS_TOL_MM
+
+
+def _replace_blends(solid: Solid, blends: list[_Blend], faces: list[Face]) -> tuple[Solid, list[_Blend], list[_Blend]]:
+    """The solid with its blends chamfered: all at once, else one by one (at most
+    DEFEATURE_ONE_BY_ONE_MAX of them); (solid, the blends done, the blends refused)."""
+    whole = _chamfer_blends(solid, [faces[b.face] for b in blends], [b.size for b in blends])
+    if whole is not None:
+        return whole, blends, []
+    done, refused = [], []
+    for k, blend in enumerate(blends):
+        if k >= DEFEATURE_ONE_BY_ONE_MAX:
+            refused += blends[k:]
+            break
+        face = _find_face(solid, faces[blend.face])
+        one = None if face is None else _chamfer_blends(solid, [face], [blend.size])
+        if one is None:
+            refused.append(blend)
+        else:
+            solid = one
+            done.append(blend)
+    return solid, done, refused
+
+
+def _chamfer_blends(body: Solid, blends: list[Face], sizes: list[float]) -> Solid | None:
+    """Remove the blend faces and chamfer each restored edge by its blend's size; None when OCCT
+    refuses any step (the defeaturing, or a chamfer at less than its full size)."""
+    try:
+        owners = _EdgeFaces()
+        TopExp.MapShapesAndAncestors_s(body.wrapped, TopAbs_EDGE, TopAbs_FACE, owners)
+        joined = [_tangent_faces(face, owners) for face in blends]
+        if any(len(near) < 2 for near in joined):
+            return None
+        made = _defeature(body, blends)
+        if made is None:
+            return None
+        result, algo = made
+        # a removed blend changes the volume by less than its area times its radius
+        if abs(result.volume - body.volume) > sum(f.area * s for f, s in zip(blends, sizes)):
+            return None
+        by_size: dict[float, list[Edge]] = {}
+        for near, size in zip(joined, sizes):
+            edges = _restored_edges(algo, near)
+            if not edges:
+                return None
+            by_size.setdefault(size, []).extend(edges)
+        out = result
+        for size, edges in by_size.items():
+            current = [finish._find_edge(out, e) for e in edges]
+            if any(e is None for e in current):
+                return None
+            out, n = finish.bevel(out, current, size, strict=True)
+            if n != len(current):
+                return None
+        return out
+    except Exception:  # noqa: BLE001 - OCCT refused: the caller keeps the fillet
+        return None
+
+
+def _defeature(body: Solid, blends: list[Face]) -> tuple[Solid, BRepAlgoAPI_Defeaturing] | None:
+    """The body without the blend faces (its neighbours extended to meet), and the algorithm for its
+    history; None when OCCT refuses or the result is not one valid solid."""
+    algo = BRepAlgoAPI_Defeaturing()
+    algo.SetShape(body.wrapped)
+    for face in blends:
+        algo.AddFaceToRemove(face.wrapped)
+    algo.SetRunParallel(False)
+    algo.SetToFillHistory(True)
+    algo.Build()
+    if not algo.IsDone():
+        return None
+    solids = Shape.cast(algo.Shape()).solids()
+    if len(solids) != 1 or not solids[0].is_valid:
+        return None
+    return Solid(solids[0].wrapped), algo
+
+
+def _restored_edges(algo: BRepAlgoAPI_Defeaturing, near: list[Face]) -> list[Edge]:
+    """The edges where the images of two of a removed blend's neighbours meet now."""
+    def images(face: Face) -> list[Face]:
+        if algo.IsDeleted(face.wrapped):
+            return []
+        modified = list(algo.Modified(face.wrapped))
+        return [Shape.cast(m) for m in modified] if modified else [face]
+
+    edges_of = [[e for img in images(face) for e in img.edges()] for face in near]
+    out: list[Edge] = []
+    for a in range(len(edges_of)):
+        for b in range(a + 1, len(edges_of)):
+            for e in edges_of[a]:
+                if any(e.wrapped.IsSame(o.wrapped) for o in edges_of[b]) and not any(
+                        e.wrapped.IsSame(o.wrapped) for o in out):
+                    out.append(e)
+    return out
+
+
+def _find_face(body: Solid, face: Face) -> Face | None:
+    """The body's face on the same surface kind, centre and area as `face` (after other blends went)."""
+    kind = BRepAdaptor_Surface(face.wrapped).GetType()
+    centre, area = face.center(), face.area
+    for f in body.faces():
+        if (BRepAdaptor_Surface(f.wrapped).GetType() == kind and (f.center() - centre).length <= AXIS_TOL_MM
+                and abs(f.area - area) <= AXIS_TOL_MM):
+            return f
+    return None

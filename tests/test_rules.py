@@ -226,3 +226,150 @@ def test_only_a_press_hole_says_so(profile):
     out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
     assert out.volume == pytest.approx(part.volume)
     assert "teardrop: no horizontal hole to roof, 1 press/slide hole left round" in lines
+
+
+# --- sacrificial bridge -------------------------------------------------------------------------
+
+ONLY_BRIDGE = frozenset({"bed_chamfer", "teardrop", "overhang_chamfer"})
+ONLY_OVERHANG = frozenset({"bed_chamfer", "teardrop", "sacrificial_bridge"})
+
+
+def _plate_with_counterbore(profile, entry_on_bed: bool, **kw):
+    """A 30 x 30 x 10 plate on Z = 0 with an M3 counterbore entering from the bottom (on the bed)
+    or from the top."""
+    tool = fasteners.counterbore_hole("M3", 10, profile, **kw)
+    plate = Pos(0, 0, 5) * Box(30, 30, 10)
+    if entry_on_bed:
+        return plate - Rot(180, 0, 0) * tool               # its entry at Z = 0, going up
+    return plate - Pos(0, 0, 10) * tool
+
+
+def test_upside_down_counterbore_gets_membrane(profile):
+    part = _plate_with_counterbore(profile, entry_on_bed=True)
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    assert "sacrificial bridge on 1 counterbore (drill or push through after printing)" in lines
+    d = fasteners.clearance_d("M3", profile)
+    membrane = math.pi * (d / 2) ** 2 * 2 * profile.layer_mm
+    assert out.volume - part.volume == pytest.approx(membrane, rel=0.05)
+    step = fasteners.metric("M3").head_h + profile.layer_mm
+    assert out.is_inside((0, 0, step + profile.layer_mm))       # the hole is closed above the step
+    assert not out.is_inside((0, 0, step + 4 * profile.layer_mm))   # and open again further up
+
+
+@pytest.mark.parametrize("bridge", ["stepped", "sacrificial"])
+def test_counterbore_with_bridge_argument_left_alone(profile, bridge):
+    part = _plate_with_counterbore(profile, entry_on_bed=True, bridge=bridge)
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    assert out.volume == pytest.approx(part.volume)
+    assert not any(l.startswith("sacrificial bridge on") for l in lines)
+
+
+def test_counterbore_facing_up_left_alone(profile):
+    part = _plate_with_counterbore(profile, entry_on_bed=False)
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    assert out.volume == pytest.approx(part.volume)
+    assert "sacrificial bridge: no upside-down counterbore" in lines
+
+
+def test_two_counterbores_of_one_size_only_the_upside_down_one_bridged(profile):
+    tool = fasteners.counterbore_hole("M3", 10, profile)
+    part = (Pos(0, 0, 5) * Box(40, 20, 10) - Pos(-10, 0, 0) * Rot(180, 0, 0) * tool
+            - Pos(10, 0, 10) * fasteners.counterbore_hole("M3", 10, profile))
+    bridges = rules.drain_bridges()
+    assert len(bridges) == 1                                   # the same tool twice registers once
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, bridges)
+    assert "sacrificial bridge on 1 counterbore (drill or push through after printing)" in lines
+    step = fasteners.metric("M3").head_h + profile.layer_mm
+    assert out.is_inside((-10, 0, step + profile.layer_mm)) and not out.is_inside((10, 0, step + profile.layer_mm))
+
+
+def test_upside_down_nut_pocket_gets_membrane(profile):
+    pocket = fasteners.nut_pocket("M3", profile)
+    hole = fasteners.clearance_hole("M3", 10, profile)
+    part = Pos(0, 0, 5) * Box(30, 30, 10) - Rot(180, 0, 0) * pocket - Pos(0, 0, 10) * hole
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    assert "sacrificial bridge on 1 counterbore (drill or push through after printing)" in lines
+    d = fasteners.clearance_d("M3", profile)
+    assert out.volume - part.volume == pytest.approx(math.pi * (d / 2) ** 2 * 2 * profile.layer_mm, rel=0.05)
+
+
+def test_plain_hole_into_a_ceiling_left_alone(profile):
+    """A clearance hole of a candidate's size that opens into a cavity's ceiling is no counterbore."""
+    tool = fasteners.counterbore_hole("M3", 10, profile)              # registers the candidate, facing up
+    part = (Pos(0, 0, 10) * Box(40, 40, 20) - Pos(0, 0, 4) * Box(30, 30, 8)   # a cavity under the top
+            - Pos(0, 0, 20) * fasteners.clearance_hole("M3", 12, profile) - Pos(15, 0, 20) * tool)
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    assert out.volume == pytest.approx(part.volume)
+
+
+# --- overhang chamfer ---------------------------------------------------------------------------
+
+def _cylinders(shape) -> int:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+
+    return sum(BRepAdaptor_Surface(f.wrapped).GetType() == GeomAbs_Cylinder for f in shape.faces())
+
+
+def _box_with_fillet(z_side: int, radius: float = 3.0):
+    from build123d import fillet
+
+    return fillet(_long_edge(Pos(0, 0, 10) * Box(30, 20, 20), z_side), radius)
+
+
+def _long_edge(box, z_side: int):
+    """The edge along X at Y = -10, at the bottom (z_side -1) or the top (+1)."""
+    return min(box.edges().filter_by(Axis.X), key=lambda e: (-z_side * e.center().Z, e.center().Y))
+
+
+def test_bottom_fillet_becomes_chamfer(profile):
+    from build123d import chamfer
+
+    part = _box_with_fillet(-1)
+    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    assert _cylinders(out) == _cylinders(part) - 1
+    box = Pos(0, 0, 10) * Box(30, 20, 20)
+    chamfered = chamfer(_long_edge(box, -1), 3.0)
+    assert out.volume == pytest.approx(chamfered.volume, rel=0.02)
+    assert "overhang chamfer on 1 fillet (3 mm)" in lines
+
+
+def test_top_fillet_stays(profile):
+    part = _box_with_fillet(+1)
+    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    assert out.volume == pytest.approx(part.volume) and _cylinders(out) == _cylinders(part)
+    assert "overhang chamfer: no fillet facing down" in lines
+
+
+def test_fillet_facing_down_when_turned(profile):
+    part = _box_with_fillet(+1)                       # on top in the file, printed upside down
+    out, lines = rules.apply_rules(part, (0, 0, 1), [], profile, ONLY_OVERHANG)
+    assert _cylinders(out) == _cylinders(part) - 1
+
+
+def test_defeaturing_failure_keeps_fillet(profile, monkeypatch):
+    monkeypatch.setattr(rules, "_defeature", lambda *a, **k: None)
+    part = _box_with_fillet(-1)
+    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    assert out.volume == pytest.approx(part.volume) and _cylinders(out) == _cylinders(part)
+    assert any(l.startswith("overhang chamfer skipped on 1 fillet: OCCT refused, geometry unchanged") for l in lines)
+
+
+def test_horizontal_hole_near_a_bottom_fillet_keeps_its_cylinder(profile):
+    """Holes and bosses are no blends: a clearance hole (mating) and a plain horizontal hole near a
+    bottom fillet keep their cylinders; the fillet alone turns into a chamfer."""
+    part = (_box_with_fillet(-1) - Pos(0, -4, 4) * Rot(0, 90, 0) * Cylinder(1.5, 30)
+            - Pos(15, 4, 4) * Rot(0, 90, 0) * fasteners.clearance_hole("M3", 30, profile))
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
+    assert "overhang chamfer on 1 fillet (3 mm)" in lines
+    assert _cylinders(out) == _cylinders(part) - 1
+    assert not out.is_inside((0, -4, 4)) and not out.is_inside((0, 4, 4))
+
+
+def test_fillet_next_to_a_mating_face_stays(profile):
+    part = _box_with_fillet(-1)
+    side = part.faces().sort_by(Axis.Y)[0]                       # the face at Y = -10, tangent to the fillet
+    roles.mark(side, "mating", "slide")
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
+    assert out.volume == pytest.approx(part.volume)
+    assert "overhang chamfer: no fillet facing down, 1 next to mating or thread faces left round" in lines

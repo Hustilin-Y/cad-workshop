@@ -16,7 +16,9 @@ Printing (opt-in, today's shapes stay the default):
 - `bridge="stepped"` on `counterbore_hole` and `nut_pocket`, for a pocket whose entry face lies on
   the bed: the first layer above the pocket keeps a slot as wide as the screw hole, the next a
   square, so every layer bridges straight between solid edges. `"sacrificial"` leaves a two-layer
-  membrane to pierce after printing instead.
+  membrane to pierce after printing instead. Without `bridge` the tool registers a bridge candidate
+  (cadlib.rules): the build's `sacrificial_bridge` rule leaves that membrane where the step ends up
+  facing down on the bed.
 - `vent=True` on blind holes something is pressed into (`insert_hole`, and `locate.press_holes`,
   `magnets.pocket`, `shafts.bore`): a groove down the hole's wall to the bottom lets the trapped air
   out, so the pin, magnet or shaft goes all the way in. `vent_groove` is the groove alone.
@@ -38,7 +40,7 @@ from dataclasses import dataclass
 from build123d import (Box, CenterArc, Cone, Cylinder, Face, Line, Part, Pos, RegularPolygon, Rot, Wire,
                        extrude, loft)
 
-from . import roles
+from . import roles, rules
 from .config import Profile
 from .style.log import note
 
@@ -222,12 +224,14 @@ def counterbore_hole(size: str, depth: float, p: Profile, head_depth: float | No
     hole_d, cb_d = clearance_d(size, p), cbore_d(size, p)
     head = _down_cylinder(cb_d, head_depth, up)
     if bridge == "sacrificial":
-        membrane = head_depth + 2 * p.layer_mm
+        membrane = head_depth + rules.MEMBRANE_LAYERS * p.layer_mm
         hole = head + Pos(0, 0, -membrane) * _down_cylinder(hole_d, depth - membrane)
     else:
         hole = _down_cylinder(hole_d, depth, up) + head
     if bridge == "stepped":
         hole += _stepped_layers(head_depth, cb_d, hole_d, p.layer_mm)
+    if bridge is None:   # the sacrificial_bridge rule closes it when it prints upside down
+        rules.bridge_candidate(hole, through_d=hole_d, source="fasteners.counterbore_hole")
     return _mating(hole, "free", "counterbore_hole")
 
 
@@ -302,6 +306,8 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
         pocket += Pos(slot / 2, 0, (EPS - depth) / 2) * Box(slot, s, depth + EPS)
     if bridge == "stepped":
         pocket += _stepped_layers(depth, nut_corners(size, p), clearance_d(size, p), p.layer_mm)
+    if bridge is None:   # the sacrificial_bridge rule closes the screw hole when it prints upside down
+        rules.bridge_candidate(pocket, through_d=clearance_d(size, p), source="fasteners.nut_pocket")
     return _mating(pocket, "free", "nut_pocket")
 
 

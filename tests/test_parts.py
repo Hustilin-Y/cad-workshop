@@ -26,6 +26,8 @@ def _expected_bracket_volume(m, hole_d: float) -> float:
 
 def test_bracket_builds_with_expected_volume(capsys, repo_copy):
     bracket = repo_copy("parts/example-bracket")
+    model = bracket / "model.py"   # the volume by hand has the outer rounding, not the overhang chamfer's 45 deg face
+    model.write_bytes(model.read_bytes() + b'RULES_OFF = {"overhang_chamfer"}\n')
     assert main(["build", str(bracket)]) == 0
     out = capsys.readouterr().out
     assert "FAIL" not in out and "WARN" not in out

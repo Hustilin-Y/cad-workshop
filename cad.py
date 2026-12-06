@@ -403,26 +403,28 @@ def _build(args, module) -> int:
     declared = _loads(module)
     rules_off = _rules_off(module)
 
-    from cadlib import roles
+    from cadlib import roles, rules
     from cadlib.layers import drain_locks
     from cadlib.style.log import drain
 
     drain()  # clears leftovers of an earlier build
     drain_locks()
     roles.drain()
+    rules.drain_bridges()
     import cadlib.topology as topology
 
     topology.MODE = "full" if getattr(args, "topo", False) else "auto"
     result = run_model(module, profile)
     locks = drain_locks()
     marks = roles.drain()
+    bridges = rules.drain_bridges()
     if isinstance(result, list):
         if declared is not None:
             raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
                             "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
-                             section, hints, result, t0, service, locks, marks, rules_off)
-    result, rule_lines, rules_delta = _apply_rules(result, marks, profile, print_down, rules_off)
+                             section, hints, result, t0, service, locks, marks, rules_off, bridges)
+    result, rule_lines, rules_delta = _apply_rules(result, marks, profile, print_down, rules_off, bridges)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down, marks=marks, rule_lines=rule_lines)
     del marks   # they hold faces of the part: not needed past the role map
@@ -473,10 +475,10 @@ def _rules_off(module, where: str = "") -> frozenset[str]:
         raise UserError(f"{where}{e}") from e
 
 
-def _apply_rules(result, marks, profile, print_down, off) -> tuple[object, list[str], float]:
+def _apply_rules(result, marks, profile, print_down, off, bridges=()) -> tuple[object, list[str], float]:
     """The part compiler's geometry rules (cadlib.rules) on a B-rep body, lying on PRINT_DOWN as the
     role map has it → (body, the report lines, the volume the rules changed in mm³). A mesh body
-    comes back as it is.
+    comes back as it is. `bridges`: the bridge candidates drained with the marks.
 
     The topology key and the frozen topology.npz are made inside build(p), before the rules: a rule
     never invalidates them.
@@ -489,7 +491,7 @@ def _apply_rules(result, marks, profile, print_down, off) -> tuple[object, list[
     if isinstance(result, trimesh.Trimesh):
         return result, [MESH_PART_RULES], 0.0
     down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
-    ruled, lines = apply_rules(result, down, marks, profile, off)
+    ruled, lines = apply_rules(result, down, marks, profile, off, bridges)
     delta = 0.0 if ruled is result else ruled.volume - result.volume
     return ruled, lines, delta
 
@@ -619,7 +621,7 @@ def _role_map(profile, name, result, fm, marks, path_3mf: Path, print_down) -> t
 
 
 def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down, section,
-                  hints, pieces, t0, service=None, locks=(), marks=(), rules_off=frozenset()) -> int:
+                  hints, pieces, t0, service=None, locks=(), marks=(), rules_off=frozenset(), bridges=()) -> int:
     """A part in several pieces: each piece built and checked as its own part (<name>-<piece>.*),
     then <name>.3mf with a plate per copy and, for --print-ready, its manifest. The geometry rules
     run on each B-rep piece, with all the model's marks."""
@@ -640,7 +642,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     plates, plate_parts, failed = [], [], []
     for piece, body, count in pieces:
         pname = f"{name}-{piece}"
-        body, rule_lines, _ = _apply_rules(body, list(marks), profile, print_down, rules_off)
+        body, rule_lines, _ = _apply_rules(body, list(marks), profile, print_down, rules_off, bridges)
         _, mesh, plate_mesh, report = _make_part(args, profile, out_dir, pname, body, formats,
                                                  expected_bodies, print_down, rule_lines=rule_lines)
         if print_down is not None and plate_mesh is mesh:
@@ -995,16 +997,18 @@ def cmd_check(args) -> int:
 
 def cmd_coupon(args) -> int:
     """Builds a coupon from cadlib.coupon through the normal build: checks, PNG, files, manifest."""
-    from cadlib import coupon, roles
+    from cadlib import coupon, roles, rules
 
     profile = _profile(args)
     opts = {"d": args.d, "h": args.h, "size": args.size, "series": args.series}
     roles.drain()
+    rules.drain_bridges()
     try:
         made = coupon.make(args.feature, profile, start=args.start, stop=args.stop, step=args.step, **opts)
     except ValueError as e:
         raise UserError(str(e)) from e
     marks = roles.drain()   # the build clears the registry before build(p): the coupon's marks go back in there
+    bridges = rules.drain_bridges()   # and so do its bridge candidates
     module = ModuleType(f"coupon_{args.feature}")
     module.__file__ = coupon.__file__
     module.NAME = made.name
@@ -1017,6 +1021,7 @@ def cmd_coupon(args) -> int:
 
     def build(p):
         roles.restore(marks)
+        rules.restore_bridges(bridges)
         return made.body
 
     module.build = build
@@ -1339,20 +1344,22 @@ def cmd_kit(args) -> int:
                 told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), f"{_rel(path)}: ")
             except ValueError as e:
                 raise UserError(str(e)) from e
-            from cadlib import roles
+            from cadlib import roles, rules
             from cadlib.layers import drain_locks
             from cadlib.style.log import drain
 
             drain()
             drain_locks()
             roles.drain()
+            rules.drain_bridges()
             result = run_model(module, profile)
             locks = drain_locks()
             marks = roles.drain()   # a kit gets no role map: its parts' marks serve the rules only
+            bridges = rules.drain_bridges()
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
             if isinstance(result, list):
                 raise UserError(f"{_rel(path)}: a part in pieces cannot go into a kit: list its pieces as parts")
-            result, rule_lines, rules_delta = _apply_rules(result, marks, profile, down, rules_off)
+            result, rule_lines, rules_delta = _apply_rules(result, marks, profile, down, rules_off, bridges)
             del marks
             mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)

@@ -27,10 +27,12 @@ def repo_copy(tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_leftover_role_marks():
-    """The roles mark registry is module-level: a test starts with it empty, whatever ran before."""
-    from cadlib import roles
+    """The roles mark registry and the bridge candidates (cadlib.rules) are module-level: a test
+    starts with both empty, whatever ran before."""
+    from cadlib import roles, rules
 
     roles.drain()
+    rules.drain_bridges()
 
 
 @pytest.fixture
