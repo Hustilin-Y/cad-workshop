@@ -475,17 +475,7 @@ def _cut_roofs(shape: Shape, holes: list[_Hole], d: np.ndarray) -> tuple[Shape, 
     """Cut the roofs, all at once, else hole by hole; the report lines (none without holes)."""
     if not holes:
         return shape, []
-    tools = [_roof(h, d) for h in holes]
-    cut = _cut(shape, tools)
-    if cut is not None:
-        return cut, [f"teardrop on {_count(holes, 'hole')}"]
-    done, refused = 0, []
-    for hole, tool in zip(holes, tools):
-        cut = _cut(shape, [tool])
-        if cut is None:
-            refused.append(hole)
-        else:
-            shape, done = cut, done + 1
+    shape, done, refused = _apply_tools(shape, holes, [_roof(h, d) for h in holes], "cut")
     lines = [f"teardrop on {_count(done, 'hole')}"] if done else []
     if refused:
         lines.append(f"teardrop skipped on {_count(refused, 'hole')}: OCCT refused, geometry unchanged "
@@ -493,10 +483,27 @@ def _cut_roofs(shape: Shape, holes: list[_Hole], d: np.ndarray) -> tuple[Shape, 
     return shape, lines
 
 
-def _cut(shape: Shape, tools: list[Solid]) -> Shape | None:
-    """shape minus the tools when that is as many valid solids as before, else None."""
+def _apply_tools(shape: Shape, items: list, tools: list[Solid], op: str) -> tuple[Shape, int, list]:
+    """`op` ("cut" or "fuse") with all the tools at once, else tool by tool, each refused one left out:
+    (the shape, how many tools went in, the items whose tool was refused). `items[k]` goes with `tools[k]`."""
+    result = _boolean(shape, tools, op)
+    if result is not None:
+        return result, len(tools), []
+    done, refused = 0, []
+    for item, tool in zip(items, tools):
+        result = _boolean(shape, [tool], op)
+        if result is None:
+            refused.append(item)
+        else:
+            shape, done = result, done + 1
+    return shape, done, refused
+
+
+def _boolean(shape: Shape, tools: list[Solid], op: str) -> Shape | None:
+    """shape cut by or fused with the tools (`op`: "cut" or "fuse") when that is as many valid solids
+    as before, else None."""
     try:
-        result = shape.cut(*tools)
+        result = getattr(shape, op)(*tools)
     except Exception:  # noqa: BLE001 - OCCT raises various exceptions on a failed boolean
         return None
     if isinstance(result, ShapeList):
@@ -511,20 +518,6 @@ def _where(holes: list[_Hole], limit: int = 3) -> str:
     pts = [f"({c[0]:.1f}, {c[1]:.1f}, {c[2]:.1f})" for c in (h.centre() for h in holes[:limit])]
     more = f" and {len(holes) - limit} more" if len(holes) > limit else ""
     return ", ".join(pts) + more
-
-
-def _fuse(shape: Shape, tools: list[Solid]) -> Shape | None:
-    """shape plus the tools when that is as many valid solids as before, else None."""
-    try:
-        result = shape.fuse(*tools)
-    except Exception:  # noqa: BLE001 - OCCT raises various exceptions on a failed boolean
-        return None
-    if isinstance(result, ShapeList):
-        result = Compound(list(result))
-    solids = result.solids()
-    if len(solids) != len(shape.solids()) or not all(s.is_valid for s in solids):
-        return None
-    return solids[0] if len(solids) == 1 else result
 
 
 # --- sacrificial bridge ----------------------------------------------------------------------------
@@ -550,20 +543,11 @@ def _sacrificial_bridge(base: Shape, shape: Shape, faces: list[Face], role: list
     steps = _upside_down_steps(base, faces, role, bridges, d)
     if not steps:
         return shape, ["sacrificial bridge: no upside-down counterbore"]
-    membranes = [_membrane(s, p) for s in steps]
-    fused = _fuse(shape, membranes)
-    if fused is not None:
-        return fused, [_bridge_line(len(steps))]
-    done, refused = 0, []
-    for step, membrane in zip(steps, membranes):
-        fused = _fuse(shape, [membrane])
-        if fused is None:
-            refused.append(step)
-        else:
-            shape, done = fused, done + 1
+    shape, done, refused = _apply_tools(shape, steps, [_membrane(s, p) for s in steps], "fuse")
     lines = [_bridge_line(done)] if done else []
-    lines.append(f"sacrificial bridge skipped on {_count(refused, 'counterbore')}: OCCT refused, "
-                 f"geometry unchanged (at {_where(refused)})")
+    if refused:
+        lines.append(f"sacrificial bridge skipped on {_count(refused, 'counterbore')}: OCCT refused, "
+                     f"geometry unchanged (at {_where(refused)})")
     return shape, lines
 
 

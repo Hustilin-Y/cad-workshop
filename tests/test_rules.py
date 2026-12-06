@@ -404,3 +404,24 @@ def test_chamfer_legs_tangent_to_the_arc():
     legs = rules._chamfer_legs(r, span, convex=True)
     alpha = math.pi - span                                    # the angle between the two faces
     assert legs * math.cos(alpha / 2) == pytest.approx(r / math.sin(alpha / 2) - r)
+
+
+def test_refused_batch_falls_back_tool_by_tool(profile, monkeypatch):
+    """The roofs and the membranes go in all at once, else one by one: with the batch refused, each
+    tool still goes in, and one refused alone is named."""
+    real = rules._boolean
+    monkeypatch.setattr(rules, "_boolean", lambda shape, tools, op: None if len(tools) > 1 else real(shape, tools, op))
+    holes = Box(30, 20, 20) - Pos(0, -5, 0) * Rot(0, 90, 0) * Cylinder(2, 30) - Pos(0, 5, 0) * Rot(0, 90, 0) * Cylinder(2, 30)
+    out, lines = rules.apply_rules(holes, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
+    assert "teardrop on 2 holes" in lines and out.volume < holes.volume
+
+    tool = fasteners.counterbore_hole("M3", 10, profile)
+    plate = Pos(0, 0, 5) * Box(40, 20, 10) - Pos(-10, 0, 0) * Rot(180, 0, 0) * tool - Pos(10, 0, 0) * Rot(180, 0, 0) * tool
+    marks, bridges = roles.drain(), rules.drain_bridges()
+    _, lines = rules.apply_rules(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
+    assert "sacrificial bridge on 2 counterbores (drill or push through after printing)" in lines
+
+    monkeypatch.setattr(rules, "_boolean", lambda shape, tools, op: None)
+    out, lines = rules.apply_rules(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
+    assert out.volume == pytest.approx(plate.volume)
+    assert any(l.startswith("sacrificial bridge skipped on 2 counterbores: OCCT refused, geometry unchanged") for l in lines)
