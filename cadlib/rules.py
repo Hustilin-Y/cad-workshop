@@ -22,8 +22,10 @@ The build applies them after the model's build(p) and before export, with the pa
   then prints as a whole ceiling, and the membrane is drilled or pushed through after printing.
 - `overhang_chamfer`: a fillet (a cylinder or torus blend tangent to the two faces it joins, spanning
   less than a half turn) whose lowest normal points more than OVERHANG_ANGLE_DEG below horizontal is
-  removed (`BRepAlgoAPI_Defeaturing`) and the restored edge gets a 45 deg chamfer of the fillet's
-  radius (`finish.bevel`). Not a fillet that is or touches a `mating` or `thread` face or a thread's strip.
+  removed (`BRepAlgoAPI_Defeaturing`) and the restored edge gets a chamfer (`finish.bevel`): a concave
+  fillet's of legs equal to its radius (it adds a gusset), a convex fillet's tangent to the arc at its
+  middle (legs r * CONVEX_CHAMFER_FACTOR at a right-angle edge), so the part never loses more material
+  than the fillet took. Not a fillet that is or touches a `mating` or `thread` face or a thread's strip.
   It runs first, so the rules after it see the chamfer.
 
 A model opts out with `RULES_OFF = {"bed_chamfer", ...}` (names from RULE_NAMES). A rule that OCCT
@@ -76,6 +78,10 @@ TANGENT_TOL_DEG = 1.0          # a blend's normal and its neighbour's agree with
 BLEND_MAX_SPAN_DEG = 180.0     # a blend's arc spans less than this; a hole or a boss spans more
 BLEND_UV_SAMPLES = 9           # a blend's normals are sampled on this grid for the lowest one
 DEFEATURE_ONE_BY_ONE_MAX = 12  # when the batched removal is refused, at most this many fillets go one by one
+# A convex fillet at a right-angle edge becomes a chamfer of legs r * (2 - sqrt 2): the 45 deg plane
+# tangent to the arc at its middle. Legs of r would cut inside the arc and thin the wall behind it (an
+# L bracket's corner went from 5 to 1.8 mm); tangent, the part keeps all the fillet's material (P25).
+CONVEX_CHAMFER_FACTOR = 2 - math.sqrt(2)
 
 
 def validate_off(value) -> frozenset[str]:
@@ -631,9 +637,10 @@ def _membrane(step: _Step, p: Profile) -> Solid:
 
 @dataclass
 class _Blend:
-    """A fillet facing down: face `face` of the part, its radius (the chamfer's size), its centre."""
+    """A fillet facing down: face `face` of the part, its radius, the chamfer's legs, its centre."""
 
     face: int
+    radius: float
     size: float
     point: np.ndarray
 
@@ -660,8 +667,9 @@ def _overhang_chamfer(shape: Shape, faces: list[Face], role: list[str], fm, d: n
     if not done:
         return shape, [f"overhang chamfer skipped on {_count(refused, 'fillet')}: OCCT refused, geometry unchanged "
                        f"(at {_where(refused)}){left}"]
-    sizes = ", ".join(f"{s:g}" for s in sorted({round(b.size, 2) for b in done}))
-    lines = [f"overhang chamfer on {_count(done, 'fillet')} ({sizes} mm){left}"]
+    sizes = ", ".join(f"r {r:g} mm: chamfer {c:.2f} mm"
+                      for r, c in sorted({(round(b.radius, 2), round(b.size, 2)) for b in done}))
+    lines = [f"overhang chamfer on {_count(done, 'fillet')} ({sizes}){left}"]
     if refused:
         lines.append(f"overhang chamfer skipped on {_count(refused, 'fillet')}: OCCT refused, those fillets kept "
                      f"(at {_where(refused)})")
@@ -677,8 +685,8 @@ def _overhanging_blends(shape: Shape, faces: list[Face], role: list[str], fm,
     steep = math.sin(math.radians(OVERHANG_ANGLE_DEG + ANGLE_TOL_DEG))
     blends, kept = [], 0
     for i, face in enumerate(faces):
-        size = _blend_size(face)
-        if size is None or _lowest(face, d) <= steep:
+        arc = _blend_arc(face)
+        if arc is None or _lowest(face, d) <= steep:
             continue
         near = [index[h] for h in map(hash, _tangent_faces(face, owners)) if h in index]
         if len(near) < 2:
@@ -686,21 +694,50 @@ def _overhanging_blends(shape: Shape, faces: list[Face], role: list[str], fm,
         if any(role[j] in KEEP_SHARP_ROLES or _thread_strip(j, faces, role, fm) for j in (i, *near)):
             kept += 1
             continue
-        blends.append(_Blend(i, size, np.array(tuple(face.center()))))
+        radius, span, convex = arc
+        blends.append(_Blend(i, radius, _chamfer_legs(radius, span, convex), np.array(tuple(face.center()))))
     return blends, kept
 
 
-def _blend_size(face: Face) -> float | None:
-    """A cylinder's radius or a torus's minor radius when the face's arc spans under BLEND_MAX_SPAN_DEG."""
+def _blend_arc(face: Face) -> tuple[float, float, bool] | None:
+    """(radius, the arc's span in radians, convex) of a cylinder or a torus blend (a torus: its minor
+    circle) whose arc spans under BLEND_MAX_SPAN_DEG; None for any other face."""
     surface = BRepAdaptor_Surface(face.wrapped)
     u0, u1, v0, v1 = BRepTools.UVBounds_s(face.wrapped)
+    u, v = (u0 + u1) / 2, (v0 + v1) / 2
+    point = np.array(surface.Value(u, v).Coord())
     if surface.GetType() == GeomAbs_Cylinder:
-        size, span = surface.Cylinder().Radius(), u1 - u0
+        geom = surface.Cylinder()
+        radius, span = geom.Radius(), u1 - u0
+        base, axis = np.array(geom.Location().Coord()), np.array(geom.Axis().Direction().Coord())
+        centre = base + ((point - base) @ axis) * axis                  # the axis, level with the point
     elif surface.GetType() == GeomAbs_Torus:
-        size, span = surface.Torus().MinorRadius(), v1 - v0
+        geom = surface.Torus()
+        radius, span = geom.MinorRadius(), v1 - v0
+        base, axis = np.array(geom.Location().Coord()), np.array(geom.Axis().Direction().Coord())
+        radial = point - base - ((point - base) @ axis) * axis
+        centre = base + geom.MajorRadius() * radial / np.linalg.norm(radial)   # the tube's centre circle
     else:
         return None
-    return size if math.degrees(span) < BLEND_MAX_SPAN_DEG - ANGLE_TOL_DEG else None
+    if math.degrees(span) >= BLEND_MAX_SPAN_DEG - ANGLE_TOL_DEG:
+        return None
+    convex = np.array(tuple(face.normal_at(Vector(*point)))) @ (point - centre) > 0
+    return radius, span, bool(convex)
+
+
+def _chamfer_legs(radius: float, span: float, convex: bool) -> float:
+    """The legs of the chamfer that replaces a fillet of `radius` whose arc spans `span` radians.
+
+    Concave: the radius. Convex: the chamfer tangent to the arc at its middle. At a right-angle edge
+    (span 90 deg) that is radius * CONVEX_CHAMFER_FACTOR; at another angle the same tangent plane,
+    r (1 - cos(span/2)) / (sin(span/2) cos(span/2)), so an obtuse edge's chamfer never cuts into the arc
+    either."""
+    if not convex:
+        return radius
+    if abs(math.degrees(span) - 90.0) <= ANGLE_TOL_DEG:
+        return radius * CONVEX_CHAMFER_FACTOR
+    half = span / 2
+    return radius * (1 - math.cos(half)) / (math.sin(half) * math.cos(half))
 
 
 def _lowest(face: Face, d: np.ndarray) -> float:
@@ -761,7 +798,8 @@ def _same_surface(a: Face, b: Face) -> bool:
 def _replace_blends(solid: Solid, blends: list[_Blend], faces: list[Face]) -> tuple[Solid, list[_Blend], list[_Blend]]:
     """The solid with its blends chamfered: all at once, else one by one (at most
     DEFEATURE_ONE_BY_ONE_MAX of them); (solid, the blends done, the blends refused)."""
-    whole = _chamfer_blends(solid, [faces[b.face] for b in blends], [b.size for b in blends])
+    whole = _chamfer_blends(solid, [faces[b.face] for b in blends], [b.radius for b in blends],
+                            [b.size for b in blends])
     if whole is not None:
         return whole, blends, []
     done, refused = [], []
@@ -770,7 +808,7 @@ def _replace_blends(solid: Solid, blends: list[_Blend], faces: list[Face]) -> tu
             refused += blends[k:]
             break
         face = _find_face(solid, faces[blend.face])
-        one = None if face is None else _chamfer_blends(solid, [face], [blend.size])
+        one = None if face is None else _chamfer_blends(solid, [face], [blend.radius], [blend.size])
         if one is None:
             refused.append(blend)
         else:
@@ -779,9 +817,9 @@ def _replace_blends(solid: Solid, blends: list[_Blend], faces: list[Face]) -> tu
     return solid, done, refused
 
 
-def _chamfer_blends(body: Solid, blends: list[Face], sizes: list[float]) -> Solid | None:
-    """Remove the blend faces and chamfer each restored edge by its blend's size; None when OCCT
-    refuses any step (the defeaturing, or a chamfer at less than its full size)."""
+def _chamfer_blends(body: Solid, blends: list[Face], radii: list[float], sizes: list[float]) -> Solid | None:
+    """Remove the blend faces (of these radii) and chamfer each restored edge with legs `sizes`; None
+    when OCCT refuses any step (the defeaturing, or a chamfer at less than its full size)."""
     try:
         owners = _EdgeFaces()
         TopExp.MapShapesAndAncestors_s(body.wrapped, TopAbs_EDGE, TopAbs_FACE, owners)
@@ -793,7 +831,7 @@ def _chamfer_blends(body: Solid, blends: list[Face], sizes: list[float]) -> Soli
             return None
         result, algo = made
         # a removed blend changes the volume by less than its area times its radius
-        if abs(result.volume - body.volume) > sum(f.area * s for f, s in zip(blends, sizes)):
+        if abs(result.volume - body.volume) > sum(f.area * r for f, r in zip(blends, radii)):
             return None
         by_size: dict[float, list[Edge]] = {}
         for near, size in zip(joined, sizes):

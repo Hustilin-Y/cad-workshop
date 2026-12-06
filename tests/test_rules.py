@@ -328,10 +328,12 @@ def test_bottom_fillet_becomes_chamfer(profile):
     part = _box_with_fillet(-1)
     out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
     assert _cylinders(out) == _cylinders(part) - 1
+    legs = 3.0 * rules.CONVEX_CHAMFER_FACTOR                 # tangent to the arc (ruling P25)
     box = Pos(0, 0, 10) * Box(30, 20, 20)
-    chamfered = chamfer(_long_edge(box, -1), 3.0)
-    assert out.volume == pytest.approx(chamfered.volume, rel=0.02)
-    assert "overhang chamfer on 1 fillet (3 mm)" in lines
+    chamfered = chamfer(_long_edge(box, -1), legs)
+    assert out.volume == pytest.approx(chamfered.volume, rel=0.002)
+    assert out.volume >= part.volume                          # never less than the filleted box
+    assert "overhang chamfer on 1 fillet (r 3 mm: chamfer 1.76 mm)" in lines
 
 
 def test_top_fillet_stays(profile):
@@ -361,7 +363,7 @@ def test_horizontal_hole_near_a_bottom_fillet_keeps_its_cylinder(profile):
     part = (_box_with_fillet(-1) - Pos(0, -4, 4) * Rot(0, 90, 0) * Cylinder(1.5, 30)
             - Pos(15, 4, 4) * Rot(0, 90, 0) * fasteners.clearance_hole("M3", 30, profile))
     out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
-    assert "overhang chamfer on 1 fillet (3 mm)" in lines
+    assert "overhang chamfer on 1 fillet (r 3 mm: chamfer 1.76 mm)" in lines
     assert _cylinders(out) == _cylinders(part) - 1
     assert not out.is_inside((0, -4, 4)) and not out.is_inside((0, 4, 4))
 
@@ -373,3 +375,32 @@ def test_fillet_next_to_a_mating_face_stays(profile):
     out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
     assert out.volume == pytest.approx(part.volume)
     assert "overhang chamfer: no fillet facing down, 1 next to mating or thread faces left round" in lines
+
+
+def test_convex_chamfer_keeps_the_corner_wall(profile):
+    """Ruling P25: an L whose outer rounding is concentric with its inner one (a wall of one thickness
+    round the corner) keeps all of the filleted part's material, so the corner wall stays as thick."""
+    from build123d import fillet
+
+    t, ri = 5.0, 6.0
+    body = Pos(20, 0, t / 2) * Box(40, 25, t) + Pos(t / 2, 0, 20) * Box(t, 25, 40)
+    inner = min(body.edges().filter_by(Axis.Y), key=lambda e: abs(e.center().X - t) + abs(e.center().Z - t))
+    body = fillet(inner, ri)
+    outer = min(body.edges().filter_by(Axis.Y), key=lambda e: abs(e.center().X) + abs(e.center().Z))
+    part = fillet(outer, ri + t)
+    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    assert any(l.startswith("overhang chamfer on 1 fillet (r 11 mm: chamfer 6.44 mm)") for l in lines)
+    assert (part - out).volume < 1e-3                         # nothing of the filleted part is lost
+    c = ri + t                                                # the roundings' common centre, on the diagonal
+    probe = c - (ri + t - 0.1) / math.sqrt(2)                 # just inside the outer arc, mid corner
+    assert out.is_inside((probe, 0, probe))
+
+
+def test_chamfer_legs_tangent_to_the_arc():
+    assert rules._chamfer_legs(3.0, math.pi / 2, convex=False) == 3.0
+    assert rules._chamfer_legs(3.0, math.pi / 2, convex=True) == pytest.approx(3.0 * (2 - math.sqrt(2)))
+    # an obtuse edge (a 60 deg arc): the chamfer's middle touches the arc's middle
+    span, r = math.radians(60), 3.0
+    legs = rules._chamfer_legs(r, span, convex=True)
+    alpha = math.pi - span                                    # the angle between the two faces
+    assert legs * math.cos(alpha / 2) == pytest.approx(r / math.sin(alpha / 2) - r)

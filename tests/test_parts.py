@@ -26,7 +26,9 @@ def _expected_bracket_volume(m, hole_d: float) -> float:
 
 def test_bracket_builds_with_expected_volume(capsys, repo_copy):
     bracket = repo_copy("parts/example-bracket")
-    model = bracket / "model.py"   # the volume by hand has the outer rounding, not the overhang chamfer's 45 deg face
+    # the volume by hand has the outer rounding; the overhang chamfer (tangent to it, ruling P25) adds the
+    # sliver between the arc and its 45 deg face, +118 mm3, over this test's 0.2 %
+    model = bracket / "model.py"
     model.write_bytes(model.read_bytes() + b'RULES_OFF = {"overhang_chamfer"}\n')
     assert main(["build", str(bracket)]) == 0
     out = capsys.readouterr().out
