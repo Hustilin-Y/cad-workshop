@@ -424,7 +424,8 @@ def _build(args, module) -> int:
                             "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
                              section, hints, result, t0, service, locks, marks, rules_off, bridges)
-    result, rule_lines, rules_delta = _apply_rules(result, marks, profile, print_down, rules_off, bridges)
+    result, rule_lines, rules_delta, rules_applied = _apply_rules(result, marks, profile, print_down, rules_off,
+                                                                  bridges)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down, marks=marks, rule_lines=rule_lines)
     del marks   # they hold faces of the part: not needed past the role map
@@ -442,7 +443,7 @@ def _build(args, module) -> int:
         if "3mf" in files:
             roles_file = _roles_file(report)
             _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash,
-                                  locks, roles_file)
+                                  locks, roles_file, rules_applied)
             print(f"  JSON {_rel(manifest_path)}")
             if roles_file:
                 print(f"  JSON {_rel(roles_path)}")
@@ -475,10 +476,11 @@ def _rules_off(module, where: str = "") -> frozenset[str]:
         raise UserError(f"{where}{e}") from e
 
 
-def _apply_rules(result, marks, profile, print_down, off, bridges=()) -> tuple[object, list[str], float]:
+def _apply_rules(result, marks, profile, print_down, off, bridges=()) -> tuple[object, list[str], float, dict]:
     """The part compiler's geometry rules (cadlib.rules) on a B-rep body, lying on PRINT_DOWN as the
-    role map has it → (body, the report lines, the volume the rules changed in mm³). A mesh body
-    comes back as it is. `bridges`: the bridge candidates drained with the marks.
+    role map has it → (body, the report lines, the volume the rules changed in mm³, the rules that
+    changed it with their counts for the manifest's "rules" key). A mesh body comes back as it is.
+    `bridges`: the bridge candidates drained with the marks.
 
     The topology key and the frozen topology.npz are made inside build(p), before the rules: a rule
     never invalidates them.
@@ -486,14 +488,14 @@ def _apply_rules(result, marks, profile, print_down, off, bridges=()) -> tuple[o
     import trimesh
 
     from cadlib.checks import down_vector
-    from cadlib.rules import apply_rules
+    from cadlib.rules import run_rules
 
     if isinstance(result, trimesh.Trimesh):
-        return result, [MESH_PART_RULES], 0.0
+        return result, [MESH_PART_RULES], 0.0, {}
     down = tuple(down_vector(print_down)) if print_down is not None else (0.0, 0.0, -1.0)
-    ruled, lines = apply_rules(result, down, marks, profile, off, bridges)
-    delta = 0.0 if ruled is result else ruled.volume - result.volume
-    return ruled, lines, delta
+    ruled = run_rules(result, down, marks, profile, off, bridges)
+    delta = 0.0 if ruled.shape is result else ruled.shape.volume - result.volume
+    return ruled.shape, ruled.lines, delta, ruled.applied
 
 
 NO_ROLE_MAP = "no role map (face roles cover single parts only)"
@@ -677,7 +679,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     plates, plate_parts, failed = [], [], []
     for piece, body, count in pieces:
         pname = f"{name}-{piece}"
-        body, rule_lines, _ = _apply_rules(body, list(marks), profile, print_down, rules_off, bridges)
+        body, rule_lines, _, applied = _apply_rules(body, list(marks), profile, print_down, rules_off, bridges)
         _, mesh, plate_mesh, report = _make_part(args, profile, out_dir, pname, body, formats,
                                                  expected_bodies, print_down, rule_lines=rule_lines)
         if print_down is not None and plate_mesh is mesh:
@@ -693,7 +695,7 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         print()
         if report.failed:
             failed.append(pname)
-        info = {"hints": hints, "report": report, "locks": list(locks)}
+        info = {"hints": hints, "report": report, "locks": list(locks), "rules": applied}
         for k in range(count):
             plates.append([(pname if count == 1 else f"{pname}#{k + 1}", plate_mesh)])
             plate_parts.append([info])
@@ -847,6 +849,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
     checks, hints and weight."""
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, merge_checks, plate_hints, write_manifest
+    from cadlib.rules import merge_applied
 
     manifest_plates = []
     for n, (plate, used) in enumerate(zip(plates, plate_parts), start=1):
@@ -882,6 +885,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
         hints={},
         original_sha256=None,
         layer_locked=[r for used in plate_parts for i in used for r in i.get("locks", [])],
+        rules=merge_applied([i.get("rules", {}) for used in plate_parts for i in used]),   # per object on the plates
     )
     write_manifest(manifest, path.parent / f"{name}.print.json")
 
@@ -899,7 +903,7 @@ def _add_layer_lock(report, locks, profile) -> None:
 
 
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
-                          locks=(), roles=None) -> None:
+                          locks=(), roles=None, rules=None) -> None:
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
@@ -924,6 +928,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         original_sha256=original_sha256,
         layer_locked=list(locks),
         roles=roles,
+        rules=rules,
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
@@ -1439,7 +1444,7 @@ def cmd_kit(args) -> int:
             down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
             if isinstance(result, list):
                 raise UserError(f"{_rel(path)}: a part in pieces cannot go into a kit: list its pieces as parts")
-            result, rule_lines, rules_delta = _apply_rules(result, marks, profile, down, rules_off, bridges)
+            result, rule_lines, rules_delta, applied = _apply_rules(result, marks, profile, down, rules_off, bridges)
             del marks
             mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
@@ -1456,6 +1461,7 @@ def cmd_kit(args) -> int:
                 "hints": hints,
                 "report": report,
                 "locks": locks,
+                "rules": applied,
                 "reasons": reasons,
                 "distinct_by": told,
             }

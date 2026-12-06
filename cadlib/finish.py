@@ -10,13 +10,23 @@ is skipped: the part doesn't break over cosmetics. The report names where the sk
 
 An edge that does a job (a lead-in chamfer on a fit, a rounding a mating part sits in) is not
 cosmetics: pass `strict=True` and a skipped or halved edge stops the build instead.
+
+One by one costs an OCCT operation per edge on the whole body: `one_by_one_max=N` bounds it, and more
+edges than N refused at once raise `OneByOneLimit` with the body untouched.
 """
 
 from __future__ import annotations
 
+import numpy as np
 from build123d import Edge, Solid, chamfer, fillet
 
 from cadlib.style.log import note
+
+FIND_TOL_MM = 1e-4   # an edge found again after an operation: centre and length within this
+
+
+class OneByOneLimit(ValueError):
+    """OCCT refused the edges at once and there are more of them than `one_by_one_max`."""
 
 
 def _accept(body: Solid, result, edges, size: float) -> Solid | None:
@@ -41,7 +51,7 @@ def _where(edges: list[Edge], limit: int = 3) -> str:
 
 
 def _apply(op, body: Solid, edges: list[Edge], size: float, label: str = "finish",
-           strict: bool = False) -> tuple[Solid, int]:
+           strict: bool = False, one_by_one_max: int | None = None) -> tuple[Solid, int]:
     # First all edges in one operation: OCCT rounds a face's outline (a chain of tangent edges)
     # only as a whole; one by one, neighbouring edges change length and can no longer be found.
     for s in (size, size / 2):
@@ -53,20 +63,25 @@ def _apply(op, body: Solid, edges: list[Edge], size: float, label: str = "finish
                 return accepted, len(edges)
         except Exception:  # noqa: BLE001
             pass
+    if one_by_one_max is not None and len(edges) > one_by_one_max:
+        raise OneByOneLimit(f"{label} {size:g} mm: OCCT refused {len(edges)} edges at once, "
+                            f"over the one-by-one limit of {one_by_one_max}")
     done = 0
     halved: list[Edge] = []
     skipped: list[Edge] = []
-    for edge in edges:
+    # After each operation the body's edges are recreated: each edge is found again by its centre and
+    # length, measured once here; the body's edges are measured once per body (_Edges), not per edge.
+    wanted = [(np.array(tuple(e.center())), e.length) for e in edges]
+    index = _Edges(body)
+    for edge, (centre, length) in zip(edges, wanted):
         ok = False
-        for s in (size, size / 2):
-            # After each operation the body's edges are recreated: find the current edge by position.
-            current = _find_edge(body, edge)
-            if current is None:
-                break
+        current = index.find(centre, length)
+        for s in (size, size / 2) if current is not None else ():
             try:
                 accepted = _accept(body, op(current, s), current, s)
                 if accepted is not None:
                     body = accepted
+                    index = _Edges(body)
                     done += 1
                     ok = True
                     if s != size:
@@ -92,7 +107,7 @@ def _report(label: str, size: float, total: int, halved: list[Edge], skipped: li
     note("finish", msg)
 
 
-def _find_edge(body: Solid, edge: Edge, tol: float = 1e-4):
+def _find_edge(body: Solid, edge: Edge, tol: float = FIND_TOL_MM):
     c, length = edge.center(), edge.length
     for e in body.edges():
         if (e.center() - c).length < tol and abs(e.length - length) < tol:
@@ -100,13 +115,33 @@ def _find_edge(body: Solid, edge: Edge, tol: float = 1e-4):
     return None
 
 
-def soften(body: Solid, edges: list[Edge], radius: float, *, strict: bool = False) -> tuple[Solid, int]:
+class _Edges:
+    """A body's edges with their centres and lengths, measured once: OCCT's centre and length are the
+    cost of finding an edge again, so a lookup is a numpy pass, not a measurement per edge."""
+
+    def __init__(self, body: Solid):
+        self.edges = body.edges()
+        self.centres = np.array([tuple(e.center()) for e in self.edges]).reshape(-1, 3)
+        self.lengths = np.array([e.length for e in self.edges])
+
+    def find(self, centre: np.ndarray, length: float, tol: float = FIND_TOL_MM) -> Edge | None:
+        """The first edge whose centre and length are within `tol` of these (as `_find_edge`)."""
+        near = np.flatnonzero((np.linalg.norm(self.centres - centre, axis=1) < tol)
+                              & (np.abs(self.lengths - length) < tol))
+        return self.edges[int(near[0])] if len(near) else None
+
+
+def soften(body: Solid, edges: list[Edge], radius: float, *, strict: bool = False,
+           one_by_one_max: int | None = None) -> tuple[Solid, int]:
     """Round edges one by one; returns (body, how many edges were rounded). `strict`: raise instead
-    of halving or skipping an edge."""
-    return _apply(lambda e, r: fillet(e, r), body, edges, radius, "rounding", strict)
+    of halving or skipping an edge. `one_by_one_max`: raise OneByOneLimit instead of going one by one
+    over more edges than this."""
+    return _apply(lambda e, r: fillet(e, r), body, edges, radius, "rounding", strict, one_by_one_max)
 
 
-def bevel(body: Solid, edges: list[Edge], size: float, *, strict: bool = False) -> tuple[Solid, int]:
+def bevel(body: Solid, edges: list[Edge], size: float, *, strict: bool = False,
+          one_by_one_max: int | None = None) -> tuple[Solid, int]:
     """Chamfer edges one by one; returns (body, how many edges were done). `strict`: raise instead
-    of halving or skipping an edge."""
-    return _apply(lambda e, s: chamfer(e, s), body, edges, size, "chamfer", strict)
+    of halving or skipping an edge. `one_by_one_max`: raise OneByOneLimit instead of going one by one
+    over more edges than this."""
+    return _apply(lambda e, s: chamfer(e, s), body, edges, size, "chamfer", strict, one_by_one_max)

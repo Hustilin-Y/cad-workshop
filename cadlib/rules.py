@@ -9,7 +9,8 @@ The build applies them after the model's build(p) and before export, with the pa
   face already leans 45 deg or less from the bed (an existing chamfer, a rounding that runs out
   tangent, a coplanar face). Each body of a part in several bodies gets its own. A part with more than
   BED_CHAMFER_MAX_EDGES bed edges (a lattice or biomech skin) is left as it is and the report says so:
-  OCCT would take tens of seconds on it.
+  OCCT would take tens of seconds on it. When OCCT refuses a body's edges at once, they go one by one
+  only up to BED_CHAMFER_ONE_BY_ONE_MAX of them; more, and the part is left as it is, the report says so.
 - `teardrop`: a horizontal hole (a concave cylinder, its axis within HORIZONTAL_TOL_DEG of square to
   `down`, its faces spanning at least FULL_HOLE_SPAN_DEG round it, Ø up to `p.teardrop_max_d_mm`, not
   `thread`, not a `mating` hole with a `press` or `slide` fit: a roof would lower its grip, and those
@@ -32,6 +33,7 @@ The build applies them after the model's build(p) and before export, with the pa
 
 A model opts out with `RULES_OFF = {"bed_chamfer", ...}` (names from RULE_NAMES). A rule that OCCT
 refuses leaves the geometry as it was and says so in its report line: the part never breaks over a rule.
+`run_rules` also counts what each rule changed (`RulesResult.applied`), for the print manifest's "rules" key.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
 from OCP.BRepGProp import BRepGProp_Face
 from OCP.BRepTools import BRepTools
-from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Torus
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Torus
 from OCP.gp import gp_Pnt, gp_Vec
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp
@@ -62,6 +64,10 @@ KEEP_SHARP_ROLES = ("mating", "thread")   # a bed edge next to a face with one o
 KEEP_ROUND_FITS = ("press", "slide")      # a `mating` hole with one of these fits gets no teardrop roof (ruling P23)
 
 BED_CHAMFER_MAX_EDGES = 300    # more bed edges than this (a lattice or biomech skin) and the chamfer is skipped: OCCT takes ~10 s on 336, ~30 s on 1000
+# When OCCT refuses a body's bed edges at once (an edge with no room for the chamfer), they go one by one
+# only up to this many; more and the chamfer is skipped: one by one, 296 edges took 53 s and came out
+# ragged (a chamfered edge's neighbours can no longer be found). The most today: 10 (example-styles). P34.
+BED_CHAMFER_ONE_BY_ONE_MAX = 24
 BED_CHAMFER_ANGLE_DEG = 45.0   # a bed edge whose other face leans this far from the bed or less needs no chamfer
 ROOF_ANGLE_DEG = 45.0          # a teardrop roof's flanks, from the vertical
 HORIZONTAL_TOL_DEG = 1.0       # a hole's axis this close to square to `down` counts as horizontal
@@ -70,8 +76,6 @@ ANGLE_TOL_DEG = 1.0            # slack on BED_CHAMFER_ANGLE_DEG for a face drawn
 AXIS_TOL_MM = 1e-3             # split faces of one hole share their axis and radius within this
 ROOF_OVERLAP_MM = 0.01         # the roof tool reaches this far inside the hole, so it never only touches it
 ROOF_PROBES = (0.25, 0.5, 0.75)  # where along a hole the material above its roof is probed
-THREAD_SECTORS = 8             # a thread face winds round an axis when its points fall in
-THREAD_SECTORS_MIN = 6         # at least this many of this many sectors round it
 
 MEMBRANE_LAYERS = 2            # a sacrificial bridge's membrane, in layers (as fasteners' bridge="sacrificial")
 STEP_DOWN_TOL_DEG = 1.0        # a counterbore's step faces `down` within this
@@ -154,11 +158,36 @@ def _step_area(tool: Shape, through_d: float) -> float:
 
 LABELS = {"bed_chamfer": "bed chamfer", "teardrop": "teardrop", "sacrificial_bridge": "sacrificial bridge",
           "overhang_chamfer": "overhang chamfer"}
+# What each rule counts in the manifest's "rules" key: {"bed_chamfer": {"edges": 4}, ...}
+UNITS = {"bed_chamfer": "edges", "teardrop": "holes", "sacrificial_bridge": "counterbores",
+         "overhang_chamfer": "fillets"}
+
+
+@dataclass(frozen=True)
+class RulesResult:
+    """What the rules did to a part.
+
+    shape: the part (the same object when no rule changed it). lines: the report lines, in RULE_NAMES
+    order, one or more per rule (applied, off or skipped). applied: the rules that changed the part and
+    how many things each changed, `{name: {UNITS[name]: n}}` with n > 0 (the manifest's "rules" key);
+    the counts are the ones the lines name.
+    """
+
+    shape: Shape
+    lines: list[str]
+    applied: dict[str, dict[str, int]]
 
 
 def apply_rules(shape: Shape, down: tuple[float, float, float], marks: list[roles.Mark], p: Profile,
                 off: frozenset[str], bridges: Sequence[BridgeCandidate] = ()) -> tuple[Shape, list[str]]:
-    """The part with the rules applied and the report lines, one per rule (applied, off or skipped).
+    """(the part with the rules applied, the report lines): `run_rules` without the counts."""
+    result = run_rules(shape, down, marks, p, off, bridges)
+    return result.shape, result.lines
+
+
+def run_rules(shape: Shape, down: tuple[float, float, float], marks: list[roles.Mark], p: Profile,
+              off: frozenset[str], bridges: Sequence[BridgeCandidate] = ()) -> RulesResult:
+    """The part with the rules applied, the report lines and the counts of what changed.
 
     `down`: the side on the bed, in the model's coordinates. `marks`: the roles drained after build(p).
     `off`: rule names not to apply (validated with `validate_off`). `bridges`: the bridge candidates
@@ -168,52 +197,68 @@ def apply_rules(shape: Shape, down: tuple[float, float, float], marks: list[role
     d = np.asarray(down, dtype=float)
     d = d / np.linalg.norm(d)
     lines: dict[str, list[str]] = {name: [f"{LABELS[name]} off (RULES_OFF)"] for name in RULE_NAMES if name in off}
+    done: dict[str, int] = {}
+
+    def result(out: Shape) -> RulesResult:
+        return RulesResult(out, [line for name in RULE_NAMES for line in lines[name]],
+                           {name: {UNITS[name]: done[name]} for name in RULE_NAMES if done.get(name, 0) > 0})
+
     if len(lines) == len(RULE_NAMES):
-        return shape, [line for name in RULE_NAMES for line in lines[name]]
+        return result(shape)
     try:
-        base, faces, fm, role, fit = shape, *_faces_and_roles(shape, marks, d)
+        base, faces, role, fit = shape, *_faces_and_roles(shape, marks, d)
     except Exception as e:  # noqa: BLE001 - the rules are an extra: the part builds without them
-        return shape, [f"geometry rules skipped: the face roles failed ({type(e).__name__}: {e})"]
+        return RulesResult(shape, [f"geometry rules skipped: the face roles failed ({type(e).__name__}: {e})"], {})
 
     out = shape
     if "overhang_chamfer" not in off:
         try:
-            out, lines["overhang_chamfer"] = _overhang_chamfer(shape, faces, role, fm, d)
+            out, lines["overhang_chamfer"], done["overhang_chamfer"] = _overhang_chamfer(shape, faces, role, d)
         except Exception as e:  # noqa: BLE001
             lines["overhang_chamfer"] = [f"overhang chamfer skipped: {type(e).__name__}: {e}, geometry unchanged"]
         if out is not shape:
             try:   # the rules after it work on the chamfered part's faces
-                base, faces, fm, role, fit = out, *_faces_and_roles(out, marks, d)
+                base, faces, role, fit = out, *_faces_and_roles(out, marks, d)
             except Exception as e:  # noqa: BLE001
                 rest = f"skipped: the face roles failed after the overhang chamfer ({type(e).__name__}: {e})"
                 for name in RULE_NAMES:
                     lines.setdefault(name, [f"{LABELS[name]} {rest}"])
-                return out, [line for name in RULE_NAMES for line in lines[name]]
+                return result(out)
 
     if "bed_chamfer" not in off:
         try:
-            out, line = _bed_chamfer(out, faces, role, fm, d, p)
+            out, line, done["bed_chamfer"] = _bed_chamfer(out, faces, role, d, p)
         except Exception as e:  # noqa: BLE001
             line = f"bed chamfer skipped: {type(e).__name__}: {e}, geometry unchanged"
         lines["bed_chamfer"] = [line]
     if "teardrop" not in off:
         try:
-            out, lines["teardrop"] = _teardrop(base, out, faces, role, fit, fm, d, p)
+            out, lines["teardrop"], done["teardrop"] = _teardrop(base, out, faces, role, fit, d, p)
         except Exception as e:  # noqa: BLE001
             lines["teardrop"] = [f"teardrop skipped: {type(e).__name__}: {e}, geometry unchanged"]
     if "sacrificial_bridge" not in off:
         try:
-            out, lines["sacrificial_bridge"] = _sacrificial_bridge(base, out, faces, role, bridges, d, p)
+            out, lines["sacrificial_bridge"], done["sacrificial_bridge"] = _sacrificial_bridge(
+                base, out, faces, role, bridges, d, p)
         except Exception as e:  # noqa: BLE001
             lines["sacrificial_bridge"] = [f"sacrificial bridge skipped: {type(e).__name__}: {e}, geometry unchanged"]
-    return out, [line for name in RULE_NAMES for line in lines[name]]
+    return result(out)
+
+
+def merge_applied(applied: Sequence[dict[str, dict[str, int]]]) -> dict[str, dict[str, int]]:
+    """The counts of several parts (`RulesResult.applied`) added up, rule by rule, in RULE_NAMES order."""
+    total: dict[str, int] = {}
+    for one in applied:
+        for name, counts in one.items():
+            total[name] = total.get(name, 0) + counts[UNITS[name]]
+    return {name: {UNITS[name]: total[name]} for name in RULE_NAMES if total.get(name, 0) > 0}
 
 
 def _faces_and_roles(shape: Shape, marks: list[roles.Mark], d: np.ndarray):
-    """(faces, face mesh, role per face, fit per face) of the shape lying on `d`."""
-    fm = tessellate(shape)
-    rm = roles.classify(shape, fm, marks, tuple(d), find_hidden=False)
-    return list(shape.faces()), fm, [face.role for face in rm.faces], [face.fit for face in rm.faces]
+    """(faces, role per face, fit per face) of the shape lying on `d`. The strips between a thread's
+    turns come back `thread` (roles.classify tags them), so the rules keep them as they are."""
+    rm = roles.classify(shape, tessellate(shape), marks, tuple(d), find_hidden=False)
+    return list(shape.faces()), [face.role for face in rm.faces], [face.fit for face in rm.faces]
 
 
 def _count(n, what: str) -> str:
@@ -223,41 +268,46 @@ def _count(n, what: str) -> str:
 
 # --- bed chamfer -----------------------------------------------------------------------------------
 
-def _bed_chamfer(shape: Shape, faces: list[Face], role: list[str], fm, d: np.ndarray,
-                 p: Profile) -> tuple[Shape, str]:
+def _bed_chamfer(shape: Shape, faces: list[Face], role: list[str], d: np.ndarray,
+                 p: Profile) -> tuple[Shape, str, int]:
+    """(the part, the report line, how many edges got the chamfer)."""
     size = p.bed_chamfer_mm
     if size <= 0:
-        return shape, "bed chamfer off (bed_chamfer_mm = 0)"
+        return shape, "bed chamfer off (bed_chamfer_mm = 0)", 0
     # each body on its own: a chamfer on a body inside a compound is refused (it returns every body)
     solids = [Solid(s.wrapped) for s in shape.solids()]
-    per_solid, kept = _bed_edges(shape, solids, faces, role, fm, d)
+    per_solid, kept = _bed_edges(shape, solids, faces, role, d)
     total = sum(map(len, per_solid))
     sharp = f", {_count(kept, 'edge')} next to mating or thread faces left sharp" if kept else ""
     if total == 0:
-        return shape, f"bed chamfer: no bed edge to chamfer{sharp}"
+        return shape, f"bed chamfer: no bed edge to chamfer{sharp}", 0
     if total > BED_CHAMFER_MAX_EDGES:
         return shape, (f"bed chamfer skipped: {total} bed edges, over the limit of {BED_CHAMFER_MAX_EDGES} "
-                       f"(RULES_OFF to silence){sharp}")
+                       f"(RULES_OFF to silence){sharp}"), 0
     done = 0
     with captured() as notes:   # bevel's notes on halved and refused edges go into the rule's line
         for k, edges in enumerate(per_solid):
             if not edges:
                 continue
             try:
-                solids[k], n = finish.bevel(solids[k], edges, size)
+                solids[k], n = finish.bevel(solids[k], edges, size, one_by_one_max=BED_CHAMFER_ONE_BY_ONE_MAX)
+            except finish.OneByOneLimit:
+                return shape, (f"bed chamfer skipped: OCCT refused {_count(edges, 'bed edge')} at once, over the "
+                               f"one-by-one limit of {BED_CHAMFER_ONE_BY_ONE_MAX} (RULES_OFF to silence), "
+                               f"geometry unchanged{sharp}"), 0
             except Exception:  # noqa: BLE001 - OCCT refused: this body stays as it was
                 continue
             done += n
     if done == 0:
-        return shape, f"bed chamfer skipped: OCCT refused, geometry unchanged{sharp}"
+        return shape, f"bed chamfer skipped: OCCT refused, geometry unchanged{sharp}", 0
     out = solids[0] if len(solids) == 1 else Compound(solids)
     occt = "; ".join(n.message.split(": ", 1)[-1] for n in notes)
     occt = f" (OCCT: {occt})" if occt else ""
     edges = f"{done} of {_count(total, 'edge')}" if done < total else _count(total, "edge")
-    return out, f"bed chamfer {size:g} mm on {edges}{occt}{sharp}"
+    return out, f"bed chamfer {size:g} mm on {edges}{occt}{sharp}", done
 
 
-def _bed_edges(shape: Shape, solids: list[Solid], faces: list[Face], role: list[str], fm,
+def _bed_edges(shape: Shape, solids: list[Solid], faces: list[Face], role: list[str],
                d: np.ndarray) -> tuple[list[list[Edge]], int]:
     """The edges to chamfer, a list per solid of `shape` (`solids`, in its order), and how many bed
     edges a mating or thread face keeps sharp."""
@@ -276,7 +326,7 @@ def _bed_edges(shape: Shape, solids: list[Solid], faces: list[Face], role: list[
             other = [i for i in near if role[i] != "bed"]
             if not bed or len(other) != 1:
                 continue      # not a bed edge, or one between two bed faces (or a seam)
-            if role[other[0]] in KEEP_SHARP_ROLES or _thread_strip(other[0], faces, role, fm):
+            if role[other[0]] in KEEP_SHARP_ROLES:
                 kept += 1
                 continue
             normal = np.array(tuple(faces[other[0]].normal_at(edge.center())))
@@ -314,12 +364,12 @@ class _Hole:
         return self.base + (self.s0 + self.s1) / 2 * self.axis
 
 
-def _teardrop(original: Shape, shape: Shape, faces: list[Face], role: list[str], fit: list[str | None], fm,
-              d: np.ndarray, p: Profile) -> tuple[Shape, list[str]]:
-    """Roof the horizontal holes of `original` (whose faces, roles, fits and mesh these are) in `shape`,
-    the part as the rules before have left it."""
-    holes, thin, tight = _roofable_holes(original, faces, role, fit, fm, d, p)
-    out, lines = _cut_roofs(shape, holes, d)
+def _teardrop(original: Shape, shape: Shape, faces: list[Face], role: list[str], fit: list[str | None],
+              d: np.ndarray, p: Profile) -> tuple[Shape, list[str], int]:
+    """Roof the horizontal holes of `original` (whose faces, roles and fits these are) in `shape`, the
+    part as the rules before have left it; (the part, the report lines, how many holes got a roof)."""
+    holes, thin, tight = _roofable_holes(original, faces, role, fit, d, p)
+    out, lines, done = _cut_roofs(shape, holes, d)
     if tight:
         left = f", {_count(tight, 'press/slide hole')} left round"
         if lines and lines[0].startswith("teardrop on"):
@@ -329,10 +379,10 @@ def _teardrop(original: Shape, shape: Shape, faces: list[Face], role: list[str],
     if thin:
         lines.append(f"teardrop skipped on {_count(thin, 'hole')}: less than min_wall_mm "
                      f"({p.min_wall_mm:g} mm) above the roof (at {_where(thin)})")
-    return out, lines or ["teardrop: no horizontal hole to roof"]
+    return out, lines or ["teardrop: no horizontal hole to roof"], done
 
 
-def _roofable_holes(shape: Shape, faces: list[Face], role: list[str], fit: list[str | None], fm,
+def _roofable_holes(shape: Shape, faces: list[Face], role: list[str], fit: list[str | None],
                     d: np.ndarray, p: Profile) -> tuple[list[_Hole], list[_Hole], list[_Hole]]:
     """The holes to roof, those skipped for thin material above the roof, and those left round for
     their fit (a `mating` face with a KEEP_ROUND_FITS fit: a roof would lower its grip)."""
@@ -349,8 +399,7 @@ def _roofable_holes(shape: Shape, faces: list[Face], role: list[str], fit: list[
             joined.s0, joined.s1 = min(joined.s0, hole.s0), max(joined.s1, hole.s1)
             joined.span_deg = min(joined.span_deg + hole.span_deg, 360.0)
             joined.faces.append(i)
-    full = [h for h in holes if h.span_deg >= FULL_HOLE_SPAN_DEG
-            and not any(_thread_strip(i, faces, role, fm) for i in h.faces)]
+    full = [h for h in holes if h.span_deg >= FULL_HOLE_SPAN_DEG and not any(role[i] == "thread" for i in h.faces)]
     roofable, thin, tight = [], [], []
     for h in full:
         if any(role[i] == "mating" and fit[i] in KEEP_ROUND_FITS for i in h.faces):
@@ -384,56 +433,6 @@ def _horizontal_hole(face: Face, d: np.ndarray, p: Profile) -> _Hole | None:
         axis, v0, v1 = -axis, -v1, -v0
     shift = origin @ axis
     return _Hole(origin - shift * axis, axis, radius, v0 + shift, v1 + shift, math.degrees(u1 - u0))
-
-
-def _thread_strip(i: int, faces: list[Face], role: list[str], fm) -> bool:
-    """Whether face i is part of a thread: marked `thread`, or a round face (cylinder or cone) lying
-    between a thread's turns. The strips between the turns (the root, the crest) are plain cylinders
-    the thread helpers do not mark, as a threaded tube's wall would match any hole of its radius.
-
-    A strip: a `thread` face winds round its axis (points in at least THREAD_SECTORS_MIN of
-    THREAD_SECTORS sectors round it), over the same stretch, and the strip's radii lie between the
-    thread face's.
-    """
-    if role[i] == "thread":
-        return True
-    if "thread" not in role:
-        return False
-    surface = BRepAdaptor_Surface(faces[i].wrapped)
-    kind = surface.GetType()
-    if kind not in (GeomAbs_Cylinder, GeomAbs_Cone):
-        return False
-    geom = surface.Cylinder() if kind == GeomAbs_Cylinder else surface.Cone()
-    base, axis = np.array(geom.Location().Coord()), np.array(geom.Axis().Direction().Coord())
-    side = np.cross(axis, [1.0, 0, 0] if abs(axis[0]) < 0.9 else [0, 1.0, 0])
-    side /= np.linalg.norm(side)
-
-    def about(face: int) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-        """(radius, position along the axis, angle round it) of the face's mesh points."""
-        tris = np.flatnonzero(fm.face == face)
-        if len(tris) == 0:
-            return None
-        rel = fm.mesh.vertices[np.unique(fm.mesh.faces[tris])] - base
-        along = rel @ axis
-        radial = rel - np.outer(along, axis)
-        angle = np.arctan2(radial @ np.cross(axis, side), radial @ side)
-        return np.linalg.norm(radial, axis=1), along, angle
-
-    strip = about(i)
-    if strip is None:
-        return False
-    r, along, _ = strip
-    for j in (j for j, rj in enumerate(role) if rj == "thread"):
-        thread = about(j)
-        if thread is None:
-            continue
-        tr, talong, tangle = thread
-        sectors = np.unique(np.floor((tangle + np.pi) / (2 * np.pi) * THREAD_SECTORS).astype(int) % THREAD_SECTORS)
-        if (len(sectors) >= THREAD_SECTORS_MIN
-                and tr.min() - AXIS_TOL_MM <= r.min() and r.max() <= tr.max() + AXIS_TOL_MM
-                and talong.min() - AXIS_TOL_MM <= along.max() and along.min() <= talong.max() + AXIS_TOL_MM):
-            return True
-    return False
 
 
 def _up(hole: _Hole, d: np.ndarray) -> np.ndarray:
@@ -477,16 +476,17 @@ def _roof(hole: _Hole, d: np.ndarray) -> Solid:
     return Solid.extrude(Face(wire), Vector(*((hole.s1 - hole.s0) * hole.axis)))
 
 
-def _cut_roofs(shape: Shape, holes: list[_Hole], d: np.ndarray) -> tuple[Shape, list[str]]:
-    """Cut the roofs, all at once, else hole by hole; the report lines (none without holes)."""
+def _cut_roofs(shape: Shape, holes: list[_Hole], d: np.ndarray) -> tuple[Shape, list[str], int]:
+    """Cut the roofs, all at once, else hole by hole; the report lines (none without holes) and how
+    many roofs went in."""
     if not holes:
-        return shape, []
+        return shape, [], 0
     shape, done, refused = _apply_tools(shape, holes, [_roof(h, d) for h in holes], "cut")
     lines = [f"teardrop on {_count(done, 'hole')}"] if done else []
     if refused:
         lines.append(f"teardrop skipped on {_count(refused, 'hole')}: OCCT refused, geometry unchanged "
                      f"(at {_where(refused)})")
-    return shape, lines
+    return shape, lines, done
 
 
 def _apply_tools(shape: Shape, items: list, tools: list[Solid], op: str) -> tuple[Shape, int, list]:
@@ -543,18 +543,19 @@ class _Step:
 
 
 def _sacrificial_bridge(base: Shape, shape: Shape, faces: list[Face], role: list[str],
-                        bridges: Sequence[BridgeCandidate], d: np.ndarray, p: Profile) -> tuple[Shape, list[str]]:
+                        bridges: Sequence[BridgeCandidate], d: np.ndarray, p: Profile) -> tuple[Shape, list[str], int]:
     """Close the through hole at each upside-down step of `base` (whose faces and roles these are) in
-    `shape`, the part as the rules before have left it."""
+    `shape`, the part as the rules before have left it; (the part, the report lines, how many steps
+    got a membrane)."""
     steps = _upside_down_steps(base, faces, role, bridges, d)
     if not steps:
-        return shape, ["sacrificial bridge: no upside-down counterbore"]
+        return shape, ["sacrificial bridge: no upside-down counterbore"], 0
     shape, done, refused = _apply_tools(shape, steps, [_membrane(s, p) for s in steps], "fuse")
     lines = [_bridge_line(done)] if done else []
     if refused:
         lines.append(f"sacrificial bridge skipped on {_count(refused, 'counterbore')}: OCCT refused, "
                      f"geometry unchanged (at {_where(refused)})")
-    return shape, lines
+    return shape, lines, done
 
 
 def _bridge_line(n: int) -> str:
@@ -638,11 +639,12 @@ class _Blend:
         return self.point
 
 
-def _overhang_chamfer(shape: Shape, faces: list[Face], role: list[str], fm, d: np.ndarray) -> tuple[Shape, list[str]]:
-    blends, kept = _overhanging_blends(shape, faces, role, fm, d)
+def _overhang_chamfer(shape: Shape, faces: list[Face], role: list[str], d: np.ndarray) -> tuple[Shape, list[str], int]:
+    """(the part, the report lines, how many fillets became chamfers)."""
+    blends, kept = _overhanging_blends(shape, faces, role, d)
     left = f", {kept} next to mating or thread faces left round" if kept else ""
     if not blends:
-        return shape, [f"overhang chamfer: no fillet facing down{left}"]
+        return shape, [f"overhang chamfer: no fillet facing down{left}"], 0
     solids = [Solid(s.wrapped) for s in shape.solids()]
     owner = {hash(face): k for k, solid in enumerate(solids) for face in solid.faces()}
     done: list[_Blend] = []
@@ -656,17 +658,17 @@ def _overhang_chamfer(shape: Shape, faces: list[Face], role: list[str], fm, d: n
     refused += [b for b in blends if hash(faces[b.face]) not in owner]
     if not done:
         return shape, [f"overhang chamfer skipped on {_count(refused, 'fillet')}: OCCT refused, geometry unchanged "
-                       f"(at {_where(refused)}){left}"]
+                       f"(at {_where(refused)}){left}"], 0
     sizes = ", ".join(f"r {r:g} mm: chamfer {c:.2f} mm"
                       for r, c in sorted({(round(b.radius, 2), round(b.size, 2)) for b in done}))
     lines = [f"overhang chamfer on {_count(done, 'fillet')} ({sizes}){left}"]
     if refused:
         lines.append(f"overhang chamfer skipped on {_count(refused, 'fillet')}: OCCT refused, those fillets kept "
                      f"(at {_where(refused)})")
-    return (solids[0] if len(solids) == 1 else Compound(solids)), lines
+    return (solids[0] if len(solids) == 1 else Compound(solids)), lines, len(done)
 
 
-def _overhanging_blends(shape: Shape, faces: list[Face], role: list[str], fm,
+def _overhanging_blends(shape: Shape, faces: list[Face], role: list[str],
                         d: np.ndarray) -> tuple[list[_Blend], int]:
     """The fillets to chamfer, and how many fillets facing down a mating or thread face keeps round."""
     owners = _EdgeFaces()
@@ -681,7 +683,7 @@ def _overhanging_blends(shape: Shape, faces: list[Face], role: list[str], fm,
         near = [index[h] for h in map(hash, _tangent_faces(face, owners)) if h in index]
         if len(near) < 2:
             continue     # no blend: a hole, a boss, a rounded end
-        if any(role[j] in KEEP_SHARP_ROLES or _thread_strip(j, faces, role, fm) for j in (i, *near)):
+        if any(role[j] in KEEP_SHARP_ROLES for j in (i, *near)):
             kept += 1
             continue
         radius, span, convex = arc

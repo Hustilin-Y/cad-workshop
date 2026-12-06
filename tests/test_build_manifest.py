@@ -132,7 +132,7 @@ def test_print_down_turns_the_plate_object(tmp_path):
 # keys only the consumer's forward-compatibility test adds are skipped.
 OPAQUE = {("profile", "tolerances"), ("hints",), ("source", "overrides")}
 CONSUMER_ONLY = {"extra_future_field"}
-OPTIONAL = {"roles"}   # top-level keys the consumer's fixture may lack (schema 1 readers ignore extra fields)
+OPTIONAL = {"roles", "rules"}   # top-level keys the consumer's fixture may lack (schema 1 readers ignore extra fields)
 
 
 def _same_keys(written, fixture, path=()):
@@ -199,3 +199,46 @@ def test_build_manifest_roles_key_is_optional(tmp_path):
               hints={}, original_sha256=None)
     assert "roles" not in build_manifest(**kw)
     assert build_manifest(**kw, roles="p.roles.json")["roles"] == "p.roles.json"
+
+
+# --- the "rules" key: what the geometry rules changed (ruling P37) ------------------------------------
+
+def test_part_manifest_lists_the_rules_that_changed_it(tmp_path, capsys):
+    folder = _part(tmp_path)
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    assert "[INFO] Rules: bed chamfer 0.4 mm on 4 edges" in capsys.readouterr().out
+    assert _manifest(folder)["rules"] == {"bed_chamfer": {"edges": 4}}
+
+
+def test_part_manifest_has_no_rules_key_when_nothing_changed(tmp_path):
+    folder = _part(tmp_path, "RULES_OFF = {'bed_chamfer'}\n")
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    assert "rules" not in _manifest(folder)
+
+
+def test_pieces_manifest_adds_up_the_rules_of_its_objects(tmp_path):
+    folder = tmp_path / "tiny"
+    folder.mkdir()
+    (folder / "model.py").write_text(
+        "from build123d import Align, Box\n"
+        "NAME = 'tiny'\n"
+        "def build(p):\n"
+        "    low = (Align.MIN, Align.MIN, Align.MIN)\n"
+        "    return [('a', Box(20, 20, 5, align=low), 2), ('b', Box(30, 10, 5, align=low), 1)]\n", encoding="utf-8")
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    assert _manifest(folder)["rules"] == {"bed_chamfer": {"edges": 12}}      # 4 edges on each of 3 objects
+
+
+def test_build_manifest_rules_key_is_optional(tmp_path):
+    from cadlib.checks import Report
+    from cadlib.config import load_profile
+    from cadlib.manifest import build_manifest, checks_summary
+
+    f = tmp_path / "p.3mf"
+    f.write_bytes(b"3mf-bytes")
+    kw = dict(kind="part", name="p", file=f, print_ready=True, model_path=f, overrides={},
+              profile=load_profile(), plates=[], checks=checks_summary(Report()), estimate_g=1.0,
+              hints={}, original_sha256=None)
+    assert "rules" not in build_manifest(**kw) and "rules" not in build_manifest(**kw, rules={})
+    applied = {"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}}
+    assert build_manifest(**kw, rules=applied)["rules"] == applied

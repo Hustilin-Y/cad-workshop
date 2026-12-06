@@ -432,3 +432,66 @@ def test_refused_batch_falls_back_tool_by_tool(profile, monkeypatch):
     out, lines = rules.apply_rules(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
     assert out.volume == pytest.approx(plate.volume)
     assert any(l.startswith("sacrificial bridge skipped on 2 counterbores: OCCT refused, geometry unchanged") for l in lines)
+
+
+# --- the bed chamfer's one-by-one fallback is bounded (ruling P34) -----------------------------------
+
+ONLY_BED = frozenset(set(rules.RULE_NAMES) - {"bed_chamfer"})
+
+
+def _peg_plate(n: int) -> Box:
+    """A 2 mm plate on 2n pegs of 2 x 2 x 1 mm standing on the bed, the first one 0.3 mm wide: too thin
+    for the bed chamfer, so OCCT refuses the pegs' bottom edges at once. 8n bed edges."""
+    body = Pos(0, 0, 2) * Box(4 * n + 4, 12, 2)
+    pegs = [Pos(-2 * n + 4 * k + 2, y, 0.5) * Box(2, 2, 1) for k in range(n) for y in (-3, 3)]
+    pegs[0] = Pos(-2 * n + 2, -3, 0.5) * Box(0.3, 2, 1)
+    for peg in pegs:
+        body = body + peg
+    return body
+
+
+def test_refused_bed_chamfer_over_the_one_by_one_limit_skips(profile, within_budget):
+    """120 bed edges, one peg too thin: one by one took 8 s and left half the pegs partly chamfered.
+    Over BED_CHAMFER_ONE_BY_ONE_MAX the part stays as it is and the line says why."""
+    import time
+
+    part = _peg_plate(15)
+    t = time.perf_counter()
+    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_BED)
+    within_budget(time.perf_counter() - t, 4.0)
+    assert out is part
+    assert (f"bed chamfer skipped: OCCT refused 120 bed edges at once, over the one-by-one limit of "
+            f"{rules.BED_CHAMFER_ONE_BY_ONE_MAX} (RULES_OFF to silence), geometry unchanged") in lines
+    assert rules.run_rules(part, (0, 0, -1), [], profile, ONLY_BED).applied == {}
+
+
+def test_refused_bed_chamfer_under_the_limit_goes_edge_by_edge(profile):
+    part = _peg_plate(2)                                              # 16 bed edges
+    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_BED)
+    assert lines[0].startswith("bed chamfer 0.4 mm on ") and " of 16 edges (OCCT: " in lines[0]
+    assert out.volume < part.volume
+
+
+# --- what the rules changed, for the manifest's "rules" key (ruling P37) ------------------------------
+
+def test_run_rules_counts_what_it_changed(profile):
+    part = Pos(0, 0, 10) * Box(30, 20, 20) - Pos(0, 0, 10) * Rot(0, 90, 0) * Cylinder(2, 30)
+    result = rules.run_rules(part, (0, 0, -1), [], profile, frozenset())
+    assert result.applied == {"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 1}}
+    assert "bed chamfer 0.4 mm on 4 edges" in result.lines and "teardrop on 1 hole" in result.lines
+    assert list(result.applied) == [n for n in rules.RULE_NAMES if n in result.applied]
+
+
+def test_run_rules_counts_nothing_without_a_change(profile):
+    part = Box(20, 20, 10)
+    assert rules.run_rules(part, (0, 0, -1), [], profile, frozenset(rules.RULE_NAMES)).applied == {}
+    chamfered = rules.run_rules(part, (0, 0, -1), [], profile, frozenset({"teardrop"})).shape
+    again = rules.run_rules(chamfered, (0, 0, -1), [], profile, frozenset({"teardrop"}))
+    assert again.shape is chamfered and again.applied == {}
+
+
+def test_merge_applied_adds_up_per_rule():
+    merged = rules.merge_applied([{"bed_chamfer": {"edges": 4}}, {},
+                                  {"teardrop": {"holes": 2}, "bed_chamfer": {"edges": 3}}])
+    assert merged == {"bed_chamfer": {"edges": 7}, "teardrop": {"holes": 2}}
+    assert rules.merge_applied([]) == {}
