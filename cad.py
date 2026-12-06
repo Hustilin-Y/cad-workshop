@@ -597,10 +597,14 @@ def _classify_part(result, fm, marks, print_down):
 
     fm: the per-face mesh of a B-rep part (None for a mesh part: its regions stand for faces, found here).
     """
+    import trimesh
+
     from cadlib import roles
     from cadlib.checks import down_vector
     from cadlib.facemesh import from_mesh
 
+    if fm is None and not isinstance(result, trimesh.Trimesh):
+        return None, None, ("info", "no face mesh (FORMATS has no stl or 3mf)")   # a B-rep part exported as STEP only
     triangles = len(fm.face) if fm is not None else len(result.faces)
     why = roles.over_cap(triangles, None if fm is None else roles.face_count(fm))
     if why:

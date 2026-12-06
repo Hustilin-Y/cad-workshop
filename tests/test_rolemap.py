@@ -243,6 +243,14 @@ def test_plain_build_of_a_mesh_part_reports_roles(tmp_path, capsys, monkeypatch)
     assert "[INFO] Roles: no face roles: 6 regions, over the cap of 5" in capsys.readouterr().out
 
 
+def test_step_only_part_skips_the_roles_line(tmp_path, capsys):
+    folder = _folder(tmp_path, HOLE_PART.format(extra="FORMATS = ('step',)\n"))
+    assert cad.main(["build", str(folder)]) == 0
+    out = capsys.readouterr()
+    assert "Traceback" not in out.out + out.err
+    assert "[INFO] Roles: no face roles: no face mesh (FORMATS has no stl or 3mf)" in out.out
+
+
 def test_pieces_get_no_roles_line(tmp_path, capsys):
     folder = _folder(tmp_path, PIECES)
     assert cad.main(["build", str(folder)]) == 0
