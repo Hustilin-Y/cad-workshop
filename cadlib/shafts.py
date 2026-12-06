@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from build123d import Circle, Cone, Cylinder, Face, Part, Plane, Polygon, Pos, Rectangle, Rot, extrude
 
+from . import roles
 from .config import Profile
 from .fasteners import EPS, clearance_hole, nut_flats, nut_pocket, thread, vent_groove
 
@@ -110,6 +111,8 @@ def bore(s: Shaft, p: Profile, depth: float, fit: str = "press", *, set_screw: s
     hole += Pos(0, 0, EPS) * extrude(section(s, c / 2 + LEAD_IN), amount=LEAD_IN + EPS, dir=(0, 0, -1), taper=45)
     if vent:
         hole += vent_groove(s.d + c, depth, p, 180.0)
+    # the bore's own faces take its fit; the set screw's hole below registers itself as a free fit
+    roles.mark_tool(hole, "mating", fit, source="shafts.bore")
     if set_screw is None:
         return hole
     if s.kind != "d":
@@ -164,4 +167,4 @@ def stub(s: Shaft, p: Profile, length: float, fit: str = "slide") -> Part:
     cap = Pos(0, 0, (length - LEAD_IN) / 2) * Cylinder(r, length - LEAD_IN)
     far = (s.d / 2 - c / 2) * (math.sqrt(2) if s.kind == "square" else 1.0)   # the profile's farthest point
     cap += Pos(0, 0, length - LEAD_IN / 2) * Cone(far, far - LEAD_IN, LEAD_IN)      # 45° at the tip
-    return body & cap
+    return roles.mark_tool(body & cap, "mating", fit, source="shafts.stub", boss=True)

@@ -131,3 +131,23 @@ def test_kit_command(repo_copy, capsys):
     assert main(["kit", str(mount)]) == 0
     assert "FAIL" not in capsys.readouterr().out
     assert (mount / "out" / "example-hanger-kit.3mf").exists()
+
+
+def test_a_cached_piece_registers_its_marks_again():
+    """The mount's wood-screw holes are mating faces however the kit came: built now or from the cache
+    (an arm built before the mount, a second build in one process). Before, a cache hit left them cosmetic."""
+    from cadlib import roles, rules
+
+    spec = dataclasses.replace(SPEC, drop=209)  # a fresh cache entry
+    roles.mark(Box(1, 1, 1), "seam")            # the caller's own mark stays where it was
+    hanger_piece("gothic", spec, P, "mount")
+    first = roles.drain()
+    first_bridges = rules.drain_bridges()
+    hanger_piece("gothic", spec, P, "mount")
+    again = roles.drain()
+    assert any(m.source == "model" for m in first)
+    mount = [m for m in first if m.source != "model"]
+    assert mount and any(m.role == "mating" for m in mount)
+    assert again == mount and rules.drain_bridges() == first_bridges
+    hanger_piece("gothic", spec, P, "arm-a")
+    assert not any(m.source.startswith("fasteners.wood") for m in roles.drain())   # the mount's holes only

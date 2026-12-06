@@ -209,6 +209,19 @@ def test_cli_print_ready_and_range(workshop, capsys):
     assert (workshop / "calibration" / "coupons" / "out" / "coupon-hole-d8.print.json").exists()
 
 
+def test_cli_print_ready_coupon_keeps_its_helper_marks(workshop, capsys):
+    """The coupon is made before its build clears the role marks: the thread's faces still come out thread."""
+    import json
+
+    from cad import main
+
+    assert main(["coupon", "thread", "--size", "M6", "--print-ready"]) == 0
+    out = workshop / "calibration" / "coupons" / "out"
+    roles = json.loads((out / "coupon-thread-M6.roles.json").read_text(encoding="utf-8"))
+    assert "thread" in roles["areas_mm2"]
+    assert json.loads((out / "coupon-thread-M6.print.json").read_text(encoding="utf-8"))["roles"] == "coupon-thread-M6.roles.json"
+
+
 def test_cli_magnet_bad_size_is_a_user_error(workshop, capsys):
     from cad import main
 

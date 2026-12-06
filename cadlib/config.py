@@ -38,6 +38,9 @@ class Profile:
     watertight_lines: int = 4        # wall perimeters (even) a vessel needs to hold water (leak coupon)
     outer_wall_line_mm: float = 0.42  # the slicer's outer wall line width for this nozzle
     inner_wall_line_mm: float = 0.45  # the slicer's inner wall line width
+    zone_margin_mm: float = 3.0      # a mating or thread face group's reinforce zone: its box grown by this
+    bed_chamfer_mm: float = 0.4      # the bed_chamfer rule: the chamfer on a bed face's edges (cadlib.rules)
+    teardrop_max_d_mm: float = 20.0  # the teardrop rule roofs horizontal holes up to this diameter
 
     @property
     def usable_volume_mm(self) -> tuple[float, float, float]:
@@ -122,4 +125,7 @@ def load_profile(
         watertight_lines=int(tol.get("watertight_lines", 4)),
         outer_wall_line_mm=float(nz.get("outer_wall_line_mm", nozzle * 1.05)),
         inner_wall_line_mm=float(nz.get("inner_wall_line_mm", nozzle * 1.05)),
+        zone_margin_mm=float(data.get("rules", {}).get("zone_margin_mm", 3.0)),
+        bed_chamfer_mm=float(data.get("rules", {}).get("bed_chamfer_mm", 0.4)),
+        teardrop_max_d_mm=float(data.get("rules", {}).get("teardrop_max_d_mm", 20.0)),
     )

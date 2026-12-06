@@ -41,6 +41,7 @@ import math
 
 from build123d import Box, Cylinder, Helix, Plane, Polygon, Pos, Rot, Sketch, Solid, sweep
 
+from . import roles
 from .config import Profile
 from .style.log import note
 from .text import label
@@ -162,7 +163,7 @@ def external_thread_rod(major_d: float, pitch: float, length: float, down: int |
     solids = trimmed.solids()
     if len(solids) != 1:
         raise RuntimeError(f"after trimming the threaded rod fell apart into {len(solids)} bodies")
-    return solids[0]
+    return roles.mark_tool(solids[0], "thread", source="threads.external_thread_rod", boss=True)
 
 
 def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: float,
@@ -196,4 +197,5 @@ def internal_thread_tube(outer_d: float, major_d: float, pitch: float, length: f
     solids = trimmed.solids()
     if len(solids) != 1:
         raise RuntimeError(f"after trimming the threaded tube fell apart into {len(solids)} bodies")
-    return solids[0]
+    # the turns alone: the tube's outer wall is no thread (and would match a plain hole of its radius)
+    return roles.mark_tool(solids[0], "thread", source="threads.internal_thread_tube", helical_only=True)

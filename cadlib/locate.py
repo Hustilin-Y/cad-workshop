@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from build123d import Box, Cone, Cylinder, Part, Pos, Rot, Sphere
 
 from . import fasteners as f
+from . import roles
 from .config import Profile
 
 EPS = f.EPS
@@ -98,7 +99,7 @@ def pins(pair: PinPair, p: Profile, require_key: bool = False) -> Part:
         pin = Pos(x, y, (pair.length - TIP) / 2) * Cylinder(r, pair.length - TIP)
         pin += Pos(x, y, pair.length - TIP / 2) * Cone(r, r - TIP, TIP)
         out = pin if out is None else out + pin
-    return out
+    return roles.mark_tool(out, "mating", "slide", source="locate.pins", boss=True)   # into a printed socket
 
 
 def press_holes(pair: PinPair, p: Profile, require_key: bool = False, vent: bool = False) -> Part:
@@ -114,7 +115,7 @@ def press_holes(pair: PinPair, p: Profile, require_key: bool = False, vent: bool
         if vent:
             hole += Pos(x, y, 0) * f.vent_groove(d + p.press_fit_mm, depth, p, away)
         out = hole if out is None else out + hole
-    return out
+    return roles.mark_tool(out, "mating", "press", source="locate.press_holes")
 
 
 def sockets(pair: PinPair, p: Profile, require_key: bool = False) -> Part:
@@ -134,7 +135,7 @@ def sockets(pair: PinPair, p: Profile, require_key: bool = False) -> Part:
     for dx in (-slack / 2, slack / 2):
         slot += Pos(dx, 0, 0) * Cylinder(w2 / 2, depth + EPS)
     second = Pos(x2, y2, (EPS - depth) / 2) * Rot(0, 0, angle) * slot + Pos(x2, y2, 0) * f.chamfer_ring(w2)
-    return first + second
+    return roles.mark_tool(first + second, "mating", "slide", source="locate.sockets")   # either pin slides in B
 
 
 def seat_bumps(points: Sequence[tuple[float, float]], p: Profile, d: float = BUMP_D,

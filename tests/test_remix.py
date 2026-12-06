@@ -123,7 +123,7 @@ def test_new_remix_step_flow(workshop, capsys):
     text = text.replace(
         "    return body\n",
         "    body -= Pos(10, 10, 6) * f.clearance_hole('M3', 6, p)\n    return body\n",
-    )
+    ) + "RULES_OFF = {'bed_chamfer', 'teardrop'}\n"   # the edit alone: no bed chamfer on the plate
     (folder / "remix.py").write_text(text, encoding="utf-8")
     capsys.readouterr()
     assert main(["build", str(folder)]) == 0
@@ -134,6 +134,29 @@ def test_new_remix_step_flow(workshop, capsys):
     result = import_step(folder / "out" / "plate-holes.step")
     hole_d = 3.2 + load_profile().hole_clearance_mm
     assert result.volume == pytest.approx(40 * 40 * 6 - math.pi * hole_d**2 / 4 * 6, rel=1e-6)
+
+
+def test_step_remix_no_edit_warning_under_the_rules(workshop, capsys):
+    """The bed chamfer changes every B-rep remix's volume: check 7 still asks whether the model's own
+    edit changed anything, the rules' volume left out."""
+    root, downloads = workshop
+    original = downloads / "plate.step"
+    export_step(Pos(0, 0, 3) * Box(40, 40, 6), original)
+    assert main(["new", "remix", "plate-same", str(original)]) == 0
+    folder = root / "remix" / "plate-same"
+    capsys.readouterr()
+
+    assert main(["build", str(folder)]) == 0                       # the untouched template, rules on
+    out = capsys.readouterr().out
+    assert "[INFO] Rules: bed chamfer 0.4 mm on 4 edges" in out
+    assert "[WARN] 7. Edit" in out
+
+    text = (folder / "remix.py").read_text(encoding="utf-8").replace(
+        "    return body\n", "    body -= Pos(10, 10, 6) * f.clearance_hole('M3', 6, p)\n    return body\n")
+    (folder / "remix.py").write_text(text, encoding="utf-8")
+    assert main(["build", str(folder)]) == 0                       # a real edit
+    out = capsys.readouterr().out
+    assert "[INFO] Rules: bed chamfer" in out and "7. Edit" not in out
 
 
 def test_new_remix_rejects_bad_input(workshop, capsys):

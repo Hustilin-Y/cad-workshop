@@ -17,6 +17,7 @@ from typing import Callable
 
 from build123d import Align, Box, Cylinder, Part, Polygon, Pos, Rectangle, Rot, extrude
 
+from . import roles
 from .config import Profile
 from .magnets import Magnet, magnet, pocket_depth
 from .text import label
@@ -114,6 +115,12 @@ def _plate(xy: list[tuple[float, float]], cell_w: float, cell_d: float, t: float
 # --- features ------------------------------------------------------------------------------------
 
 
+def _fit_tool(r: float, h: float, fit: str, feature: str, boss: bool = False) -> Part:
+    """A round hole (or pin) under test, marked `mating` like the helpers' holes: the build's
+    geometry rules then treat it as they treat the fit it calibrates (no bed chamfer on its rim)."""
+    return roles.mark_tool(Cylinder(r, h), "mating", fit, source=f"coupon.{feature}", boss=boss)
+
+
 def _hole(cs: list[float], p: Profile, d: float = 8.0, **_) -> Coupon:
     widest = d + max(cs)
     cell_w = max(widest, 2 * LABEL_SIZE) + 2 * GAP
@@ -122,7 +129,8 @@ def _hole(cs: list[float], p: Profile, d: float = 8.0, **_) -> Coupon:
     hole_y = (cell_d - 2 * GAP) / 2 - widest / 2
     label_y = hole_y - widest / 2 - LABEL_GAP - LABEL_SIZE / 2
     body = _plate(xy, cell_w, cell_d, PLATE_T)
-    body -= [Pos(x, y + hole_y, PLATE_T / 2) * Cylinder((d + c) / 2, PLATE_T + 1) for c, (x, y) in zip(cs, xy)]
+    body -= [Pos(x, y + hole_y, PLATE_T / 2) * _fit_tool((d + c) / 2, PLATE_T + 1, "free", "hole")
+             for c, (x, y) in zip(cs, xy)]
     body += _labels(cs, [(x, y + label_y) for x, y in xy], PLATE_T, p)
     return Coupon(f"coupon-hole-d{d:g}", body, 1, "hole_clearance_mm",
                   f"Push a metal rod or drill shank of exactly {d:g} mm into each hole. The smallest c "
@@ -141,8 +149,10 @@ def _pin_hole(kind: str):
         hole_y, label_y = top - widest / 2, top - widest - LABEL_GAP - LABEL_SIZE / 2
         pin_y = label_y - LABEL_SIZE / 2 - LABEL_GAP - widest / 2
         plate = _plate(xy, cell_w, cell_d, PLATE_T)
-        plate -= [Pos(x, y + hole_y, PLATE_T / 2) * Cylinder((d + c) / 2, PLATE_T + 1) for c, (x, y) in zip(cs, xy)]
-        plate += [Pos(x, y + pin_y, PLATE_T + PIN_H / 2) * Cylinder((d - c) / 2, PIN_H) for c, (x, y) in zip(cs, xy)]
+        plate -= [Pos(x, y + hole_y, PLATE_T / 2) * _fit_tool((d + c) / 2, PLATE_T + 1, kind, kind)
+                  for c, (x, y) in zip(cs, xy)]
+        plate += [Pos(x, y + pin_y, PLATE_T + PIN_H / 2) * _fit_tool((d - c) / 2, PIN_H, kind, kind, boss=True)
+                  for c, (x, y) in zip(cs, xy)]
         plate += _labels(cs, [(x, y + label_y) for x, y in xy], PLATE_T, p)
 
         # the key: a ring with an exact d hole and an exact d pin on one bar, below the plate

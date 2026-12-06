@@ -104,12 +104,28 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
    Round ceilings: the top of a hole lying along the bed, steeper than 45° (a cylinder's inside, found by its concave edges, so rounded undersides don't count). Up to Ø6 it's mentioned (screw holes bridge with a little sag), wider it's a warning. A teardrop roof (`up=` on the `cadlib.fasteners` tool) clears it. Shown only when found, judged in the print orientation.
    Open shell: a box-like tray, as printed, with only a rim at one end and a floor at the other (round cups are left out: a closed ring is stiff in twist). An open box twists easily, so it's mentioned with the cures: a lid that locates on it, X ribs, corner gussets or an inner flange at three corners. Shown only when found.
 7. For a remix: the change in volume and size against the original, and the original's hash.
+8. Print quality, warnings only: `small_layers` when over a quarter of the layers have a section under 200 mm² (the slicer slows them down to cool, which shows on the surface), and `thin_walls` when regions thinner than 3 nozzle widths (they vanish under an offset of 1.5 nozzle widths) stack taller than 10 times that width (a fin or a pin that wobbles while it prints). Both share one sliced section of the part with the islands check. They stay out of the print manifest's `checks` block.
 
-Checks 3, 5 and 6 are judged in the print orientation. If a model is printed on a side other than its bottom in the file, `model.py` sets `PRINT_DOWN = "-y"` (the side that goes on the bed); for someone else's file use `check <file> --down -y`. The files themselves are not turned (unless you build with `--print-ready`).
+Checks 3, 5, 6 and 8 are judged in the print orientation. If a model is printed on a side other than its bottom in the file, `model.py` sets `PRINT_DOWN = "-y"` (the side that goes on the bed); for someone else's file use `check <file> --down -y`. The files themselves are not turned (unless you build with `--print-ready`).
 
 The report ends with the weight: grams of plastic at the infill share from `printer.toml` (shells + infill, about ±20% of the slicer's figure) and the solid mass as an upper bound. With `price_per_kg` set for the material it also shows the cost.
 
 If any **error** check fails, `build` exits with code 1.
+
+## Face roles and geometry rules (the part compiler)
+
+Every face of a part gets a role: `bed` (on the build plate), `mating` (meets another part, with a fit: `press`, `slide` or `free`), `thread`, `cosmetic` (seen, the default), `hidden` (no outside ray reaches it) or `seam` (where the slicer should hide its seams). The `cadlib` helpers (`fasteners`, `magnets`, `shafts`, `threads`, `locate`, the coupons) tag the cylinders, cones and threads they cut, wherever the model moves them, and the strips between a thread's turns count as thread too. Planar faces are never matched, so a planar fit (a D-shaft flat, a nut pocket, a square bore) is marked by the model: `roles.mark(faces, "mating", "slide")`. `cadlib.seams.seam_channel(h, p).at(loc)` cuts a vertical groove whose walls are `seam`. A mesh part (a remix, a topology mesh) gets roles by regions of nearly flat neighbours instead of faces. Every build of a single part reports a `Roles` line with the area per role and the classifier's notes (a mark that matched no face, two fits on one hole).
+
+`build --print-ready` also writes the role map `out/<name>.roles.json` beside the 3MF (schema 1, UTF-8, sorted keys): the 3MF's triangles come face by face in role order, and the sidecar gives each face its triangle range (`start`, `end`), role, fit, area and the reason for its role, the area per role, the classifier's notes and a reinforce zone per group of `mating` or `thread` faces (its box grown by `[rules] zone_margin_mm`, flagged `touches_cosmetic` when it reaches a cosmetic face). Parts in pieces, kits and parts over 300 000 triangles or 4 000 faces (mesh regions) get no role map, and the report says why.
+
+The build also applies four geometry rules to every B-rep part after `build(p)` and before export, lying on `PRINT_DOWN`, and lists what each did in `Rules` lines:
+
+- `bed_chamfer`: a `[rules] bed_chamfer_mm` (0.4) chamfer on the edges of the bed faces against the elephant's foot, never next to a `mating` or `thread` face. A part with over 300 bed edges (a lattice) is left sharp, and so is one where OCCT refuses more than 24 of a body's edges at once.
+- `teardrop`: a 45° roof pointing up on horizontal holes up to `[rules] teardrop_max_d_mm` (20), so they print without support. Press and slide holes, threads and holes drawn with `up=` stay as they are, and a roof with less than `min_wall_mm` above it is skipped.
+- `sacrificial_bridge`: a counterbore or nut pocket cut without `bridge=` whose step faces down on the bed gets a two-layer membrane over its screw hole, drilled or pushed through after printing.
+- `overhang_chamfer`: a fillet facing down more than 45° becomes a 45° chamfer (a convex one tangent to its arc, so the part loses no material), never at a `mating` or `thread` face.
+
+A model turns rules off with `RULES_OFF = {"bed_chamfer", "teardrop"}` (any of the four names). A rule OCCT refuses leaves the geometry as it was and says so. `EXPECTED_VOLUME_DELTA` checks the model's own edit, the rules' volume left out.
 
 ## Tolerances and calibration
 
@@ -209,6 +225,8 @@ The workshop only prepares files. Slicing and printing are done by [bambu-mcp](h
 - It is written by `build --print-ready` and `kit` only. A plain `build` writes none and removes a stale one.
 - `profile.layer_mm` is the layer height the part was built for. When its geometry depends on it (a magnet pocket's depth, heights checked with `cadlib.layers.check_on_layers`, bridges one layer thick), `profile.layer_locked` lists why, the build report says so in a `Layer` line, and bambu-mcp keeps that layer height for every slice and variant instead of the one its print goal would pick, unless the owner names another.
 - A build or kit whose checks fail writes no manifest.
+- `roles` (optional): the file name of the part's role map, `<name>.roles.json` (see [Face roles and geometry rules](#face-roles-and-geometry-rules-the-part-compiler)). Absent without a role map: parts in pieces, kits, parts over the caps.
+- `rules` (optional): the geometry rules that changed the part and how many things each changed, `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}, "sacrificial_bridge": {"counterbores": 1}, "overhang_chamfer": {"fillets": 3}}`, the same counts as the report's `Rules` lines. A kit or a part in pieces adds up its objects. Absent when no rule changed anything. Both keys leave the schema at 1: the reader ignores fields it does not know.
 - A part may carry slicing hints in `model.py`; all keys are optional, any other key or value fails the build with a message naming the key:
 
 | Key | Values |

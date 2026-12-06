@@ -25,6 +25,16 @@ def repo_copy(tmp_path):
     return copy
 
 
+@pytest.fixture(autouse=True)
+def no_leftover_role_marks():
+    """The roles mark registry and the bridge candidates (cadlib.rules) are module-level: a test
+    starts with both empty, whatever ran before."""
+    from cadlib import roles, rules
+
+    roles.drain()
+    rules.drain_bridges()
+
+
 @pytest.fixture
 def within_budget():
     """within_budget(elapsed_s, budget_s): assert a wall-clock budget tuned on the PC.

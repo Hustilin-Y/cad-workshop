@@ -181,10 +181,18 @@ def build_manifest(
     hints: dict,
     original_sha256: str | None,
     layer_locked: list[str] | None = None,
+    roles: str | None = None,
+    rules: dict[str, dict[str, int]] | None = None,
     calibration: dict | None = None,
 ) -> dict:
     """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
-    slicing side keeps `profile.layer_mm` when the list is not empty. `calibration`: the block of
+    slicing side keeps `profile.layer_mm` when the list is not empty. `roles`: the file name of the
+    part's role map (cadlib.rolemap), an optional top-level key left out when there is none.
+
+    `rules`: the geometry rules (cadlib.rules) that changed the part and how many things each changed,
+    `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}}` (units: cadlib.rules.UNITS; a kit or a
+    part in pieces adds up its objects), so the slice summary can say what the build changed. An
+    optional top-level key, left out when no rule changed anything. `calibration`: the block of
     cadlib.calibration for a calibration print; the key is left out when None."""
     model_sha = _sha256(model_path)
     commit = _git_commit()
@@ -222,6 +230,10 @@ def build_manifest(
             "overrides": dict(overrides),
         },
     }
+    if roles is not None:
+        manifest["roles"] = roles
+    if rules:
+        manifest["rules"] = {name: dict(counts) for name, counts in rules.items()}
     if calibration is not None:
         manifest["calibration"] = calibration
     return manifest
