@@ -10,9 +10,11 @@ The build applies them after the model's build(p) and before export, with the pa
   tangent, a coplanar face). Each body of a part in several bodies gets its own.
 - `teardrop`: a horizontal hole (a concave cylinder, its axis within HORIZONTAL_TOL_DEG of square to
   `down`, its faces spanning at least FULL_HOLE_SPAN_DEG round it, Ø up to `p.teardrop_max_d_mm`, not
-  `thread`) gets a 45 deg roof pointing up, so it prints without support. A hole drawn with `up=`
-  (cadlib.fasteners) already has its roof: its round face spans 270 deg and is left alone. A roof that
-  would leave less than `p.min_wall_mm` above it is skipped and named in the report.
+  `thread`, not a `mating` hole with a `press` or `slide` fit: a roof would lower its grip, and those
+  fits come from coupons; a `free` clearance hole is roofed) gets a 45 deg roof pointing up, so it
+  prints without support. A hole drawn with `up=` (cadlib.fasteners) already has its roof: its round
+  face spans 270 deg and is left alone. A roof that would leave less than `p.min_wall_mm` above it is
+  skipped and named in the report.
 
 A model opts out with `RULES_OFF = {"bed_chamfer", ...}` (names from RULE_NAMES). A rule that OCCT
 refuses leaves the geometry as it was and says so in its report line: the part never breaks over a rule.
@@ -39,6 +41,7 @@ from .style.log import captured
 
 RULE_NAMES = ("bed_chamfer", "teardrop", "sacrificial_bridge", "overhang_chamfer")
 KEEP_SHARP_ROLES = ("mating", "thread")   # a bed edge next to a face with one of these roles keeps its shape
+KEEP_ROUND_FITS = ("press", "slide")      # a `mating` hole with one of these fits gets no teardrop roof (ruling P23)
 
 BED_CHAMFER_ANGLE_DEG = 45.0   # a bed edge whose other face leans this far from the bed or less needs no chamfer
 ROOF_ANGLE_DEG = 45.0          # a teardrop roof's flanks, from the vertical
@@ -84,6 +87,7 @@ def apply_rules(shape: Shape, down: tuple[float, float, float], marks: list[role
     except Exception as e:  # noqa: BLE001 - the rules are an extra: the part builds without them
         return shape, [f"geometry rules skipped: the face roles failed ({type(e).__name__}: {e})"]
     role = [face.role for face in rm.faces]
+    fit = [face.fit for face in rm.faces]
 
     lines: list[str] = []
     out = shape
@@ -99,7 +103,7 @@ def apply_rules(shape: Shape, down: tuple[float, float, float], marks: list[role
         lines.append("teardrop off (RULES_OFF)")
     else:
         try:
-            out, more = _teardrop(shape, out, faces, role, fm, d, p)
+            out, more = _teardrop(shape, out, faces, role, fit, fm, d, p)
         except Exception as e:  # noqa: BLE001
             more = [f"teardrop skipped: {type(e).__name__}: {e}, geometry unchanged"]
         lines.extend(more)
@@ -201,21 +205,28 @@ class _Hole:
         return self.base + (self.s0 + self.s1) / 2 * self.axis
 
 
-def _teardrop(original: Shape, shape: Shape, faces: list[Face], role: list[str], fm, d: np.ndarray,
-              p: Profile) -> tuple[Shape, list[str]]:
-    """Roof the horizontal holes of `original` (whose faces, roles and mesh these are) in `shape`, the
-    part as the rules before have left it."""
-    holes, thin = _roofable_holes(original, faces, role, fm, d, p)
+def _teardrop(original: Shape, shape: Shape, faces: list[Face], role: list[str], fit: list[str | None], fm,
+              d: np.ndarray, p: Profile) -> tuple[Shape, list[str]]:
+    """Roof the horizontal holes of `original` (whose faces, roles, fits and mesh these are) in `shape`,
+    the part as the rules before have left it."""
+    holes, thin, tight = _roofable_holes(original, faces, role, fit, fm, d, p)
     out, lines = _cut_roofs(shape, holes, d)
+    if tight:
+        left = f", {_count(tight, 'press/slide hole')} left round"
+        if lines and lines[0].startswith("teardrop on"):
+            lines[0] += left
+        else:
+            lines.insert(0, f"teardrop: no horizontal hole to roof{left}")
     if thin:
         lines.append(f"teardrop skipped on {_count(thin, 'hole')}: less than min_wall_mm "
                      f"({p.min_wall_mm:g} mm) above the roof (at {_where(thin)})")
     return out, lines or ["teardrop: no horizontal hole to roof"]
 
 
-def _roofable_holes(shape: Shape, faces: list[Face], role: list[str], fm, d: np.ndarray,
-                    p: Profile) -> tuple[list[_Hole], list[_Hole]]:
-    """The holes to roof, and those skipped for thin material above the roof."""
+def _roofable_holes(shape: Shape, faces: list[Face], role: list[str], fit: list[str | None], fm,
+                    d: np.ndarray, p: Profile) -> tuple[list[_Hole], list[_Hole], list[_Hole]]:
+    """The holes to roof, those skipped for thin material above the roof, and those left round for
+    their fit (a `mating` face with a KEEP_ROUND_FITS fit: a roof would lower its grip)."""
     holes: list[_Hole] = []
     for i, face in enumerate(faces):
         hole = _horizontal_hole(face, d, p)
@@ -231,10 +242,13 @@ def _roofable_holes(shape: Shape, faces: list[Face], role: list[str], fm, d: np.
             joined.faces.append(i)
     full = [h for h in holes if h.span_deg >= FULL_HOLE_SPAN_DEG
             and not any(_thread_strip(i, faces, role, fm) for i in h.faces)]
-    roofable, thin = [], []
+    roofable, thin, tight = [], [], []
     for h in full:
-        (roofable if _room_above(shape, h, d, p) else thin).append(h)
-    return roofable, thin
+        if any(role[i] == "mating" and fit[i] in KEEP_ROUND_FITS for i in h.faces):
+            tight.append(h)
+        else:
+            (roofable if _room_above(shape, h, d, p) else thin).append(h)
+    return roofable, thin, tight
 
 
 def _horizontal_hole(face: Face, d: np.ndarray, p: Profile) -> _Hole | None:

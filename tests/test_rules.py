@@ -205,3 +205,24 @@ def test_coupon_holes_stay_sharp_like_the_fits_they_calibrate(profile, feature, 
     made = coupon.make(feature, profile)
     _, lines = rules.apply_rules(made.body, (0, 0, -1), roles.drain(), profile, frozenset({"teardrop"}))
     assert lines[0].endswith(f"{holes} edges next to mating or thread faces left sharp")
+
+
+def test_press_hole_left_round_clearance_hole_roofed(profile):
+    """Ruling P23: a `free` clearance hole gets its roof, a `press` (or `slide`) hole stays round."""
+    insert = fasteners.insert_hole("M3", profile)                     # press, 4.0 mm, blind
+    clearance = fasteners.clearance_hole("M3", 30, profile)            # free, through
+    part = (Box(30, 20, 20) - Pos(15, -5, 0) * Rot(0, 90, 0) * insert
+            - Pos(15, 5, 0) * Rot(0, 90, 0) * clearance)              # both along X, entering at X = +15
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
+    assert "teardrop on 1 hole, 1 press/slide hole left round" in lines
+    r = fasteners.clearance_d("M3", profile) / 2
+    assert part.volume - out.volume == pytest.approx(r**2 * (1 - math.pi / 4) * 30, rel=0.01)
+    assert not out.is_inside((0, 5, r + 0.3))                         # the clearance hole's roof
+    assert out.is_inside((13, -5, 2.0 + 0.3))                         # above the insert hole: untouched
+
+
+def test_only_a_press_hole_says_so(profile):
+    part = Box(30, 20, 20) - Pos(15, 0, 0) * Rot(0, 90, 0) * fasteners.insert_hole("M3", profile)
+    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
+    assert out.volume == pytest.approx(part.volume)
+    assert "teardrop: no horizontal hole to roof, 1 press/slide hole left round" in lines
