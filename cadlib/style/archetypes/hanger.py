@@ -35,7 +35,7 @@ from typing import Literal
 import numpy as np
 from build123d import Box, Compound, Cylinder, Face, Kind, Plane, Pos, Rot, Solid, mirror, offset
 
-from cadlib import fasteners
+from cadlib import fasteners, roles, rules
 from cadlib.config import Profile
 from cadlib.style.archetypes.elevation import (
     RIB_HEIGHT_LAYERS, RIB_WIDTH_WALLS, THIN_EDGE, band, cap_face, extrude_y, fuse, offset_path, one, point_field,
@@ -122,58 +122,78 @@ def hanger_kit(style: str, spec: HangerSpec, p: Profile) -> Kit:
     """The mount, arm A and arm B (or their segments) in the given dialect; see the module docstring.
 
     Built once per (style, spec, p) and cached; the kit's pieces are read-only. Every call logs the
-    style notes of all pieces again. A model that builds one piece calls hanger_piece instead, so
-    its build report gets that piece's notes only.
+    style notes of all pieces again and registers the face roles marks and bridge candidates their
+    holes made (cadlib.roles, cadlib.rules), cached or not. A model that builds one piece calls
+    hanger_piece instead, so its build report gets that piece's notes and marks only.
     """
-    kit, notes = _build(style, spec, p)
+    kit, made = _build(style, spec, p)
     for name in kit.pieces:
-        _replay(notes[name])
+        _replay(made[name])
     return kit
 
 
 def hanger_piece(style: str, spec: HangerSpec, p: Profile, name: str) -> Piece:
-    """One piece of the (cached) kit, logging the style notes its build left."""
-    kit, notes = _build(style, spec, p)
+    """One piece of the (cached) kit, logging the style notes and registering the marks its build left."""
+    kit, made = _build(style, spec, p)
     if name not in kit.pieces:
         raise ValueError(f"no piece {name!r} in this kit, there are: {', '.join(kit.pieces)}")
-    _replay(notes[name])
+    _replay(made[name])
     return kit.pieces[name]
 
 
-def _replay(notes: tuple[StyleNote, ...]) -> None:
-    for n in notes:
+@dataclass(frozen=True)
+class _Made:
+    """What building a piece left besides its solid: style notes, face roles marks, bridge candidates."""
+
+    notes: tuple[StyleNote, ...] = ()
+    marks: tuple[roles.Mark, ...] = ()
+    bridges: tuple[rules.BridgeCandidate, ...] = ()
+
+
+def _collect() -> _Made:
+    """What the build has left since the last collect, taken out of the registries."""
+    return _Made(tuple(drain()), tuple(roles.drain()), tuple(rules.drain_bridges()))
+
+
+def _replay(made: _Made) -> None:
+    """Log the notes and register the marks and bridge candidates again, as a fresh build would: the
+    role map and the rules then do not depend on whether the kit came from the cache."""
+    for n in made.notes:
         note(n.tool, n.message, n.level)
+    roles.restore(made.marks)
+    rules.restore_bridges(made.bridges)
 
 
 @lru_cache(maxsize=16)
-def _build(style: str, spec: HangerSpec, p: Profile) -> tuple[Kit, dict[str, tuple[StyleNote, ...]]]:
-    """(kit, notes per piece): the style notes are captured while each piece is built.
+def _build(style: str, spec: HangerSpec, p: Profile) -> tuple[Kit, dict[str, _Made]]:
+    """(kit, what each piece's build left): the style notes, marks and bridge candidates are captured
+    while each piece is built.
 
-    A note on the arms' shared body belongs to every arm piece. The caller's own notes logged
-    before the build are put back untouched.
+    Whatever the arms' shared body left belongs to every arm piece. The caller's own notes, marks
+    and bridge candidates registered before the build are put back untouched.
     """
-    earlier = drain()
+    earlier = _collect()
     try:
         dialect = get_dialect(style)
         joint = spec.joint or DovetailSpec(length=spec.depth)
         _validate(spec, joint, p)
         deep = p.slide_fit_mm + joint.stop  # a socket piece reaches this much further down on -Y
         pieces = {"mount": Piece(_mount(spec, joint, dialect, p, deep), PRINT_DOWN, ALLOWED_PRINT_DOWN)}
-        notes = {"mount": tuple(drain())}
+        made = {"mount": _collect()}
         g = _frame(spec, joint, dialect, p)
         # Both arms share one elevation (built for the taller end) and differ only in the cradle pocket.
         arms = _arms(g, deep, [spec.end_a, spec.end_b])
-        arm_notes = tuple(drain())
+        arm_made = _collect()
         for side, segments in zip("ab", arms):
             if side == "a":
                 segments = [mirror(s, about=Plane.YZ) for s in segments]
             names = [f"arm-{side}"] if len(segments) == 1 else [f"arm-{side}-{k}" for k in range(1, len(segments) + 1)]
             for name, solid in zip(names, segments):
                 pieces[name] = Piece(solid, PRINT_DOWN, ALLOWED_PRINT_DOWN)
-                notes[name] = arm_notes
+                made[name] = arm_made
     finally:
-        drain()
-        _replay(tuple(earlier))
+        _collect()
+        _replay(earlier)
     x_load = spec.span / 2 - spec.cradle_len / 2
     kit = Kit(
         pieces=MappingProxyType(pieces),
@@ -185,7 +205,7 @@ def _build(style: str, spec: HangerSpec, p: Profile) -> tuple[Kit, dict[str, tup
             "mount_h": Tunable("mount_h", spec.mount_h, joint.wide + 4 * p.min_wall_mm, 40.0),
         },
     )
-    return kit, notes
+    return kit, made
 
 
 # --- sizes --------------------------------------------------------------------------------------
