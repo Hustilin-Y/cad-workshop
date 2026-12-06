@@ -1061,24 +1061,21 @@ def cmd_inspect(args) -> int:
 
 
 def cmd_orient(args) -> int:
-    import trimesh
-
     from cadlib.checks import down_vector
-    from cadlib.export import shape_to_mesh
     from cadlib.orient import label_for, print_ready, rank_orientations
     from cadlib.preview import render_preview
 
     profile = _profile(args)
     path = args.path.resolve()
-    current = None
+    current = load_dir = part_roles = None
     if path.is_dir():
         module = load_model(path)
         restore = apply_overrides(module, getattr(args, "set", None))
         try:
-            result = run_model(module, profile)
+            load_dir = _load_dir(module)
+            mesh, part_roles = _orient_model(module, profile)
         finally:
             restore()
-        mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
         name = getattr(module, "NAME", path.name)
         out_dir = path / "out"
         current = _print_down(getattr(module, "PRINT_DOWN", None), "PRINT_DOWN")
@@ -1087,9 +1084,18 @@ def cmd_orient(args) -> int:
         name = path.stem
         out_dir = _out_dir_for(path)
 
-    ranked = rank_orientations(mesh, profile)
+    try:
+        ranked = rank_orientations(mesh, profile, roles=part_roles, load_dir=load_dir)
+    except Exception as e:  # noqa: BLE001 - the roles are an extra on top of the support checks, as in the build
+        if part_roles is None:
+            raise
+        print(f"  roles not scored: the classifier failed ({type(e).__name__}: {e})")
+        ranked = rank_orientations(mesh, profile, load_dir=load_dir)
+    del part_roles   # faces of the part: not needed past the ranking
     current_label = label_for(down_vector(current)) if current is not None else "-Z"
     print(f"== {name}: {len(ranked)} candidate sides, best first (now printed with {current_label} on the bed)")
+    if load_dir is not None:
+        print(f"  LOAD_DIR ({', '.join(f'{c:.3f}' for c in load_dir)}): layers along the load preferred")
     print(f"  {'#':>2}  {'on the bed':<20} {'height':>8} {'base':>9} {'base %':>6} {'overhang':>8}  notes")
     for k, o in enumerate(ranked[: max(args.top, 1)], 1):
         mark = "  <- now" if o.label == current_label else ""
@@ -1106,6 +1112,42 @@ def cmd_orient(args) -> int:
         return 1
     print(f"Best: PRINT_DOWN = {best.print_down}   (in model.py; for a file: check --down / build --print-ready)")
     return 0
+
+
+def _load_dir(module):
+    """The model's LOAD_DIR as a unit vector, or None; checked up front."""
+    from cadlib.orient import load_direction
+
+    try:
+        return load_direction(getattr(module, "LOAD_DIR", None))
+    except ValueError as e:
+        raise UserError(str(e)) from e
+
+
+def _orient_model(module, profile):
+    """Run the model for `orient` → (the mesh to rank, the roles for `rank_orientations` or None).
+
+    The marks are cleared before build(p) and drained after, as the build does. Only marks that can
+    change a score (`orient.marks_matter`) get the part meshed face by face, and then that per-face mesh
+    is the one ranked: the part is never held twice. A mesh part over roles.ROLE_MAX_TRIANGLES gets no roles.
+    """
+    import trimesh
+
+    from cadlib import roles, rules
+    from cadlib.export import shape_to_mesh
+    from cadlib.facemesh import drop_degenerate, from_mesh, tessellate
+    from cadlib.orient import marks_matter
+
+    roles.drain()
+    rules.drain_bridges()
+    result = run_model(module, profile)
+    marks = roles.drain()
+    rules.drain_bridges()   # the bridge candidates serve the build's rules only
+    is_mesh = isinstance(result, trimesh.Trimesh)
+    if not marks_matter(marks) or (is_mesh and len(result.faces) > roles.ROLE_MAX_TRIANGLES):
+        return (result if is_mesh else shape_to_mesh(result)), None
+    fm = from_mesh(result) if is_mesh else drop_degenerate(tessellate(result))
+    return fm.mesh, (fm, marks, None if is_mesh else result)
 
 
 def cmd_build_all(args) -> int:

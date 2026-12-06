@@ -276,7 +276,7 @@ def classify(shape: Shape | None, fm: FaceMesh, marks: list[Mark], down: tuple[f
         _apply_helpers(helpers, faces, fm, groups, role, fit, reason, notes)
 
     free = np.array([r is None for r in role], dtype=bool)
-    bed = _bed_faces(fm, d, n) & free
+    bed = bed_faces(fm, d, n) & free
     for i in np.flatnonzero(bed):
         role[i], reason[i] = "bed", "auto:bed"
     free &= ~bed
@@ -524,9 +524,10 @@ def _thread_rule(i: int, threads: list[_Rule], axes, fm: FaceMesh, groups: _Grou
 
 # --- automatic rules -----------------------------------------------------------------------------
 
-def _bed_faces(fm: FaceMesh, d: np.ndarray, n: int) -> np.ndarray:
+def bed_faces(fm: FaceMesh, d: np.ndarray, n: int) -> np.ndarray:
     """Faces flat on `down` (every triangle's normal within BED_ANGLE_DEG) and all within BED_TOL_MM of
-    the part's extreme along it."""
+    the part's extreme along it: one bool per face of `n`. `d` is a unit vector. The classifier's bed
+    test, which `orient` repeats for each side it tries."""
     along = fm.mesh.vertices @ d
     lowest = along[fm.mesh.faces].min(axis=1)
     flat = (fm.mesh.face_normals @ d >= math.cos(math.radians(BED_ANGLE_DEG))) | (fm.mesh.area_faces <= 0)
