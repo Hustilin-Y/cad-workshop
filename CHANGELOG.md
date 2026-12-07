@@ -32,6 +32,7 @@ Unreleased changes live as fragments in [`changes/`](changes/): every PR into `d
 - A hanger kit piece taken from the cache registers its face roles marks and bridge candidates again, so its role map no longer depends on what was built before it in the same process.
 - Docs: the cad skill, its design knowledge and the part template describe `roles.mark`, `seam_channel`, `RULES_OFF`, `LOAD_DIR` and the role report.
 - The `quality-seam` coupon cuts its groove with `cadlib.seams.seam_channel`, so its walls are tagged `seam` in the role map and orientation scores the seam zone. Size and place are unchanged (1.2 mm square, full height on the box's -Y face).
+- Roadmap: "Order readiness" (owner's plan 2026-12-07) sets the working order until the first paid orders: close the development tails, finish calibration (PETG fits first), then the order record, brief and measurement sheet, approval, fit probe, customer price and backups, then a pilot of three to five orders. New features wait.
 
 ## 2026-12-06
 
