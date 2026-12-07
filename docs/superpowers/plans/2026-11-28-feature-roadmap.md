@@ -1,6 +1,8 @@
 # CAD workshop feature roadmap
 
 Date: 2026-11-28. Status: approved order from the owner (openGrid first, bearings last).
+Updated 2026-12-07: until the first paid orders, the work goes in the order of "Order readiness"
+below, and new features wait.
 
 Sources: the bearing seats spec (`docs/superpowers/specs/2026-11-27-bearing-seats-design.md`, its
 appendix is the backlog) and the ideas session's merged order of foundation steps.
@@ -202,6 +204,79 @@ for companies, phase 18), with the public repository as a portfolio. Not a text-
 for others: that niche is taken and needs an LLM operator per user. Suggested order after 7c and
 phase 10 (its plan and the owner's answers are ready): 22 and 23, then 24 to 27, then 18, then 14,
 28 to 30. Pipe threads and bearings (11, 19 to 21) are taken when an order needs them.
+
+#### Order readiness (owner's plan 2026-12-07)
+
+The owner's goal: take paid made-to-measure orders by hand first (the owner and the agent model
+each one), and start without patching the system mid-order. A product review of cad-workshop and
+bambu-mcp (2026-12-06) found the modelling side ahead of everything around it: of 60 prints from
+2026-11-27 to 2026-12-06, 34 were tests and coupons, 7 failed with no reason recorded, and a fit
+answer exists for 3. The plan below has three blocks, done in order, then a pilot. Items marked
+bambu-mcp live in that repository; they are listed here so the whole plan is in one place.
+
+**A. Close the development tails** (2 to 3 evenings)
+
+| # | What | Where |
+|---|---|---|
+| A1 | Merge or close the open PR (duplicate start message) and decide on the local `spike/roles-3mf` branch | bambu-mcp |
+| A2 | Deploy KB stage 5B (calibration runs, merged into dev) by `docs/filament-kb-stage5-check.md`: without it a temperature tower's winner is not recorded | bambu-mcp |
+| A3 | Release `dev` → `main` in both repositories | both |
+| A4 | Move the printed calibration models out of the session worktrees into the local `calibration/` before any cleanup: `creep`, `infill-beams`, `shelf-test` (worktree `optimizer-ideas-8c0e66`, with its uncommitted `cad.py` edits and the optimiser proposal spec), `test-plate-3` (`plate3`), `test-plate-4` and `coupon-plate-2` (`coupons2`). They stay local, as every model does | here |
+| A5 | Bring the owner's local checkout from `main` (212 commits behind) to `dev` without losing the owner's edits; remove the stray `.patch` file | here |
+| A6 | Remove finished worktrees: about 40 under `.claude/worktrees/`, about 18 `wt-*` folders beside the repositories | both |
+| A7 | Find what grows in `bambu-service` memory during a print (it reached `MemoryMax=200M` twice) | bambu-mcp |
+| A8 | One pass over the open owner checks: what is used every day counts as accepted, what orders do not need moves to deferred | bambu-mcp |
+
+**B. Calibration** (replaces phase 22 as the working order)
+
+Already in `printer.toml` for PLA on the 0.4 nozzle: hole, press, slide, thread, print-in-place,
+detent, bayonet, friction, snap strains. Magnet fit from PETG.
+
+1. Record what is printed: the temperature tower (print 62, spool 10, no calibration stored yet),
+   creep springs (print 61, `[loads.duration]`), test plates 3 and 4 (prints 52, 54, 58 to 60,
+   bayonet recorded), the `quality-wall` "before" scan (print 53). The infill beams (prints 40 to
+   51) belong to the optimiser and wait with it.
+2. Spools: link spool 10 (the grey PLA all coupons ran on) to its KB line, retire the nearly empty
+   3 and 9, dry PETG spools 1 and 2.
+3. Print quality stage 0 (bambu-mcp `docs/print-quality-stage0-check.md`): slab, vibration
+   calibration, `quality-wall` "after".
+4. **PETG set, the main gap for orders:** every fit is measured in PLA, PETG has only
+   `clearance_add_mm = 0.05` as a guess. Print the tolerance gauge (hole, press, slide in one
+   print), the thread and the snap coupons in PETG.
+5. Later, when an order or a new spool needs it: `shaft` coupon, `bend` series B
+   (`k_z_asprinted`), `leak` (`watertight_lines`), ASA, ABS, TPU (phase 26), the 0.6 and 0.8
+   nozzles, K on the printer (bambu-mcp KB stage 3).
+
+Done means: PLA and PETG on the 0.4 nozzle with every fit key measured, and nozzle temperature and
+retraction stored for every active KB line. After that, coupons print only on an event (a new
+spool, nozzle or plastic).
+
+**C. What orders need and the workshop lacks**
+
+| # | What | Why | Weight |
+|---|---|---|---|
+| C1 | **An order as a record:** `orders/<id>/` (gitignored, as phase 24 says) with a `brief.md` template: customer, need, photos, sizes, revisions, quote, approval, status, links to bambu-mcp jobs and prints | Now there are jobs and prints, nothing says for whom and what was promised | critical |
+| C2 | **Brief and measurement sheet** (extends phase 24): questions per part type (what it mates with, load, outdoors or heat, count, colour, deadline) and a sheet for the customer (which sizes, which tool, a photo with a ruler) | Wrong sizes from the customer are the main risk of an order | critical |
+| C3 | **Approval before printing:** an image with the key dimensions, the plastic, the price and the date, sent to the customer for a yes | The preview is made for the owner, not for a customer | critical |
+| C4 | **Fit probe:** `cad.py probe` prints only a thin slice around the mating features (10 to 15 minutes) when a part fits onto the customer's object | Raises first-time fit directly | high |
+| C5 | **Customer price** (extends phase 25): design time, finishing and hardware work, margin, minimum order, rush, on top of plastic, power and amortization | No price can be quoted without it | high |
+| C6 | **Backup and versions of models and orders:** a private repository or a nightly backup of `parts/`, `orders/` and `bambu.db`, never the public repository | Models live in one place only, a power cut has already zeroed a ref | critical, cheap |
+| C7 | **Bought parts list:** screws, inserts and magnets from `cadlib.fasteners` and `cadlib.magnets` with counts and prices, per part and per kit | The models already know their hardware | medium |
+| C8 | **Remix licences:** a licence field in `SOURCE.md` and a refusal to quote a commercial order on a non-commercial licence | Legal risk | medium |
+| C9 | **Organic shapes: the owner decides.** Figurines and portraits are not cadlib work: leave them out of the offer, or take a mesh from an image-to-3D service and run it through our checks | "Anything to order" includes them | decision |
+
+Improvements to what exists (bambu-mcp): a failure reason button after a failed print, the fit
+question only for parts whose manifest has fits, a template for personalised items (a list of names
+to one kit, no manual transliteration, no repeated slicing).
+
+Waiting until the pilot, not removed: the optimiser proposal and the infill beam analysis, more
+work on 7e, and in bambu-mcp the daily prices, toolpaths for prints started elsewhere, printer
+controls in the tab, label scan, a vision model for the plate check. The other backlog phases keep
+their order after the pilot.
+
+**Pilot:** after A, B steps 1 to 4, and C1 to C6: three to five orders from people the owner knows,
+at a discount. Measured per order: time, tokens, prints until the part fits, the customer's
+verdict. These numbers decide what of C7 to C9 is needed.
 
 
 ### 7a and 7b. Load-driven structure layer for the styles
