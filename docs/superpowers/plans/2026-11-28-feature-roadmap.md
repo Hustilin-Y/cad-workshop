@@ -218,13 +218,13 @@ bambu-mcp live in that repository; they are listed here so the whole plan is in 
 
 | # | What | Where |
 |---|---|---|
-| A1 | Merge or close the open PR (duplicate start message) and decide on the local `spike/roles-3mf` branch | bambu-mcp |
-| A2 | Deploy KB stage 5B (calibration runs, merged into dev) by `docs/filament-kb-stage5-check.md`: without it a temperature tower's winner is not recorded | bambu-mcp |
+| A1 | Done 2026-12-07: PR 83 merged; `spike/roles-3mf` kept as a local branch only (the part compiler, PRs 81 and 82, did the work). Merge or close the open PR (duplicate start message) and decide on the local `spike/roles-3mf` branch | bambu-mcp |
+| A2 | Done 2026-12-07: the server runs dev with stage 5B and `set_bed_temp`. Deploy KB stage 5B (calibration runs, merged into dev) by `docs/filament-kb-stage5-check.md`: without it a temperature tower's winner is not recorded | bambu-mcp |
 | A3 | Release `dev` → `main` in both repositories | both |
-| A4 | Move the printed calibration models out of the session worktrees into the local `calibration/` before any cleanup: `creep`, `infill-beams`, `shelf-test` (worktree `optimizer-ideas-8c0e66`, with its uncommitted `cad.py` edits and the optimiser proposal spec), `test-plate-3` (`plate3`), `test-plate-4` and `coupon-plate-2` (`coupons2`). They stay local, as every model does | here |
-| A5 | Bring the owner's local checkout from `main` (212 commits behind) to `dev` without losing the owner's edits; remove the stray `.patch` file | here |
-| A6 | Remove finished worktrees: about 40 under `.claude/worktrees/`, about 18 `wt-*` folders beside the repositories | both |
-| A7 | Find what grows in `bambu-service` memory during a print (it reached `MemoryMax=200M` twice) | bambu-mcp |
+| A4 | Done 2026-12-07, with `coupon-plate-1`, `coupon-snap-x2`, `test-knuckle-hinge`, `test-print-aware-holes`, `drawer-base`, the `opengrid-counterparts` remix and the uncommitted phase 10 plan (`plans/2026-11-30-hose.md`) found in other worktrees. The `optimizer-ideas` worktree stays: its `cad.py` change (parameter sets per kit entry, needed by `infill-beams` and `shelf-test`) is not in dev yet. Move the printed calibration models out of the session worktrees into the local `calibration/` before any cleanup: `creep`, `infill-beams`, `shelf-test` (worktree `optimizer-ideas-8c0e66`, with its uncommitted `cad.py` edits and the optimiser proposal spec), `test-plate-3` (`plate3`), `test-plate-4` and `coupon-plate-2` (`coupons2`). They stay local, as every model does | here |
+| A5 | Done 2026-12-07: on `dev`, the owner's part edits kept, a local backup of the edits taken first; the fit-test reading guide moved into `calibration/fit-test/README.md` (local). Bring the owner's local checkout from `main` (212 commits behind) to `dev` without losing the owner's edits; remove the stray `.patch` file | here |
+| A6 | Done 2026-12-07: 43 cad-workshop and 12 bambu-mcp worktrees removed with their merged branches; the `wt-*` folders left belong to multiclaude. Remove finished worktrees: about 40 under `.claude/worktrees/`, about 18 `wt-*` folders beside the repositories | both |
+| A7 | Done 2026-12-07, nothing to fix: no kernel OOM kill in 14 days. A 24 h sampler showed the process's own memory flat at about 87 MB; the 200M peaks are page cache, reclaimed at the limit. The SIGKILL at 2026-12-07 10:50 was the `set_bed_temp` deploy | bambu-mcp |
 | A8 | One pass over the open owner checks: what is used every day counts as accepted, what orders do not need moves to deferred | bambu-mcp |
 
 **B. Calibration** (replaces phase 22 as the working order)
