@@ -147,7 +147,7 @@ def test_forces_use_the_modulus_along_the_layers():
     r = Report()
     arm = sn.Arm(length=20, width=6, thickness=2, undercut=1.0)
     sn.check_snap(r, arm, "PLA")
-    f = sn.forces(arm, plastic("PLA").young_xy)
+    f = sn.forces(arm, plastic("PLA").young_xy, sn.friction("PLA"))
     assert f"{f.mating:.0f} N to snap in" in _lines(r)["Snap force"][1]
 
 
@@ -155,8 +155,9 @@ def test_friction_comes_from_printer_toml_with_a_fallback(tmp_path):
     from cadlib import snaps
     from cadlib.config import PRINTER_TOML
 
-    assert snaps.friction("PLA") == snaps.FRICTION                          # no friction_mu yet
+    assert snaps.friction("PLA") == pytest.approx(0.32)                    # the friction coupon
+    assert snaps.friction("PETG") == snaps.FRICTION                        # not measured: the fallback
     toml = tmp_path / "printer.toml"
     toml.write_text(PRINTER_TOML.read_text(encoding="utf-8").replace(
-        "[materials.PLA]\n", "[materials.PLA]\nfriction_mu = 0.45\n", 1), encoding="utf-8")
+        "friction_mu = 0.32", "friction_mu = 0.45", 1), encoding="utf-8")
     assert snaps.friction("pla", toml) == 0.45

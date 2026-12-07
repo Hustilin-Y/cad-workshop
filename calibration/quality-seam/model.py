@@ -1,14 +1,15 @@
 """quality-seam: reference coupon for the seam spike.
 
 A cylinder and a box with rounded vertical edges on one thin base. The box's -Y face has a full
-height seam channel (a small square groove) where a hand-painted seam can be tried against the
-default one.
+height seam channel (`cadlib.seams.seam_channel`, a small square groove whose walls the role map
+tags `seam`), where the slicer's seam is aimed at against the default one.
 
 Build: uv run cad.py build calibration/quality-seam --print-ready
 """
 
 from build123d import Box, Cylinder, Pos, extrude, fillet, Axis
 
+from cadlib.seams import seam_channel
 from cadlib.text import label
 
 # --- parameters, mm ---
@@ -38,8 +39,6 @@ PRINT_HINTS = {"goal": "quality", "goal_reason": "reference coupon for a seam-pa
 
 def _validate(p) -> None:
     """Printability before building: a clear ValueError instead of strange geometry."""
-    if CHANNEL < 2 * p.nozzle_mm:
-        raise ValueError(f"CHANNEL = {CHANNEL} mm is under two nozzle widths ({2 * p.nozzle_mm} mm)")
     if FILLET_R * 2 >= min(BOX_W, BOX_D):
         raise ValueError("FILLET_R is too big for the box")
 
@@ -54,8 +53,8 @@ def build(p):
 
     box = Pos(BOX_CX, BOX_Y0 + BOX_D / 2, BASE_T + HEIGHT / 2) * Box(BOX_W, BOX_D, HEIGHT)
     box = fillet(box.edges().filter_by(Axis.Z), FILLET_R)
-    channel = Pos(BOX_CX, BOX_Y0 + CHANNEL / 2, BASE_T + HEIGHT / 2) * Box(CHANNEL, CHANNEL, HEIGHT)
-    box = box - channel
+    # seam_channel refuses a groove under two nozzle widths; .at() keeps its seam mark on the walls
+    box = box - seam_channel(HEIGHT, p, width=CHANNEL, depth=CHANNEL).at(Pos(BOX_CX, BOX_Y0, BASE_T))
 
     cyl = Pos(CYL_CX, CYL_CY, BASE_T + HEIGHT / 2) * Cylinder(CYL_D / 2, HEIGHT)
 
