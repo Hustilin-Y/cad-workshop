@@ -235,7 +235,8 @@ detent, bayonet, friction, snap strains. Magnet fit from PETG.
 1. Record what is printed: the temperature tower (print 62, spool 10, no calibration stored yet),
    creep springs (print 61, `[loads.duration]`), test plates 3 and 4 (prints 52, 54, 58 to 60,
    bayonet recorded), the `quality-wall` "before" scan (print 53). The infill beams (prints 40 to
-   51) belong to the optimiser and wait with it.
+   51) belong to the optimiser and wait with it, and so do the creep springs (a week-long test,
+   weights not hung yet, owner 2026-12-07).
 2. Spools: link spool 10 (the grey PLA all coupons ran on) to its KB line, retire the nearly empty
    3 and 9, dry PETG spools 1 and 2.
 3. Print quality stage 0 (bambu-mcp `docs/print-quality-stage0-check.md`): slab, vibration
@@ -264,6 +265,7 @@ spool, nozzle or plastic).
 | C7 | **Bought parts list:** screws, inserts and magnets from `cadlib.fasteners` and `cadlib.magnets` with counts and prices, per part and per kit | The models already know their hardware | medium |
 | C8 | **Remix licences:** a licence field in `SOURCE.md` and a refusal to quote a commercial order on a non-commercial licence | Legal risk | medium |
 | C9 | **Organic shapes: the owner decides.** Figurines and portraits are not cadlib work: leave them out of the offer, or take a mesh from an image-to-3D service and run it through our checks | "Anything to order" includes them | decision |
+| C10 | **Multi-colour export:** a model names a colour (filament) per body, the 3MF carries a filament per object and the print manifest lists them, so bambu-mcp slices one job on several AMS slots (its `slots` mapping already takes ready 3MFs). Today every own part leaves the workshop single colour | Lettering, signs, name plates and two-colour gifts are common orders and now need a ready 3MF made by hand in Studio | high |
 
 Improvements to what exists (bambu-mcp): a failure reason button after a failed print, the fit
 question only for parts whose manifest has fits, a template for personalised items (a list of names
