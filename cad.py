@@ -1106,15 +1106,17 @@ def cmd_coupon(args) -> int:
         raise UserError(f"the coupon did not build: {e}") from e
     if code == 0:
         print(f"Reading it: {made.how_to}")
+        from cadlib.config import FIT_KEYS, printer_data
+
+        own = made.key in FIT_KEYS and profile.material != printer_data()["printer"]["material"].upper()
         if made.goes_into:
             print(f"The result goes into {made.goes_into}.")
+        elif own:
+            print(f"Printed in {profile.material}: the value that fit goes into [materials.{profile.material}] "
+                  f"{made.key} in printer.toml (tell me what fit, I'll write it). A fit measured in a plastic "
+                  "replaces [tolerances] plus its clearance_add_mm.")
         else:
             print(f"The value goes into [tolerances] {made.key} in printer.toml (tell me what fit, I'll write it).")
-        add = 0.0 if made.whole else profile.clearance_add_mm
-        if add:
-            print(f"Printed in {profile.material}: the build adds its clearance_add_mm ({add:g}) to "
-                  f"[tolerances], so [tolerances] takes the value that fit minus {add:g}, or the difference "
-                  f"goes into [materials.{profile.material}] clearance_add_mm if the PLA value is known.")
     return code
 
 

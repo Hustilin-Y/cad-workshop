@@ -284,7 +284,7 @@ def test_cli_names_the_material_correction(workshop, capsys):
 
     assert main(["coupon", "hole", "--from", "0.1", "--to", "0.2", "--material", "petg"]) == 0
     out = capsys.readouterr().out
-    assert "clearance_add_mm" in out and "0.05" in out
+    assert "[materials.PETG] hole_clearance_mm" in out
 
 
 # --- leak ----------------------------------------------------------------------------------------

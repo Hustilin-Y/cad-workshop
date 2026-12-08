@@ -243,7 +243,8 @@ detent, bayonet, friction, snap strains. Magnet fit from PETG.
    calibration, `quality-wall` "after".
 4. **PETG set, the main gap for orders:** every fit is measured in PLA, PETG has only
    `clearance_add_mm = 0.05` as a guess. Print the tolerance gauge (hole, press, slide in one
-   print), the thread and the snap coupons in PETG.
+   print), the thread and the snap coupons in PETG. Done 2026-12-08 on one plate (SUNLU PETG white): press .10,
+   slide .20, free .25, thread .25, snaps clean at 4%, written as PETG's own fit keys.
 5. Later, when an order or a new spool needs it: `shaft` coupon, `bend` series B
    (`k_z_asprinted`), `leak` (`watertight_lines`), ASA, ABS, TPU (phase 26), the 0.6 and 0.8
    nozzles, K on the printer (bambu-mcp KB stage 3).
