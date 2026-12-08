@@ -9,6 +9,7 @@
   orient <path>     best sides to print on, with PNGs and a PRINT_DOWN line
   build --all       build every part, remix and the calibration; one line each
   kit <folder>      every part of a set in one 3MF, a plate each, as <folder>/kit.py lists them
+  probe <folder>    a fit probe: only the slices around a part's mating and thread faces, printed first
   coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend, shaft, snap (calibration/coupons/out/)
 """
 
@@ -86,6 +87,16 @@ def _parser() -> argparse.ArgumentParser:
     set_flag(p)
     profile_flags(p)
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser("probe", help="a fit probe: the part cut to its mating and thread zones, to print before the part")
+    p.add_argument("path", type=Path, help="the model folder")
+    p.add_argument("--margin", type=float, default=0.0,
+                   help="mm added around each zone, beyond printer.toml's zone_margin_mm (default 0)")
+    p.add_argument("--height", type=float,
+                   help="keep only the lowest so many mm of each piece as printed (a long thread: a few turns)")
+    set_flag(p)
+    profile_flags(p)
+    p.set_defaults(func=cmd_probe)
 
     p = sub.add_parser("kit", help="every part of a set in one 3MF, plate by plate (from <folder>/kit.py)")
     p.add_argument("path", type=Path, help="the folder with kit.py")
@@ -1223,6 +1234,109 @@ def _orient_model(module, profile):
     if roles.over_cap(len(fm.face), roles.face_count(fm)):
         return (result if is_mesh else fm.mesh), None
     return fm.mesh, (fm, marks, None if is_mesh else result)
+
+
+def cmd_probe(args) -> int:
+    """A fit probe (cadlib.probe): build the part print-ready, then cut it to the boxes of its role map's
+    zones. Writes <name>-probe.3mf, its PNG and its print manifest beside the part's files."""
+    import json
+
+    import numpy as np
+
+    from cadlib import probe
+    from cadlib.checks import check_mesh
+    from cadlib.estimate import estimate
+    from cadlib.export import write_plates_3mf
+    from cadlib.manifest import build_manifest, checks_summary, merge_checks, remove_stale, write_manifest
+    from cadlib.meshio import load_mesh
+    from cadlib.preview import render_preview
+
+    folder = args.path.resolve()
+    module = load_model(folder)
+    name = getattr(module, "NAME", folder.name)
+    out_dir = folder / "out"
+    pname = f"{name}-probe"
+    for old in (out_dir / f"{pname}.3mf", out_dir / f"{pname}.png", out_dir / f"{pname}.print.json"):
+        remove_stale(old)
+    code = cmd_build(argparse.Namespace(path=args.path, all=False, section=None, print_ready=True, set=args.set,
+                                        nozzle=args.nozzle, material=args.material, fea=False, topo=False))
+    if code != 0:
+        print("PROBE: the part's build failed: no probe.")
+        return code
+    roles_path, part_manifest = out_dir / f"{name}.roles.json", out_dir / f"{name}.print.json"
+    if not roles_path.exists():
+        raise UserError(f"{_rel(folder)}: the build wrote no role map, so the probe has no zones "
+                        "(a part in pieces or over the role map's size: probe one piece as a model of its own)")
+    zones = json.loads(roles_path.read_text(encoding="utf-8"))["zones"]
+    if not zones:
+        raise UserError(f"{_rel(folder)}: no mating or thread faces, nothing to probe. Fits come from the "
+                        "cadlib helpers (fasteners, shafts, snaps, threads...) or roles.mark in the model")
+    profile = _profile(args)
+    mesh = load_mesh(out_dir / f"{name}.3mf")
+    try:
+        cut = probe.pieces(mesh, zones, args.margin, args.height)
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    if not cut:
+        raise UserError(f"{_rel(folder)}: the zones catch none of the part")
+
+    print()
+    print(f"== {pname}: {len(cut)} piece{'s' if len(cut) > 1 else ''} around {len(zones)} zone{'s' if len(zones) > 1 else ''}")
+    summaries, objects, grams = [], [], 0.0
+    for k, piece in enumerate(cut, 1):
+        bodies = len(piece.mesh.split(only_watertight=False))
+        report = check_mesh(piece.mesh, profile, bodies)
+        g = estimate(piece.mesh, profile).printed_g
+        grams += g
+        size = " × ".join(f"{v:.1f}" for v in piece.mesh.extents)
+        print(f"  piece {k}: {piece.box.label()}, Z {piece.z_from_mm:.1f} to {piece.z_to_mm:.1f} mm of the part, "
+              f"{size} mm, ≈ {g:.1f} g")
+        for c in report.checks:   # every layer of a probe is small: that warning tells nothing here
+            if c.level in ("warn", "fail") and c.id != "small_layers":
+                print(f"    [{c.level.upper()}] {c.message}")
+        summaries.append(checks_summary(report))
+        objects.append({"name": f"{pname}-{k}", "bbox_mm": [round(float(v), 3) for v in piece.mesh.extents],
+                        "volume_mm3": round(float(piece.mesh.volume), 3)})
+    whole_g = estimate(mesh, profile).printed_g
+    print(f"  probe ≈ {grams:.1f} g, the part ≈ {whole_g:.1f} g ({100 * probe.share(cut, mesh):.0f} % of its volume)")
+
+    path = out_dir / f"{pname}.3mf"
+    try:
+        write_plates_3mf([[(f"{pname}-{k}", p.mesh) for k, p in enumerate(cut, 1)]], path,
+                         profile.build_volume_mm[:2], profile.bed_margin_mm)
+    except ValueError as e:
+        raise UserError(f"{pname}: {e}") from e
+    print(f"  3MF  {_rel(path)}")
+    shown, x = [], 0.0
+    for p in cut:   # side by side for the picture: the pieces overlap where they were in the part
+        m = p.mesh.copy()
+        m.apply_translation((x - m.bounds[0][0], -m.bounds[0][1], 0))
+        x = float(m.bounds[1][0]) + 5.0
+        shown.append(m)
+    import trimesh
+
+    png = render_preview(trimesh.util.concatenate(shown), out_dir / f"{pname}.png", pname)
+    print(f"  PNG  {_rel(png)}")
+
+    part = json.loads(part_manifest.read_text(encoding="utf-8")) if part_manifest.exists() else {}
+    manifest = build_manifest(
+        kind="part", name=pname, file=path, print_ready=True, model_path=Path(module.__file__),
+        overrides=_overrides(args), profile=profile,
+        plates=[{"index": 1, "objects": objects}],
+        checks=merge_checks(summaries, "sum"),
+        estimate_g=round(grams, 1),
+        hints=part.get("hints", {}),   # the part's own slicer settings: the probe shows the fit the part gets
+        original_sha256=part.get("source", {}).get("original_sha256"),
+        layer_locked=part.get("profile", {}).get("layer_locked", []),
+    )
+    write_manifest(manifest, out_dir / f"{pname}.print.json")
+    print(f"  JSON {_rel(out_dir / f'{pname}.print.json')}")
+    failed = any(s["failed"] for s in summaries)
+    if failed:
+        print("PROBE FAILED: a piece fails its checks (FAIL lines above).")
+        return 1
+    print("Print the probe first, try it on the mating object, then print the part.")
+    return 0
 
 
 def cmd_build_all(args) -> int:
