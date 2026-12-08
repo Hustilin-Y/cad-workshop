@@ -18,10 +18,10 @@ def _lines(r):
 
 
 def test_allowables_from_printer_toml():
-    assert sn.allowable("PETG") == pytest.approx(0.015)                 # repeat is the default
-    assert sn.allowable("PETG", repeat=False) == pytest.approx(0.03)
+    assert sn.allowable("PETG") == pytest.approx(0.04)                  # repeat is the default
+    assert sn.allowable("PETG", repeat=False) == pytest.approx(0.04)
     assert sn.allowable("PLA") == pytest.approx(0.025)
-    assert sn.allowable("PETG", across=True) == pytest.approx(0.0075)   # half across the layers
+    assert sn.allowable("PETG", across=True) == pytest.approx(0.02)     # half across the layers
     assert sn.allowable("TPU") is None
 
 
@@ -54,9 +54,9 @@ def test_the_check_levels_and_the_better_plastics():
     sn.check_snap(ok, sn.Arm(length=20, width=6, thickness=2, undercut=0.5), "PETG")
     assert _lines(ok)["Snap"][0] == "ok"
     bad = Report()
-    sn.check_snap(bad, sn.Arm(length=20, width=6, thickness=2, undercut=4.1), "PETG")     # 1.9%
+    sn.check_snap(bad, sn.Arm(length=20, width=6, thickness=2, undercut=6.5), "PLA")      # 3.0%
     lvl, msg = _lines(bad)["Snap"]
-    assert lvl == "fail" and "PLA" in msg                                                  # PLA takes 2.5%
+    assert lvl == "fail" and "PETG" in msg                                                 # PETG takes 4%
     assert "Snap force" in _lines(bad)
 
 

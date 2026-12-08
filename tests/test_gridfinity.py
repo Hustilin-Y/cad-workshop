@@ -23,7 +23,7 @@ def profile(**kw):
 
 def test_joint_fit_from_profile():
     assert P.gridfinity_joint_mm == pytest.approx(0.1)
-    assert load_profile(material="PETG").gridfinity_joint_mm == pytest.approx(0.15)
+    assert load_profile(material="PETG").gridfinity_joint_mm == pytest.approx(0.1)   # not measured in PETG: as PLA
 
 
 def test_drawer_525x296_pla():

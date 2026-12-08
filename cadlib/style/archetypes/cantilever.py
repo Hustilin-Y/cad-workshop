@@ -417,7 +417,10 @@ def _finial(g: _Frame) -> list[Face]:
 
 # The gaudi arm keeps its own builder instead of members.curved_beam: curved_beam makes both sides
 # splines, and the 3D rounding along a spline top tessellated into a sliver triangle that the strict
-# overhang check counted. An arc top rounds into a torus, which tessellates cleanly.
+# overhang check counted. An arc top rounds into a torus, which tessellates cleanly. The underside is
+# an arc too: OCCT's rounding along the spline underside left a fold 0.004 mm thick on the face that
+# the thin wall check counted (PETG fits of 2026-12-08). The arc through three points of the tapered
+# underside stays within 0.005 mm of it from the plate to the tip.
 def _gaudi_top_circle(g: _Frame) -> tuple[float, float, float]:
     """(cx, cz, r) of the arc the gaudi arm's top follows: level at the plate, drooping to the tip."""
     droop = GAUDI_DROOP * g.R
@@ -437,12 +440,13 @@ def _gaudi_arm_centre(g: _Frame, x: float) -> float:
 
 
 def _gaudi_arm(g: _Frame) -> Face:
-    """The arm: an arc on top, a spline underside `arm_t` below it, square ends."""
+    """The arm: an arc on top, an arc underside `arm_t` below it, square ends."""
     x0, x1 = -g.pt, g.arm_end
     xm = (x0 + x1) / 2
     top = Edge.make_three_point_arc(*(Vector(x, 0, _gaudi_top(g, x)) for x in (x0, xm, x1)))
-    xs = np.linspace(x1, x0, 9)
-    under = Edge.make_spline([Vector(float(x), 0, _gaudi_top(g, x) - g.arm_t(x)) for x in xs])
+    # arm_t's taper carried on into the plate (where arm_t stays at t0), so one arc fits the whole underside
+    taper = lambda x: g.t0 + (g.tip_t - g.t0) * x / g.arm_end   # noqa: E731
+    under = Edge.make_three_point_arc(*(Vector(x, 0, _gaudi_top(g, x) - taper(x)) for x in (x1, xm, x0)))
     ends = [Edge.make_line(top @ 1, under @ 0), Edge.make_line(under @ 1, top @ 0)]
     face = Face(Wire([top, ends[0], under, ends[1]]))
     return face if face.normal_at().Y > 0 else -face
