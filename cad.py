@@ -1092,6 +1092,12 @@ def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, mod
         report.add("Original", "fail", f"the hash of {source.name} differs from SOURCE.md: the source was replaced or changed")
     elif recorded:
         report.add("Original", "ok", f"{source.name} unchanged (SHA-256 matches SOURCE.md)")
+    from cadlib import licence
+
+    verdict = licence.for_folder(folder)
+    if verdict is not None:   # a warning only: the owner decides about each model (C8)
+        report.add("Licence", "warn" if verdict.warns else "info", verdict.message, id="licence",
+                   data={"kind": verdict.kind, "licence": verdict.licence})
     compare_to_original(load_mesh(source), result_mesh, report, getattr(module, "EXPECTED_VOLUME_DELTA", None),
                         rules_delta_mm3=rules_delta)
 

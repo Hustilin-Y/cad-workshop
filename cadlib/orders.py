@@ -103,7 +103,24 @@ def read_row(folder: Path) -> OrderRow:
         row.note = f"unknown status (use one of: {', '.join(STATUSES)})"
     elif meta.get("id") not in (None, folder.name):
         row.note = f"id in {BRIEF} is {meta['id']!r}"
+    licences = licence_notes(folder.parent.parent, row.parts)
+    if licences:
+        row.note = ". ".join(n for n in (row.note, *licences) if n)
     return row
+
+
+def licence_notes(root: Path, parts: list[str]) -> list[str]:
+    """A note per part that is a remix whose licence limits a paid print or names none (C8):
+    a warning only, the order is not blocked."""
+    from cadlib import licence
+
+    out = []
+    for part in parts:
+        folder = root / part
+        verdict = licence.for_folder(folder) if folder.is_dir() else None
+        if verdict is not None and verdict.warns:
+            out.append(f"{part}: licence {verdict.kind}")
+    return out
 
 
 def list_orders(orders_dir: Path) -> list[OrderRow]:
