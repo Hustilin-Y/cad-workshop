@@ -1,0 +1,1 @@
+- Figurines and portraits (C9): taken as orders with the mesh from an image-to-3D service, brought in as a remix; a "Figurine or portrait" section in the order questions.
