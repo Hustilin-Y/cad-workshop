@@ -24,6 +24,7 @@ HEIGHT = 90.0           # from the plate's foot to the shelf rest's top
 THICK = 8.0             # plate thickness
 REST_W = 5.0            # the shelf rest strip along the top edge
 SCREW = "M4"
+HARDWARE = [(f"screw {SCREW}x20", 2)]   # bought parts per copy: the two mounting screws (length to suit what they go into)
 SCREW_X = 9.0           # screw axis from the post's edge
 SCREW_Y = (18.0, 66.0)  # screw heights
 BOSS = 4.0              # solid ring round each screw hole, wall thickness

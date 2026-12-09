@@ -58,12 +58,13 @@ def load_pricing(data: dict) -> Pricing:
 
 
 def quote(p: Pricing, level: str, print_cost: float, firm: bool, hardware: float = 0.0,
-          finishing: float = 0.0, rush: bool = False) -> Quote:
+          finishing: float = 0.0, rush: bool = False, parts_hardware: float = 0.0) -> Quote:
     """The order's price in whole UAH with its breakdown. ValueError for an unknown level or a bad sum."""
     if level not in p.levels:
         raise ValueError(f"design_level {level!r}: use one of {', '.join(p.levels)} (printer.toml [pricing] levels)")
     print_cost = _number("print_cost_uah", print_cost)
     hardware = _number("hardware_uah", hardware)
+    parts_hardware = _number("hardware from the models", parts_hardware)
     finishing = _number("finishing_uah", finishing)
     q = Quote(total=0, firm=firm)
     design = float(p.levels[level])
@@ -71,11 +72,13 @@ def quote(p: Pricing, level: str, print_cost: float, firm: bool, hardware: float
     q.lines += [(f"design ({level})", design),
                 (f"print ({'from the slices' if firm else 'preliminary, from estimated grams'})", print_cost),
                 (f"margin on print ({p.margin * 100:g} %)", margin)]
+    if parts_hardware:
+        q.lines.append(("hardware from the models", parts_hardware))
     if hardware:
         q.lines.append(("hardware", hardware))
     if finishing:
         q.lines.append(("finishing", finishing))
-    subtotal = design + print_cost + margin + hardware + finishing
+    subtotal = design + print_cost + margin + parts_hardware + hardware + finishing
     if subtotal < p.minimum_uah:
         q.lines.append((f"raised to the minimum order ({p.minimum_uah} UAH)", p.minimum_uah - subtotal))
         subtotal = float(p.minimum_uah)

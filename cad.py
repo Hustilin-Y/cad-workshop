@@ -530,6 +530,32 @@ def _order_part(part: str, profile):
         raise UserError(f"part {part}: the model did not build: {type(e).__name__}: {e}") from e
 
 
+def _order_hardware(parts: list[str], quantity: int) -> float:
+    """The parts' declared HARDWARE for `quantity` copies at hardware.toml prices; refuses a missing price."""
+    from cadlib import hardware
+
+    items = []
+    for part in parts:
+        path = ROOT / part
+        if not (path / "model.py").is_file():
+            raise UserError(f"part {part}: no folder or no model.py (kits and remixes are not covered yet)")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                module = load_model(path)
+            items += hardware.declared(getattr(module, "HARDWARE", None), f"part {part}: ") or []
+        except UserError as e:
+            raise UserError(f"part {part}: {e}") from e
+        except ValueError as e:
+            raise UserError(str(e)) from e
+    try:
+        c = hardware.cost(items, hardware.load_prices(), quantity)
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    if c.missing:
+        raise UserError(f"no price in hardware.toml for {', '.join(c.missing)}: add it (pack_uah, pack_count)")
+    return c.total
+
+
 def cmd_order_quote(args) -> int:
     from cadlib import orders, pricing
     from cadlib.config import load_profile, material_names, printer_data
@@ -570,8 +596,10 @@ def cmd_order_quote(args) -> int:
         print_cost = grams * rules.preliminary_uah_per_g
         grams_note = (f" ({grams:.0f} g of {profile.material} for {quantity} copies, "
                       f"{rules.preliminary_uah_per_g:g} UAH/g)" if parts else " (no parts yet: print not counted)")
+    parts_hardware = _order_hardware(_order_parts(meta), quantity)
     try:
-        q = pricing.quote(rules, level, print_cost, firm, sums["hardware_uah"], sums["finishing_uah"], rush)
+        q = pricing.quote(rules, level, print_cost, firm, sums["hardware_uah"], sums["finishing_uah"], rush,
+                          parts_hardware)
     except ValueError as e:
         raise UserError(f"{orders.BRIEF}: {e}") from e
 
@@ -789,6 +817,9 @@ def _build(args, module) -> int:
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down,
                                                  marks=marks if filaments is None else None, rule_lines=rule_lines)
+    from cadlib import hardware
+
+    holes = hardware.cuts_holes(marks)
     del marks   # they hold faces of the part: not needed past the role map
     if filaments is not None:
         _colour_3mf(report, files, name, result, bodies, filaments, profile, print_down,
@@ -799,6 +830,7 @@ def _build(args, module) -> int:
         _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
     _add_layer_lock(report, locks, profile)
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
+    _add_hardware(report, module, holes)
 
     png = render_preview(mesh, out_dir / f"{name}.png", name, section=section, print_down=print_down)
     print(f"  PNG  {_rel(png)}")
@@ -1096,6 +1128,30 @@ def _source(module, folder: Path, where: str = "") -> tuple[Path | None, str | N
     if not source.is_file():
         raise UserError(f"{where}SOURCE = {module.SOURCE!r}: no such file in {_rel(folder)}")
     return source, _sha256(source)
+
+
+def _add_hardware(report, module, holes: bool, where: str = ""):
+    """The `Hardware` line: the part's HARDWARE priced from hardware.toml, or a warning when the
+    fastener or magnet helpers cut holes and the model declares nothing. Returns the items."""
+    from cadlib import hardware
+
+    try:
+        items = hardware.declared(getattr(module, "HARDWARE", None), where)
+        prices = hardware.load_prices()
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    if items is None:
+        if holes:
+            report.add("Hardware", "warn", "the part cuts holes for screws, inserts or magnets but declares no "
+                       "HARDWARE: list what it takes, e.g. HARDWARE = [(\"screw M3x12\", 4)] (cadlib/hardware.py)",
+                       id="hardware_missing")
+        return None
+    c = hardware.cost(items, prices)
+    report.add("Hardware", "info", f"per copy: {hardware.summary(c)}", id="hardware",
+               data={"items": [[k, n] for k, n, _ in c.lines], "uah": round(c.total, 2)})
+    if c.missing:
+        report.add("Hardware", "warn", f"no price in hardware.toml for {', '.join(c.missing)}", id="hardware_price")
+    return items
 
 
 def _part_checks(report, module, folder: Path, mesh, profile, print_down, hints, service, declared,
@@ -1913,6 +1969,9 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
             raise UserError(f"{where}colour bodies overlap ({', '.join(shared)})")
         result = colours.union(bodies)
     result, rule_lines, rules_delta, applied = _apply_rules(result, marks, profile, down, rules_off, bridges)
+    from cadlib import hardware
+
+    holes = hardware.cuts_holes(marks)
     del marks
     mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
     report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
@@ -1922,6 +1981,7 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
     _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash,
                  rules_delta)
     _add_layer_lock(report, locks, profile)
+    bought = _add_hardware(report, module, holes, where)
     if filaments is not None:
         from cadlib import colours
 
@@ -1950,7 +2010,23 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
         "reasons": reasons,
         "distinct_by": told,
         "filaments": filaments,
+        "hardware": bought or [],
     }
+
+
+def _kit_hardware(counts, by_folder, fasteners) -> None:
+    """One line: the kit's bought parts, its parts' HARDWARE times their counts plus kit.py's FASTENERS."""
+    from cadlib import hardware
+
+    items = [(item, n * count) for folder, count in counts.items() for item, n in by_folder[folder]["hardware"]]
+    extra, unknown = hardware.from_mapping(fasteners)
+    if not items and not extra and not unknown:
+        return
+    c = hardware.cost(items + extra, hardware.load_prices())
+    print(f"  Hardware: {hardware.summary(c)}")
+    missing = c.missing + unknown
+    if missing:
+        print(f"  Hardware: no price for {', '.join(missing)} (hardware.toml; FASTENERS names like \"M3x10\" or \"nut M3\")")
 
 
 def _turned(mesh, along: str):
@@ -2284,6 +2360,7 @@ def cmd_kit(args) -> int:
             for f, c in counts.items()], bought.get(kit_name))
         for line in dfa_report.format().splitlines():
             print(f"  {line}")
+        _kit_hardware(counts, by_folder, bought.get(kit_name) or {})
         failed = sorted({i["folder"] for used in plate_parts for i in used if i["report"].failed})
         if failed:
             verb = "fails its" if len(failed) == 1 else "fail their"

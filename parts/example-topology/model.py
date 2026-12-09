@@ -25,6 +25,7 @@ WIDTH = 30.0            # across, along Y
 PLATE_T = 4.0           # wall plate thickness
 REST_T = 3.0            # shelf rest thickness (the strip the board lies on)
 SCREW = "M4"            # wall screws
+HARDWARE = [(f"screw {SCREW}x20", 2)]   # bought parts per copy: the two mounting screws (length to suit what they go into)
 SCREW_Z = (14.0, 62.0)  # screw heights
 DRIVER_D = 10.0         # a clear channel for the screwdriver in front of each screw head
 LOAD_KG = 10.0          # a shelf of books, at its tip or in its middle (one at a time)
