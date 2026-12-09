@@ -10,7 +10,12 @@ deadline = ""           # a date (2026-12-31) once agreed, "" while unknown
 quantity = 1
 material = ""           # PLA, PETG, ABS, ASA, TPU (printer.toml [materials])
 colour = ""
-quote_uah = 0           # the agreed price for the whole order (all copies), a whole number of UAH
+quote_uah = 0           # the agreed price for the whole order (all copies), a whole number of UAH (`cad.py order quote` writes it)
+design_level = ""       # file, simple, complex: printer.toml [pricing] levels
+print_cost_uah = 0      # the slices' own cost for the whole order (bambu-mcp: plastic + power + amortization); 0 before slicing
+hardware_uah = 0        # screws, inserts, magnets at cost
+finishing_uah = 0       # sanding, gluing, assembly; 0 when none
+rush = false
 approved_on = ""        # the date of the customer's yes (written by `cad.py order approve`)
 approved_models = {}    # part -> sha256 of its model.py on the approved sheet (written by `cad.py order approve`)
 parts = []              # part folders, e.g. ["parts/hose-cap"]
@@ -55,7 +60,8 @@ Dated list: what changed in the model and why.
 
 ## Quote
 
-Price in UAH, what it covers (model, prints, test pieces, delivery), the date it was given.
+Price in UAH for the whole order. `cad.py order quote <id>` adds a dated line with the breakdown; add what
+it covers (test pieces, delivery) and when it was given to the customer.
 
 ## Approval
 

@@ -158,6 +158,14 @@ temp_c = 70                  # closed car in summer
 temp_c = 90                  # on the dashboard under the windscreen
 
 # Filament estimate in the build report (cadlib/estimate.py): shells + infill, ±20% of the slicer.
+[pricing]                   # customer price for an order (cad.py order quote, roadmap C5), all in UAH; owner 2026-12-09
+levels = { file = 0, simple = 200, complex = 500 }   # design work: a ready file / a part to measurements with 1-2 fits / several fits, a load or an assembly
+margin = 0.5                # on the print's own cost (plastic, power, amortization from the slices)
+minimum_uah = 100           # the smallest order
+rush = 0.3                  # added to the whole sum for a rush order
+preliminary_uah_per_g = 1.7 # print cost per gram before slicing (temperature tower: 18.56 UAH for 11 g)
+round_to_uah = 10           # the total is rounded up to this step
+
 [estimate]
 infill_share = 0.15         # slicer's sparse infill density
 currency = "UAH"            # for price_per_kg in [materials.*]
