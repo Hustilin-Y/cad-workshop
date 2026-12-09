@@ -1,0 +1,3 @@
+### Added
+- Fit probe (order readiness C4): `uv run cad.py probe <folder> [--margin MM] [--height MM]` builds the part print-ready, cuts it to the boxes of its role map's mating and thread zones (boxes that meet are merged, each piece keeps the part's orientation and drops to the bed) and writes `out/<name>-probe.3mf`, a PNG with the pieces side by side and `out/<name>-probe.print.json` with the part's own slicer hints, so the probe shows the fit the part will have. It reports each piece's zone, height in the part, size and grams, and the probe's share of the part. Code in `cadlib/probe.py`.
+- Roadmap: order readiness C4 built.
