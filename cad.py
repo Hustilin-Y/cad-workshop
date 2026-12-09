@@ -30,7 +30,7 @@ import stat
 import sys
 import time
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import ModuleType
 
 ENTRY_FILES = ("model.py", "remix.py")
@@ -474,7 +474,9 @@ def _order_parts(meta: dict) -> list[str]:
     root = ROOT.resolve()
     seen: dict[str, str] = {}
     for part in raw:
-        if not part.strip() or not (root / part).resolve().is_relative_to(root) or Path(part).is_absolute():
+        # Absolute on either system: a brief written on Windows (C:/...) is read on the Linux server too.
+        absolute = PureWindowsPath(part).is_absolute() or PureWindowsPath(part).drive or part.startswith(("/", "\\"))
+        if not part.strip() or absolute or not (root / part).resolve().is_relative_to(root):
             raise UserError(f"{orders.BRIEF}: part {part!r} is outside the project (use a folder like parts/cap)")
         name = Path(part).name
         if name in seen:
