@@ -6,7 +6,9 @@ block between `+++` lines, which `cad.py order list` reads.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import shutil
 import tomllib
@@ -20,6 +22,7 @@ BRIEF = "brief.md"
 COPIED = ("questions.md", "measure-sheet.md")  # copied as they are: each order keeps the version it was sent
 SUBFOLDERS = ("photos", "files")
 FENCE = "+++"
+SHEET_RE = re.compile(r"^approval-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.png$")  # approval-2026-12-10(-2).png
 
 
 class OrderError(ValueError):
@@ -103,10 +106,33 @@ def read_row(folder: Path) -> OrderRow:
         row.note = f"unknown status (use one of: {', '.join(STATUSES)})"
     elif meta.get("id") not in (None, folder.name):
         row.note = f"id in {BRIEF} is {meta['id']!r}"
-    licences = licence_notes(folder.parent.parent, row.parts)
-    if licences:
-        row.note = ". ".join(n for n in (row.note, *licences) if n)
+    root = folder.parent.parent
+    notes = [*licence_notes(root, row.parts), *approval_notes(root, row.status, meta)]
+    if notes:
+        row.note = ". ".join(n for n in (row.note, *notes) if n)
     return row
+
+
+def approval_notes(root: Path, status: str, meta: dict) -> list[str]:
+    """Warnings about the approval: printing before a yes, a model edited after it (a warning only)."""
+    out = []
+    if status in ("printing", "delivered") and not _text(meta.get("approved_on")):
+        out.append("printing without approved_on")
+    approved = meta.get("approved_models")
+    if isinstance(approved, dict):
+        current = model_hashes(root, [str(p) for p in approved])
+        out += [f"{part}: model changed after approval" for part, h in approved.items() if current.get(part) != h]
+    return out
+
+
+def model_hashes(root: Path, parts: list[str]) -> dict[str, str]:
+    """`{part: sha256 of <root>/<part>/model.py}`; a part without a model.py is left out."""
+    out = {}
+    for part in parts:
+        model = root / part / "model.py"
+        if model.is_file():
+            out[part] = hashlib.sha256(model.read_bytes()).hexdigest()
+    return out
 
 
 def licence_notes(root: Path, parts: list[str]) -> list[str]:
@@ -148,3 +174,199 @@ def format_table(rows: list[OrderRow]) -> list[str]:
         return "  ".join(c.ljust(w) for c, w in zip(line, widths)).rstrip()
 
     return [fmt(head), fmt(["-" * w for w in widths]), *(fmt(line) for line in cells)]
+
+
+@dataclass
+class Measure:
+    size: str
+    value_mm: float
+    parameter: str = ""  # the model's UPPER_CASE parameter for this size, "" when none
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def measurements(text: str) -> list[Measure]:
+    """The rows of the first table under `## Measurements` (a later table there is not read). The
+    `Value, mm` and optional `Parameter` columns are found by header name. A row with no value (not
+    measured yet) is skipped; ValueError names a row whose value is not a finite number or that has
+    a value and no size."""
+    lines = text.splitlines()
+    try:
+        start = next(i for i, ln in enumerate(lines) if ln.strip().lower() == "## measurements") + 1
+    except StopIteration:
+        return []
+    table = []
+    for ln in lines[start:]:
+        if ln.startswith("## "):
+            break
+        if ln.strip().startswith("|"):
+            table.append(_cells(ln))
+        elif table:
+            break  # the first table ended
+    if not table:
+        return []
+    header = [c.lower() for c in table[0]]
+    try:
+        value_col = header.index("value, mm")
+    except ValueError:
+        raise ValueError("measurements table has no 'Value, mm' column") from None
+    param_col = header.index("parameter") if "parameter" in header else None
+    out = []
+    number = 0
+    for cells in table[1:]:
+        if all(re.fullmatch(r":?-+:?", c) for c in cells if c) and any(cells):
+            continue  # the |---|---| separator
+        number += 1
+        cells = cells + [""] * (len(header) - len(cells))
+        size, raw = cells[0], cells[value_col]
+        if not raw:
+            continue
+        if not size:
+            raise ValueError(f"measurements row {number}: value {raw!r} has no size")
+        try:
+            value = float(raw.replace(",", "."))
+        except ValueError:
+            raise ValueError(f"measurement {size!r}: value {raw!r} is not a number") from None
+        if not math.isfinite(value):
+            raise ValueError(f"measurement {size!r}: value {raw!r} is not a finite number")
+        out.append(Measure(size, value, cells[param_col] if param_col is not None else ""))
+    return out
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, str):
+        return f'"{_toml_str(value)}"'
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        return "{ " + ", ".join(f'"{_toml_str(k)}" = {_toml_value(v)}' for k, v in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    raise TypeError(f"can't write {type(value).__name__} as TOML")
+
+
+def _comment_start(rest: str) -> int:
+    """Index of a `#` outside quotes in the text after `key =`, or len(rest)."""
+    quote = ""
+    i = 0
+    while i < len(rest):
+        c = rest[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif c == "#":
+            return i
+        i += 1
+    return len(rest)
+
+
+def set_front(text: str, key: str, value) -> str:
+    """Set `key` in the front matter: replace its line (a trailing `# comment` stays) or add it before
+    the closing `+++`. The rest of the file stays byte for byte."""
+    lines = text.splitlines(keepends=True)
+    start = 1 if lines and lines[0].lstrip("\ufeff").strip() == FENCE else None
+    if start is None:
+        raise ValueError(f"no front matter (the first line is not {FENCE})")
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == FENCE)
+    except StopIteration:
+        raise ValueError(f"front matter not closed (no second {FENCE} line)") from None
+    new = _toml_value(value)
+    pattern = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*)(.*?)(\r?\n?)$", re.DOTALL)
+    for i in range(1, end):
+        m = pattern.match(lines[i])
+        if m:
+            rest = m.group(2)
+            cut = _comment_start(rest)
+            tail = rest[cut:]
+            pad = rest[len(rest[:cut].rstrip()):cut] if tail else ""
+            lines[i] = f"{m.group(1)}{new}{pad}{tail}{m.group(3)}"
+            return "".join(lines)
+    eol = "\r\n" if lines[end].endswith("\r\n") else "\n"
+    lines.insert(end, f"{key} = {new}{eol}")
+    return "".join(lines)
+
+
+def _eol(lines: list[str]) -> str:
+    """The file's line ending: that of its last ended line (CRLF or LF), LF for a file without one."""
+    ended = next((ln for ln in reversed(lines) if ln.endswith("\n")), "\n")
+    return "\r\n" if ended.endswith("\r\n") else "\n"
+
+
+def add_line(text: str, heading: str, line: str) -> str:
+    """Append `- line` at the end of the section `## heading` (after its last non-blank line);
+    a missing section is added at the end of the text. The new lines take the file's line ending."""
+    lines = text.splitlines(keepends=True)
+    eol = _eol(lines)
+    head = f"## {heading}".lower()
+    try:
+        start = next(i for i, ln in enumerate(lines) if ln.strip().lower() == head)
+    except StopIteration:
+        sep = "" if not text or text.endswith(eol * 2) else (eol if text.endswith("\n") else eol * 2)
+        return f"{text}{sep}## {heading}{eol}{eol}- {line}{eol}"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    last = start
+    for i in range(start + 1, end):
+        if lines[i].strip():
+            last = i
+    if not lines[last].endswith("\n"):
+        lines[last] += eol
+    lines.insert(last + 1, f"- {line}{eol}")
+    return "".join(lines)
+
+
+def whole_over_zero(value) -> int | None:
+    """`value` as an int when it is a whole number over 0 (an int, or a float such as 2.0), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not (math.isfinite(value) and value.is_integer()):
+        return None
+    return int(value) if value > 0 else None
+
+
+def _sheet_key(path: Path) -> tuple[date, int] | None:
+    m = SHEET_RE.match(path.name)
+    if not m:
+        return None
+    try:
+        day = date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+    return day, int(m.group(2) or 1)
+
+
+def newest_sheet(folder: Path) -> Path | None:
+    """The newest `approval-<yyyy-mm-dd>(-N).png` in `folder` by date, then number; other names
+    (approval-final.png) are not sheets."""
+    sheets = [(key, p) for p in folder.glob("approval-*.png") if (key := _sheet_key(p))]
+    return max(sheets)[1] if sheets else None
+
+
+def next_sheet(folder: Path, day: date) -> Path:
+    """A new sheet's path for `day`: approval-<day>.png, then -2, -3, ... past the highest number of
+    that day (its PNG or its sidecar), so a sheet already sent is never overwritten."""
+    taken = [key[1] for p in folder.glob(f"approval-{day.isoformat()}*")
+             if (key := _sheet_key(p.with_suffix(".png"))) and key[0] == day]
+    n = max(taken, default=0) + 1
+    while True:
+        name = f"approval-{day.isoformat()}" + (f"-{n}" if n > 1 else "") + ".png"
+        if not (folder / name).exists() and not (folder / name).with_suffix(".json").exists():
+            return folder / name
+        n += 1
+
+
+def sidecar(png: Path) -> Path:
+    """The sheet's record beside it: approval-<...>.json with the model hashes and the PNG's hash."""
+    return png.with_suffix(".json")

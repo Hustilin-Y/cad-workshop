@@ -23,13 +23,14 @@ import contextlib
 import hashlib
 import io
 import importlib.util
+import json
 import re
 import shutil
 import stat
 import sys
 import time
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import ModuleType
 
 ENTRY_FILES = ("model.py", "remix.py")
@@ -173,6 +174,15 @@ def _parser() -> argparse.ArgumentParser:
     on.set_defaults(func=cmd_order_new)
     ol = order_sub.add_parser("list", help="every order: id, status, customer, deadline, parts")
     ol.set_defaults(func=cmd_order_list)
+    osh = order_sub.add_parser("sheet", help="the customer's approval sheet: approval-<date>[-N].png and its .json "
+                                                "record in the order's folder")
+    osh.add_argument("id", help="the order's folder name under orders/")
+    osh.set_defaults(func=cmd_order_sheet)
+    oap = order_sub.add_parser("approve", help="record the customer's yes to the newest sheet: status printing, "
+                                                "approved_on, the sheet's model hashes")
+    oap.add_argument("id", help="the order's folder name under orders/")
+    oap.add_argument("--words", default="", help="the customer's yes in their words, kept in the brief")
+    oap.set_defaults(func=cmd_order_approve)
 
     p = sub.add_parser("inspect", help="a summary of a file")
     p.add_argument("file", type=Path)
@@ -430,6 +440,193 @@ def cmd_order_list(args) -> int:
         return 0
     for line in orders.format_table(rows):
         print(line)
+    return 0
+
+
+def _today() -> date:
+    return date.today()
+
+
+def _order_brief(order_id: str) -> tuple[Path, str]:
+    from cadlib import orders
+
+    folder = ROOT / "orders" / order_id
+    brief = folder / orders.BRIEF
+    if not order_id or not brief.is_file():
+        raise UserError(f"no order {order_id} (cad.py order list)")
+    return folder, brief.read_bytes().decode("utf-8")  # bytes: line endings stay as they are
+
+
+def _write_brief(folder: Path, text: str) -> None:
+    from cadlib import orders
+
+    with open(folder / orders.BRIEF, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def _order_parts(meta: dict) -> list[str]:
+    """The brief's `parts` checked: a list of strings inside ROOT, no two with the same folder name."""
+    from cadlib import orders
+
+    raw = meta.get("parts") or []
+    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
+        raise UserError(f"{orders.BRIEF}: parts must be a list, e.g. [\"parts/cap\"]")
+    root = ROOT.resolve()
+    seen: dict[str, str] = {}
+    for part in raw:
+        # Absolute on either system: a brief written on Windows (C:/...) is read on the Linux server too.
+        absolute = PureWindowsPath(part).is_absolute() or PureWindowsPath(part).drive or part.startswith(("/", "\\"))
+        if not part.strip() or absolute or not (root / part).resolve().is_relative_to(root):
+            raise UserError(f"{orders.BRIEF}: part {part!r} is outside the project (use a folder like parts/cap)")
+        name = Path(part).name
+        if name in seen:
+            raise UserError(f"{orders.BRIEF}: parts {seen[name]} and {part} have the same folder name {name!r}")
+        seen[name] = part
+    return list(raw)
+
+
+def _sheet_deadline(value) -> date:
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip())
+        except ValueError:
+            pass
+    raise UserError("brief.md: deadline is empty or not a date (write 2026-12-31)")
+
+
+def _part_mesh(module, profile):
+    import trimesh
+
+    from cadlib.export import shape_to_mesh
+
+    result = run_model(module, profile)
+    if isinstance(result, list):
+        raise UserError("a part in pieces is not covered by the sheet")
+    if isinstance(result, dict):
+        return trimesh.util.concatenate([shape_to_mesh(s) for s in result.values()])
+    return result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
+
+
+def cmd_order_sheet(args) -> int:
+    from cadlib import approval, orders
+    from cadlib.config import load_profile
+
+    folder, text = _order_brief(args.id)
+    try:
+        meta = orders.front_matter(text)
+        measures = orders.measurements(text)
+    except ValueError as e:
+        raise UserError(f"{orders.BRIEF}: {e}") from e
+    parts = _order_parts(meta)
+    if not parts:
+        raise UserError(f"{orders.BRIEF}: parts is empty (list the part folders, e.g. [\"parts/hose-cap\"])")
+    quote = orders.whole_over_zero(meta.get("quote_uah"))
+    if quote is None:
+        raise UserError(f"{orders.BRIEF}: quote_uah must be a whole number of UAH over 0 "
+                        "(the total for the order, the customer approves the price too)")
+    for key in ("material", "colour"):
+        if not str(meta.get(key) or "").strip():
+            raise UserError(f"{orders.BRIEF}: {key} is empty (the customer approves it too)")
+    deadline = _sheet_deadline(meta.get("deadline"))
+    quantity = orders.whole_over_zero(meta.get("quantity", 1))
+    if quantity is None:
+        raise UserError(f"{orders.BRIEF}: quantity must be a whole number over 0")
+
+    profile = load_profile()
+    hashes = orders.model_hashes(ROOT, parts)  # the models as built for this sheet
+    meshes, values = [], {}
+    for part in parts:
+        path = ROOT / part
+        if not (path / "model.py").is_file():
+            raise UserError(f"part {part}: no folder or no model.py (kits and remixes are not covered yet)")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                module = load_model(path)
+                mesh = _part_mesh(module, profile)
+        except UserError as e:
+            raise UserError(f"part {part}: {e}") from e
+        except Exception as e:
+            raise UserError(f"part {part}: the model did not build: {type(e).__name__}: {e}") from e
+        meshes.append((path.name, mesh))
+        # every UPPER_CASE name: one that is not a number gets its own error from approval.rows
+        values[path.name] = {k: v for k, v in vars(module).items() if k.isupper()}
+    try:
+        table = approval.rows(measures, values)
+    except ValueError as e:
+        raise UserError(f"{orders.BRIEF}: {e}") from e
+
+    today = _today()
+    sheet = approval.Sheet(order_id=folder.name, day=today, meshes=meshes, rows=table,
+                           material=str(meta["material"]), colour=str(meta["colour"]), quantity=quantity,
+                           quote_uah=quote, deadline=deadline)
+    png = approval.draw(sheet, orders.next_sheet(folder, today))
+    bad = [r for r in table if r.mismatch]
+    record = {"models": hashes, "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": len(bad)}
+    orders.sidecar(png).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    if meta.get("status") in ("brief", "measuring", "modelling"):
+        text = orders.set_front(text, "status", "approval")
+    text = orders.add_line(text, "Approval", f"{today.isoformat()}: sheet {png.name}")
+    _write_brief(folder, text)
+
+    print(f"  PNG {_rel(png)}")
+    for r in bad:
+        print(f"  WARN {r.size}: customer {approval.fmt_mm(r.customer_mm)}, model {approval.fmt_mm(r.model_mm)}")
+    return 1 if bad else 0
+
+
+def _sheet_record(png: Path, order_id: str) -> dict:
+    """The sidecar of a sheet, checked: {"models": {part: sha256}, "png_sha256": str, "mismatches": int}."""
+    from cadlib import orders
+
+    again = f"run `cad.py order sheet {order_id}` again and send the new sheet"
+    path = orders.sidecar(png)
+    if not path.is_file():
+        raise UserError(f"sheet {png.name} has no {path.name} (made by hand or before sidecars): {again}")
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise UserError(f"{path.name} is not valid JSON ({e}): {again}") from e
+    models = record.get("models") if isinstance(record, dict) else None
+    if (not isinstance(models, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in models.items())
+            or not isinstance(record.get("png_sha256"), str)
+            or isinstance(record.get("mismatches"), bool) or not isinstance(record.get("mismatches"), int)):
+        raise UserError(f"{path.name} is not a sheet record (models, png_sha256, mismatches): {again}")
+    return record
+
+
+def cmd_order_approve(args) -> int:
+    from cadlib import orders
+
+    folder, text = _order_brief(args.id)
+    try:
+        meta = orders.front_matter(text)
+    except ValueError as e:
+        raise UserError(f"{orders.BRIEF}: {e}") from e
+    if meta.get("status") == "cancelled":
+        raise UserError(f"order {folder.name} is cancelled: set its status in {orders.BRIEF} first to approve it")
+    png = orders.newest_sheet(folder)
+    if png is None:
+        raise UserError(f"no approval sheet in {_rel(folder)} (cad.py order sheet {args.id})")
+    record = _sheet_record(png, args.id)
+    parts = _order_parts(meta)
+    if orders.model_hashes(ROOT, parts) != record["models"]:
+        raise UserError(f"the model changed since {png.name}: run `cad.py order sheet {args.id}` again "
+                        "and send the new sheet")
+    today = _today()
+    text = orders.set_front(text, "approved_on", today)
+    text = orders.set_front(text, "status", "printing")
+    text = orders.set_front(text, "approved_models", record["models"])
+    words = args.words.strip()
+    seen = f"{png.name} (sha256 {record['png_sha256'][:12]})"
+    text = orders.add_line(text, "Approval", f"{today.isoformat()}: approved {seen}" + (f": «{words}»" if words else ""))
+    _write_brief(folder, text)
+    print(f"Approved {folder.name} on {today.isoformat()}: status printing, sheet {seen}")
+    if record["mismatches"]:
+        print(f"  WARN {png.name} had {record['mismatches']} size(s) that differ from the model: "
+              "approved as the customer saw it")
     return 0
 
 

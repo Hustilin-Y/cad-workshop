@@ -1,0 +1,2 @@
+### Added
+- `cad.py order sheet <id>` writes a customer approval sheet (a PNG with the customer's measurements beside the model's values, the plastic, the price and the deadline; a new file each time, never overwriting one already sent, with a `.json` record of the model hashes it was made from) and `order approve <id> [--words TEXT]` records the yes to the newest sheet with that sheet's model hashes, refusing when a model changed since the sheet; `order list` warns about printing without an approval and a model edited after it.
