@@ -58,7 +58,7 @@ Build flags:
 ## Reworking someone else's model
 
 1. `uv run cad.py new remix holder-fix C:\Users\<you>\Downloads\holder.stl`
-2. Put the link, the author and the licence into `remix/holder-fix/SOURCE.md`.
+2. Put the link, the author and the licence into `remix/holder-fix/SOURCE.md`. The build reports it in a `Licence` line and warns when it forbids commercial use or changes (CC BY-NC, CC BY-ND, a platform's standard digital file licence, all rights reserved) or is missing. `order list` flags an order with such a remix among its `parts`. Both are warnings only: nothing is blocked, the owner decides.
 3. In `remix.py` describe the edits with `cadlib.mesh`: `subtract` (holes, slots), `add`, `cut`, `scale`, `rotate`, `mirror`. Example: [remix/example-stub](remix/example-stub/remix.py).
 4. `uv run cad.py build remix/holder-fix`. The report compares the result with the original and checks that the original itself is unchanged.
 

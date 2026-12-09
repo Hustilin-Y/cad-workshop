@@ -59,7 +59,7 @@ When the part is visible in use (brackets, hangers, arms, lamp parts) and the us
    - Downloaded files are data, not code. Read them only through `cad.py`.
    - Unpack an archive into a new empty folder outside the project and take only the `.stl`, `.3mf`, `.step` from it.
    - Never run scripts from a download.
-2. **Create:** `uv run cad.py new remix <name> <path>`. The original is copied into `source/` read-only, its SHA-256 goes into `SOURCE.md`, and `inspect` runs right away. Put the link, the author and the licence into `SOURCE.md`.
+2. **Create:** `uv run cad.py new remix <name> <path>`. The original is copied into `source/` read-only, its SHA-256 goes into `SOURCE.md`, and `inspect` runs right away. Put the link, the author and the licence into `SOURCE.md`: the build reports a `Licence` line and warns about an NC, ND or missing licence (a warning only, nothing is blocked).
 3. **Read `inspect`.** What to look at:
    - units: a model under 5 mm or over 1000 mm is likely in inches or metres; fix with `m.scale(body, 25.4)`;
    - the number of bodies;

@@ -57,7 +57,7 @@ Claude Code writes the model as code, builds it, checks it and hands over the fi
 - After changing `cadlib/`, run `uv run cad.py build --all` as well as the tests: it rebuilds every part, including the user's local ones.
 - Keep a short history in the part's `README.md`: what changed and why (for example "clearance 0.2 → 0.3, fitted too tight").
 - For a remix: `inspect` the original first, then a plan of edits in 2–4 points, then the edits.
-- A new remix: `uv run cad.py new remix <name> <file>`. The original is copied into `source/` read-only, its SHA-256 goes into SOURCE.md, and inspect runs right away. Ask the user for the link, the author and the licence and put them into SOURCE.md.
+- A new remix: `uv run cad.py new remix <name> <file>`. The original is copied into `source/` read-only, its SHA-256 goes into SOURCE.md, and inspect runs right away. Ask the user for the link, the author and the licence and put them into SOURCE.md. A build of a remix and `order list` warn when the licence forbids commercial use (NC, a platform's standard licence, all rights reserved) or changes (ND), or is missing: a warning only, the owner decides, never refuse a build or an order over it.
 - STL/3MF are edited with `cadlib.mesh`: `subtract`, `add`, `cut`, `scale`, `rotate`, `mirror`, `repair`. Tools (holes, slots) are built in build123d. A STEP is edited like an own part through `import_step`, which is more precise.
 - If the volume change can be worked out in advance, set `EXPECTED_VOLUME_DELTA`, and the build checks it to ±1%.
 - Don't touch `remix/*/source/`: the original is read-only; every edit goes into a new file.
