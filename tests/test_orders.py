@@ -606,12 +606,32 @@ def test_sheet_model_errors_name_the_part(root, capsys, model, said):
     assert "Error: part parts/cap: " in out and said in out
 
 
-def test_sheet_refuses_a_remix(root, capsys):
+def test_sheet_and_approve_take_a_remix(root, monkeypatch, capsys):
     folder = _order(root)
-    (root / "parts" / "cap" / "model.py").rename(root / "parts" / "cap" / "remix.py")
+    cap = root / "parts" / "cap"
+    (cap / "model.py").rename(cap / "remix.py")
+    (cap / "source").mkdir()
+    (cap / "source" / "figure.stl").write_bytes(b"original one")
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    assert (folder / "approval-2026-12-10.png").is_file()
+    assert main(["order", "approve", "2026-12-01-cap", "--words", "так"]) == 0
+    hashes = orders.front_matter((folder / "brief.md").read_text(encoding="utf-8"))["approved_models"]
+    assert set(hashes) == {"parts/cap"}
+    # a swapped original changes the remix as much as an edited remix.py
+    (cap / "source" / "figure.stl").write_bytes(b"original two")
+    assert orders.model_hashes(root, ["parts/cap"])["parts/cap"] != hashes["parts/cap"]
+    capsys.readouterr()
+    assert main(["order", "list"]) == 0
+    assert "model changed after approval" in capsys.readouterr().out
+
+
+def test_sheet_refuses_a_folder_without_a_model(root, capsys):
+    folder = _order(root)
+    (root / "parts" / "cap" / "model.py").unlink()
     assert main(["order", "sheet", "2026-12-01-cap"]) == 2
     out = capsys.readouterr().out
-    assert "part parts/cap:" in out and "kits and remixes are not covered yet" in out
+    assert "part parts/cap:" in out and "no model.py/remix.py" in out
     assert not list(folder.glob("approval-*"))
 
 

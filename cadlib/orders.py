@@ -125,13 +125,32 @@ def approval_notes(root: Path, status: str, meta: dict) -> list[str]:
     return out
 
 
+ENTRY_FILES = ("model.py", "remix.py")   # as cad.py builds them
+
+
+def entry_file(folder: Path) -> Path | None:
+    """A part's model.py, or a remix's remix.py; None when the folder has neither."""
+    return next((folder / name for name in ENTRY_FILES if (folder / name).is_file()), None)
+
+
 def model_hashes(root: Path, parts: list[str]) -> dict[str, str]:
-    """`{part: sha256 of <root>/<part>/model.py}`; a part without a model.py is left out."""
+    """`{part: sha256}` of what builds each part: its model.py, or for a remix its remix.py and every
+    file under source/ (a swapped original changes the part too). A part with neither is left out."""
     out = {}
     for part in parts:
-        model = root / part / "model.py"
-        if model.is_file():
-            out[part] = hashlib.sha256(model.read_bytes()).hexdigest()
+        entry = entry_file(root / part)
+        if entry is None:
+            continue
+        if entry.name == "model.py":
+            out[part] = hashlib.sha256(entry.read_bytes()).hexdigest()
+            continue
+        h = hashlib.sha256(entry.read_bytes())
+        source = entry.parent / "source"
+        for f in sorted(source.rglob("*")) if source.is_dir() else ():
+            if f.is_file():
+                h.update(f.relative_to(source).as_posix().encode() + b"|")
+                h.update(f.read_bytes())
+        out[part] = h.hexdigest()
     return out
 
 
