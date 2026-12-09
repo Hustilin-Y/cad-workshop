@@ -18,6 +18,7 @@ THICKNESS = 5.0         # thickness of the shelf and the post
 INNER_FILLET = 6.0      # inner corner radius: relieves the stress concentration
 OUTER_FILLET = INNER_FILLET + THICKNESS  # outer corner: with this radius the corner wall is the same thickness all round
 SCREW = "M4"            # fastener for both holes
+HARDWARE = [(f"screw {SCREW}x20", 2)]   # bought parts per copy: the two mounting screws (length to suit what they go into)
 ENTRY_CHAMFER = 0.6     # chamfer at the holes' entry (countersink)
 
 NAME = "example-bracket"

@@ -1,0 +1,1 @@
+- Bought parts (C7): a model declares `HARDWARE = [("screw M3x12", 4), ...]`, checked against cadlib's fastener and magnet tables; the build and kit reports get a `Hardware` line priced from `hardware.toml` (approximate AliExpress prices), a warning when the helpers cut holes and nothing is declared, and `order quote` adds the parts' hardware times the quantity.
