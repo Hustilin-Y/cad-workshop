@@ -21,3 +21,7 @@ cadlib/logo_shiba.json
 
 # test scratch files
 tests/_tmp/
+
+# customer orders (briefs, contacts, photos, sizes): customer data never reaches the repository,
+# not even an example order. They are backed up by the separate workshop-backup tool.
+orders/
