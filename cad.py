@@ -304,8 +304,23 @@ def run_model(module: ModuleType, profile):
         raise UserError(f"the model did not build: {e}") from e
     if isinstance(result, list):
         return _check_pieces(result)
+    if isinstance(result, dict):
+        return _check_colours(result)
     if not isinstance(result, (Shape, trimesh.Trimesh)):
         raise UserError(f"build() returned {type(result).__name__}, expected a build123d solid or a trimesh.Trimesh")
+    return result
+
+
+def _check_colours(result: dict) -> dict:
+    """A part in colours (cadlib.colours): {colour name: build123d solid}."""
+    from build123d import Shape
+
+    if not result:
+        raise UserError("build() returned an empty dict of colours")
+    for key, body in result.items():
+        if not isinstance(key, str) or not isinstance(body, Shape):
+            raise UserError(f"build() colour {key!r:.40}: expected a name and a build123d solid "
+                            "(a mesh part cannot be split into colours yet)")
     return result
 
 
@@ -460,11 +475,29 @@ def _build(args, module) -> int:
                             "declare the loads on a part built whole")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
                              section, hints, result, t0, service, locks, marks, rules_off, bridges)
+    filaments = bodies = None
+    if isinstance(result, dict):   # a part in colours: checked, ruled and exported as their union
+        from cadlib import colours
+
+        try:
+            filaments = colours.parse(getattr(module, "COLOURS", None), list(result), profile.material)
+        except ValueError as e:
+            raise UserError(str(e)) from e
+        bodies = [result[f.key] for f in filaments]
+        shared = colours.overlaps(filaments, bodies)
+        if shared:
+            raise UserError("colour bodies overlap (" + ", ".join(shared) + "): cut the inlay out of the body "
+                            "it sits in, each spot of the part gets one colour")
+        result = colours.union(bodies)
     result, rule_lines, rules_delta, rules_applied = _apply_rules(result, marks, profile, print_down, rules_off,
                                                                   bridges)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
-                                                 expected_bodies, print_down, marks=marks, rule_lines=rule_lines)
+                                                 expected_bodies, print_down,
+                                                 marks=marks if filaments is None else None, rule_lines=rule_lines)
     del marks   # they hold faces of the part: not needed past the role map
+    if filaments is not None:
+        _colour_3mf(report, files, name, result, bodies, filaments, profile, print_down,
+                    getattr(args, "print_ready", False))
     corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
                                    source, source_hash, rules_delta)
     if getattr(args, "fea", False):
@@ -479,7 +512,7 @@ def _build(args, module) -> int:
         if "3mf" in files:
             roles_file = _roles_file(report)
             _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash,
-                                  locks, roles_file, rules_applied)
+                                  locks, roles_file, rules_applied, filaments=filaments)
             print(f"  JSON {_rel(manifest_path)}")
             if roles_file:
                 print(f"  JSON {_rel(roles_path)}")
@@ -961,8 +994,46 @@ def _calibration(module, profile, mesh) -> dict | None:
     return block
 
 
+def _colour_3mf(report, files, name, ruled, bodies, filaments, profile, print_down, print_ready) -> None:
+    """A part in colours: its 3MF rewritten as one object with a part per colour (cadlib.colours),
+    the colour bodies cut to the ruled union and turned as the union was."""
+    import trimesh
+
+    from cadlib import colours
+    from cadlib.checks import down_vector
+    from cadlib.export import shape_to_mesh, write_colour_3mf
+
+    report.add("Colours", "info", colours.report_line(filaments), id="colours",
+               data={"filaments": [f.manifest() for f in filaments]})
+    for note in colours.notes(filaments, profile.material):
+        report.add("Colours", "warn", note)
+    report.add("Roles", "info", "no role map: a part in colours (the 3MF holds a part per colour)")
+    if "3mf" not in files:
+        return
+    meshes = []
+    for f, body in zip(filaments, colours.split_after_rules(ruled, bodies)):
+        m = shape_to_mesh(body) if body is not None else None
+        if m is None:
+            report.add("Colours", "fail", f"colour {f.key}: nothing of it is left after the geometry rules",
+                       id="colour_mesh")
+            return
+        if m.is_empty or not m.is_watertight:
+            report.add("Colours", "fail", f"colour {f.key}: its body is empty or not closed after the cut to the union",
+                       id="colour_mesh")
+            return
+        meshes.append((f.key, m, f.index))
+    if print_ready and print_down is not None:
+        turn = trimesh.geometry.align_vectors(down_vector(print_down), [0, 0, -1])
+        for _, m, _ in meshes:
+            m.apply_transform(turn)
+        dz = -min(float(m.bounds[0][2]) for _, m, _ in meshes)
+        for _, m, _ in meshes:
+            m.apply_translation((0, 0, dz))
+    write_colour_3mf(meshes, files["3mf"], name)
+
+
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
-                          locks=(), roles=None, rules=None) -> None:
+                          locks=(), roles=None, rules=None, filaments=None) -> None:
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
@@ -981,7 +1052,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         model_path=Path(module.__file__),
         overrides=overrides,
         profile=profile,
-        plates=[{"index": 1, "objects": [obj]}],
+        plates=[{"index": 1, "objects": [obj], **({"filaments": [f.index for f in filaments]} if filaments else {})}],
         checks=checks_summary(report),
         estimate_g=round(estimate(mesh, profile).printed_g, 1),
         hints=hints,
@@ -990,6 +1061,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         roles=roles,
         rules=rules,
         calibration=calibration,
+        filaments=[f.manifest() for f in filaments] if filaments else None,
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
