@@ -70,6 +70,16 @@ never guessed. Send `measure-sheet.md` to the customer with the sizes you need.
 - Indoors or outdoors (sun and frost change the plastic).
 - We do not print anything for food or drink.
 
+## Figurine or portrait
+
+- Photos: the subject from the front, both sides and the back, in even light. A person's portrait
+  only with that person's consent (or a parent's for a child).
+- Height, and a base or a stand (round, square, with a name).
+- One colour, several colours, or primed for painting by the customer.
+- Likeness: the model comes from an image-to-3D service and is close, not exact. Small details
+  (fingers, glasses, hair strands) are simplified or thickened to print.
+- Who owns the photos (the customer's own, or a picture from the internet: then it is not ours to print).
+
 ## What we do not print
 
 Say why and suggest metal or a bought part: oarlocks and oar pins, engine and motor mounts, lifting
