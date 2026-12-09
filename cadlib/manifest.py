@@ -184,6 +184,7 @@ def build_manifest(
     roles: str | None = None,
     rules: dict[str, dict[str, int]] | None = None,
     calibration: dict | None = None,
+    filaments: list[dict] | None = None,
 ) -> dict:
     """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
     slicing side keeps `profile.layer_mm` when the list is not empty. `roles`: the file name of the
@@ -236,6 +237,10 @@ def build_manifest(
         manifest["rules"] = {name: dict(counts) for name, counts in rules.items()}
     if calibration is not None:
         manifest["calibration"] = calibration
+    if filaments:
+        # A part in colours (cadlib.colours): bambu-mcp's contract, {index, material, color, name?}
+        # per filament; each plate lists the indexes it uses.
+        manifest["filaments"] = filaments
     return manifest
 
 

@@ -198,6 +198,24 @@ Where a part lives: `ENVIRONMENT = "car-dash"` in a model (presets in `printer.t
 
 `cadlib.gridfinity` makes Gridfinity for a drawer: `drawer_base(inside_x, inside_y, p)` fits whole 42 mm cells into the drawer's inside size, fills the rest with a solid rim, leaves `slide_fit_mm` to the walls plus `gridfinity_joint_mm` per joint, and splits the base into pieces that fit the bed (laid side by side, the drawer holds them). `bin_body(cells_x, cells_y, units, p, ...)` makes bins: compartments, a label shelf with debossed text, magnet pockets, or a solid insert with tool pockets (`Pocket`: rect, circle, slot, finger notch). The standard's sizes and clearances are kept, so bins from others fit. A model whose `build(p)` returns pieces `[(name, body, count), ...]` builds each piece (`out/<name>-<piece>.*`) and one `out/<name>.3mf` with a plate per copy.
 
+## Parts in colours
+
+A part printed in several filaments on the AMS (lettering, signs, name plates, two-colour gifts) returns a dict from `build(p)`, colour name → solid, and declares its colours in `COLOURS`:
+
+```python
+COLOURS = {
+    "base": "#FFFFFF",                                   # filament 1, the plastic of the build
+    "text": {"color": "#1E1E1E", "name": "black"},       # filament 2; "material" when it differs
+}
+
+def build(p):
+    plate = Box(60, 20, 3, align=LOW)
+    letters = Pos(5, 5, 2) * extrude(label("ANNA", 8), amount=1)
+    return {"base": plate - letters, "text": letters}
+```
+
+Filament numbers follow the order of `COLOURS`. Each spot of the part has one colour: bodies that overlap fail the build, so cut an inlay out of the body it sits in. The build checks, exports and runs the geometry rules on the union of the bodies, as for any part; material a rule adds goes to the first colour, material it removes is gone from every colour. The 3MF holds one object with a part per colour, each with its filament number (Bambu Studio's own layout for a part painted by parts), and the print manifest lists the filaments. The report has a `Colours` line, a warning past the AMS's 4 slots and when plastics are mixed. A part in colours gets no role map. Mesh parts, parts in pieces and kits are single colour for now.
+
 ## Layout
 
 ```
@@ -227,6 +245,7 @@ The workshop only prepares files. Slicing and printing are done by [bambu-mcp](h
 - A build or kit whose checks fail writes no manifest.
 - `roles` (optional): the file name of the part's role map, `<name>.roles.json` (see [Face roles and geometry rules](#face-roles-and-geometry-rules-the-part-compiler)). Absent without a role map: parts in pieces, kits, parts over the caps.
 - `rules` (optional): the geometry rules that changed the part and how many things each changed, `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}, "sacrificial_bridge": {"counterbores": 1}, "overhang_chamfer": {"fillets": 3}}`, the same counts as the report's `Rules` lines. A kit or a part in pieces adds up its objects. Absent when no rule changed anything. Both keys leave the schema at 1: the reader ignores fields it does not know.
+- `filaments` (optional): a part in colours (see [Parts in colours](#parts-in-colours)), `[{"index": 1, "material": "PLA", "color": "#FFFFFF", "name": "white"}, ...]` (`name` optional), and each plate lists the indexes it uses in its own `filaments`. bambu-mcp maps each filament to an AMS slot. Absent for a single-colour part.
 - A part may carry slicing hints in `model.py`; all keys are optional, any other key or value fails the build with a message naming the key:
 
 | Key | Values |
