@@ -266,11 +266,12 @@ spool, nozzle or plastic).
 | C7 | **Bought parts list:** screws, inserts and magnets from `cadlib.fasteners` and `cadlib.magnets` with counts and prices, per part and per kit | The models already know their hardware | medium |
 | C8 | Built 2026-12-09 as a warning only (owner: the workshop sells a printing service, the owner decides about each model): `cadlib/licence.py` reads `SOURCE.md`, a remix build reports a `Licence` line, `order list` flags an order with an NC, ND or unknown remix; nothing is refused. **Remix licences:** a licence field in `SOURCE.md` and a refusal to quote a commercial order on a non-commercial licence | Legal risk | medium |
 | C9 | **Organic shapes: the owner decides.** Figurines and portraits are not cadlib work: leave them out of the offer, or take a mesh from an image-to-3D service and run it through our checks | "Anything to order" includes them | decision |
-| C10 | Built 2026-12-09: `build(p)` returns `{colour: solid}` with `COLOURS` (`cadlib/colours.py`), one 3MF object with a part per filament, `filaments` in the manifest; mesh parts, pieces and kits stay single colour. **Multi-colour export:** a model names a colour (filament) per body, the 3MF carries a filament per object and the print manifest lists them, so bambu-mcp slices one job on several AMS slots (its `slots` mapping already takes ready 3MFs). Today every own part leaves the workshop single colour | Lettering, signs, name plates and two-colour gifts are common orders and now need a ready 3MF made by hand in Studio | high |
+| C10 | Built 2026-12-09: `build(p)` returns `{colour: solid}` with `COLOURS` (`cadlib/colours.py`), one 3MF object with a part per filament, `filaments` in the manifest; kits and `cad.py names` lists too (2026-12-09), mesh parts and pieces stay single colour. **Multi-colour export:** a model names a colour (filament) per body, the 3MF carries a filament per object and the print manifest lists them, so bambu-mcp slices one job on several AMS slots (its `slots` mapping already takes ready 3MFs). Today every own part leaves the workshop single colour | Lettering, signs, name plates and two-colour gifts are common orders and now need a ready 3MF made by hand in Studio | high |
 
 Improvements to what exists (bambu-mcp): a failure reason button after a failed print, the fit
 question only for parts whose manifest has fits, a template for personalised items (a list of names
-to one kit, no manual transliteration, no repeated slicing).
+to one kit, no manual transliteration, no repeated slicing; built 2026-12-09 in cad-workshop as
+`cad.py names`, spec `specs/2026-12-09-names-batch-design.md`, kits take parts in colours too).
 
 Waiting until the pilot, not removed: the optimiser proposal and the infill beam analysis, more
 work on 7e, and in bambu-mcp the daily prices, toolpaths for prints started elsewhere, printer

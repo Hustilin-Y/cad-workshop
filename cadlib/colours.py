@@ -144,3 +144,39 @@ def notes(filaments: list[Filament], profile_material: str) -> list[str]:
     elif mixed[0] != profile_material.upper():
         out.append(f"every colour is {mixed[0]}, the build's profile is {profile_material}: build with --material {mixed[0]}")
     return out
+
+
+# --- a part in colours as one mesh, for kits and lists (cad.py kit, cad.py names) -----------------
+
+def combined(parts: list, union):
+    """The colour parts as one trimesh mesh whose faces carry their filament number
+    (`face_attributes["filament"]`), so turning or moving it moves every colour. `union` (the
+    checked whole part) gives the volume and the weight estimate, which the parts' shared walls
+    would spoil: `metadata["union"]`, `metadata["volume_mm3"]`. `parts`: (colour key, mesh, filament)."""
+    import numpy as np
+    import trimesh
+
+    meshes = [m for _, m, _ in parts]
+    out = trimesh.util.concatenate(meshes)
+    out.face_attributes["filament"] = np.concatenate(
+        [np.full(len(m.faces), f, dtype=np.int64) for (_, m, f) in parts])
+    out.metadata["colour_keys"] = {int(f): k for k, _, f in parts}
+    out.metadata["union"] = union
+    out.metadata["volume_mm3"] = float(union.volume)
+    return out
+
+
+def split(mesh) -> list | None:
+    """A `combined` mesh back into (colour key, mesh, filament) parts in filament order; None for a
+    mesh without colours."""
+    import numpy as np
+
+    faces = getattr(mesh, "face_attributes", {}).get("filament")
+    if faces is None or len(faces) != len(mesh.faces):
+        return None
+    keys = mesh.metadata.get("colour_keys", {})
+    out = []
+    for f in sorted(int(v) for v in np.unique(faces)):
+        part = mesh.submesh([np.flatnonzero(faces == f)], append=True, repair=False)
+        out.append((keys.get(f, f"colour-{f}"), part, f))
+    return out

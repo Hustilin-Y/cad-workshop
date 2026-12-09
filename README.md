@@ -38,6 +38,7 @@ The first run after installing can take a few minutes on Windows while Defender 
 | `uv run cad.py orient <folder or file>` | best sides to print on: a table, a PNG of each and the `PRINT_DOWN` line to use |
 | `uv run cad.py coupon <feature>` | a calibration coupon in `calibration/coupons/out/`: `hole`, `press`, `slide`, `magnet` (`--size 5x4,10x3`, default 5x4, 6x2, 10x3), `thread` (`--size M8`), `leak` (walls of 2, 4, 6 perimeters for `watertight_lines`), `bend` (`--series A`, `B` or `C`: five bars for a bucket of water, the plastic's strength as printed), `shaft` (`--size pot-6d`: bores for a real shaft), `snap` (arms bent to a stop at 1 to 4% strain: the plastic's snap-fit strain); `--from/--to/--step` set the range |
 | `uv run cad.py probe <folder>` | a fit probe: builds the part print-ready, then cuts it to the zones of its mating and thread faces (`out/<name>.roles.json`, grown by `zone_margin_mm`; `--margin` adds more, `--height` keeps only the lowest so many mm of each piece, a few turns of a long thread) and writes `out/<name>-probe.3mf`, its PNG and its print manifest with the part's own slicer settings. Print it first and try it on the mating object: a few grams and minutes instead of the whole part |
+| `uv run cad.py names <folder> <list> [--param NAME]` | one model, a list of texts: a copy per value with that text in the parameter, each checked as a kit part, all laid out on as few plates as fit, one `out/<NAME>-names.3mf` and one manifest (see [Personalised items](#personalised-items)) |
 | `uv run cad.py kit <folder>` | a set of parts in one 3MF for Bambu Studio: every part its own object, turned with `PRINT_DOWN` on the bed, a plate each (as `<folder>/kit.py` lists them; parts that don't fit the bed together are first turned in plan (long sides along X, then Y), and only then split onto more plates; the build says which). Each part gets the same checks as `build`, a remix's original and `EXPECTED_VOLUME_DELTA` included; only the 3MF re-check and FEA are build-only. Then a DFA summary: the part count against the parts that say in `SEPARATE_BECAUSE` why they are separate (`moves`, `material`, `assembly`, `print`; the base part, first in `kit.py`, always counts), bought parts from `FASTENERS = {kit: {fastener: count}}` in `kit.py`, a warning on two different parts of nearly the same size and volume unless one says in `DISTINCT_BY` what tells them apart, and a warning on a part under 6 mm long or 2 mm thick (hard to pick up and place) |
 | `uv run cad.py order new <slug>` | open a customer order `orders/<yyyy-mm-dd>-<slug>/` (`--customer NAME`), see [Orders](#orders) |
 | `uv run cad.py order list` | every order: id, status, customer, deadline, parts |
@@ -217,7 +218,26 @@ def build(p):
     return {"base": plate - letters, "text": letters}
 ```
 
-Filament numbers follow the order of `COLOURS`. Each spot of the part has one colour: bodies that overlap fail the build, so cut an inlay out of the body it sits in. The build checks, exports and runs the geometry rules on the union of the bodies, as for any part; material a rule adds goes to the first colour, material it removes is gone from every colour. The 3MF holds one object with a part per colour, each with its filament number (Bambu Studio's own layout for a part painted by parts), and the print manifest lists the filaments. The report has a `Colours` line, a warning past the AMS's 4 slots and when plastics are mixed. A part in colours gets no role map. Mesh parts, parts in pieces and kits are single colour for now.
+Filament numbers follow the order of `COLOURS`. Each spot of the part has one colour: bodies that overlap fail the build, so cut an inlay out of the body it sits in. The build checks, exports and runs the geometry rules on the union of the bodies, as for any part; material a rule adds goes to the first colour, material it removes is gone from every colour. The 3MF holds one object with a part per colour, each with its filament number (Bambu Studio's own layout for a part painted by parts), and the print manifest lists the filaments. The report has a `Colours` line, a warning past the AMS's 4 slots and when plastics are mixed. A part in colours gets no role map. A kit or a list of copies (`cad.py names`) takes parts in colours too, all with the same `COLOURS`; a part in one colour beside them prints in filament 1. Mesh parts and parts in pieces are single colour for now.
+
+## Lettering fonts
+
+`cadlib.text.label(text, height_mm)` uses DejaVu Sans Bold (it comes with matplotlib, has the Ukrainian letters and gives a closed mesh on Windows and Linux alike). Any other font, a `.ttf` or `.otf` from Google Fonts and the like, is dropped into a folder and named: `label(text, height_mm, font="Comfortaa")` finds it by its file name or family name (a family's Bold first).
+
+- `fonts/`: fonts whose licence lets anyone share them (SIL Open Font License, which most of Google Fonts use, Apache, Ubuntu Font Licence), with their licence file. Committed, so a build on the server has them.
+- `fonts/local/`: every other font. Gitignored: it stays on this PC and in its backup, and a build on the server does not find it.
+
+`uv run cad.py fonts` lists them with their licence and whether they have the Ukrainian letters, and warns (exit 1) about a font in `fonts/` whose licence is not open; a test fails on one too. Keep the font in a parameter (`FONT = "Comfortaa"`, passed to `label(..., font=FONT)`) so `--set FONT=...` or a `FONT` column in a `cad.py names` list can change it. The workshop never downloads a font itself.
+
+## Personalised items
+
+Name tags, keychains, door signs: the same part with a different text on each copy. The model keeps the text in an UPPER_CASE parameter (and may name it in `TEXT_PARAM = "NAME"`), and
+
+```
+uv run cad.py names parts/name-tag orders/2026-12-09-class/files/names.txt --param NAME
+```
+
+builds every value as a copy with that text, checks each as a kit part (a name too long for the tag fails the model's `_validate` and is named), lays all copies out on as few plates as fit and writes one `out/<NAME>-names.3mf`, a PNG of the plates and one print manifest: one bambu-mcp job, one slice. The list is a `.txt` file (one value per line, `#` lines and blank lines skipped, commas kept), a `.csv` file whose header names the parameters (`NAME,YEAR`, a row per copy) or values separated by commas on the command line. Values always go in as text. Cyrillic stays as it is: the lettering font has Ukrainian and Russian letters, the 3MF objects are named by the values, and a character the font lacks fails before anything is built. The same value twice gives two copies (`Аня`, `Аня#2`). A model in colours gives each copy a part per filament. The letters are checked against the font the copy uses: its `FONT` column, else `--set FONT=...`, else the model's `FONT`. `--set` changes the other parameters for every copy. A copy that fails its checks leaves no manifest.
 
 ## Orders
 
