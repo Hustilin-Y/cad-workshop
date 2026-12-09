@@ -310,3 +310,85 @@ def test_kit_checks_a_remix_part_like_build(tmp_path, capsys):
 
     (first / "SOURCE.md").write_text(f"SHA-256: `{_sha256(first / 'source' / 'orig.stl')}`\n", encoding="utf-8")
     assert main(["kit", str(first)]) == 0
+
+
+COLOUR_PART = '''
+from build123d import Align, Box, Pos
+
+NAME = "tag"
+COLOURS = {"base": "#FFFFFF", "text": {"color": "#000000", "name": "black"}}
+
+
+def build(p):
+    low = (Align.MIN, Align.MIN, Align.MIN)
+    plate = Box(40, 20, 3, align=low)
+    mark = Pos(10, 5, 2) * Box(20, 10, 1, align=low)
+    return {"base": plate - mark, "text": mark}
+'''
+
+
+def test_kit_takes_a_part_in_colours(tmp_path):
+    folder = tmp_path / "tag"
+    folder.mkdir()
+    (folder / "model.py").write_text(COLOUR_PART, encoding="utf-8")
+    _kit_part(tmp_path, "plain", 20)
+    (folder / "kit.py").write_text("KITS = {'demo': [[('.', 2), ('../plain', 1)]]}\n", encoding="utf-8")
+    assert main(["kit", str(folder)]) == 0
+    with zipfile.ZipFile(folder / "out" / "demo.3mf") as z:
+        model = z.read("3D/3dmodel.model").decode()
+        config = z.read("Metadata/model_settings.config").decode()
+    assert len(re.findall(r"<components>", model)) == 2                 # each copy one object of colour parts
+    assert re.findall(r'<part id="\d+" subtype="normal_part"><metadata key="name" value="(\w+)"/>', config).count("text") == 2
+    assert config.count('key="extruder" value="2"') == 2
+    manifest = _kit_manifest(folder)
+    assert [f["color"] for f in manifest["filaments"]] == ["#FFFFFF", "#000000"]
+    assert manifest["plates"][0]["filaments"] == [1, 2]
+    tag = next(o for o in manifest["plates"][0]["objects"] if o["name"] == "tag#1")
+    assert tag["volume_mm3"] == pytest.approx(40 * 20 * 3, rel=0.02)    # the union's, less the bed chamfer
+
+
+def test_kit_parts_in_different_colours_are_refused(tmp_path, capsys):
+    for name, colour in (("a", "#FFFFFF"), ("b", "#FF0000")):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "model.py").write_text(COLOUR_PART.replace('"#FFFFFF"', f'"{colour}"').replace('"tag"', f'"{name}"'),
+                                         encoding="utf-8")
+    (tmp_path / "a" / "kit.py").write_text("KITS = {'demo': [[('.', 1), ('../b', 1)]]}\n", encoding="utf-8")
+    assert main(["kit", str(tmp_path / "a")]) == 2
+    assert "different COLOURS" in capsys.readouterr().out
+
+
+def test_turned_coloured_object_keeps_its_colours_together():
+    import numpy as np
+
+    from cad import _turned
+    from cadlib import colours
+
+    base = trimesh.creation.box((10, 30, 2))
+    mark = trimesh.creation.box((4, 10, 1))
+    mark.apply_translation((0, 8, 1.5))
+    turned = _turned(colours.combined([("base", base, 1), ("text", mark, 2)], base), "x")
+    assert turned.extents[0] > turned.extents[1]
+    parts = colours.split(turned)
+    assert [(k, f) for k, _, f in parts] == [("base", 1), ("text", 2)]
+    lo = np.min([m.bounds[0] for _, m, _ in parts], axis=0)
+    hi = np.max([m.bounds[1] for _, m, _ in parts], axis=0)
+    assert np.allclose(lo, turned.bounds[0]) and np.allclose(hi, turned.bounds[1])
+    assert parts[1][1].bounds[0][0] < -2                                   # the mark turned with the base: now along -x
+
+
+def test_plates_3mf_writes_a_coloured_object_as_parts(tmp_path):
+    from cadlib import colours
+
+    base = trimesh.creation.box((20, 10, 2))
+    mark = trimesh.creation.box((6, 4, 1))
+    mark.apply_translation((0, 0, 1.5))
+    path = tmp_path / "set.3mf"
+    write_plates_3mf([[("Аня", colours.combined([("base", base, 1), ("text", mark, 2)], base))]], path, BED, 5)
+    with zipfile.ZipFile(path) as z:
+        model = z.read("3D/3dmodel.model").decode()
+        config = z.read("Metadata/model_settings.config").decode()
+    assert re.findall(r'<object id="(\d+)" name="([^"]+)"', model) == [("1", "Аня base"), ("2", "Аня text"), ("3", "Аня")]
+    assert '<component objectid="1"/><component objectid="2"/>' in model
+    assert re.findall(r'<item objectid="(\d+)"', model) == ["3"]
+    assert re.findall(r'key="extruder" value="(\d)"', config) == ["1", "1", "2"]

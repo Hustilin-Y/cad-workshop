@@ -25,3 +25,10 @@ tests/_tmp/
 # customer orders (briefs, contacts, photos, sizes): customer data never reaches the repository,
 # not even an example order. They are backed up by the separate workshop-backup tool.
 orders/
+
+# lettering fonts whose licence does not let anyone share them stay on this PC (fonts/README.md);
+# open ones (OFL, Apache) go in fonts/ and are committed
+fonts/local/
+
+# font copies at a Latin-only path for OCCT (cadlib.text), when the temp folder has other letters
+.cache/

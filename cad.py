@@ -105,6 +105,19 @@ def _parser() -> argparse.ArgumentParser:
     profile_flags(p)
     p.set_defaults(func=cmd_kit)
 
+    p = sub.add_parser("names", help="one model, a list of texts: a copy per value in one 3MF and one manifest")
+    p.add_argument("path", type=Path, help="the part folder")
+    p.add_argument("list", help="a .txt file (one value per line), a .csv file (a header of parameters) "
+                                "or values separated by commas")
+    p.add_argument("--param", metavar="NAME", help="the model parameter that takes the text "
+                                                   "(default: the model's TEXT_PARAM)")
+    profile_flags(p)
+    set_flag(p)
+    p.set_defaults(func=cmd_names)
+
+    p = sub.add_parser("fonts", help="the lettering fonts in fonts/ and fonts/local/: family, style, licence, Ukrainian letters")
+    p.set_defaults(func=cmd_fonts)
+
     p = sub.add_parser("assembly", help="the parts of a set put together as in use: a PNG and a 3D preview (from <folder>/kit.py ASSEMBLY)")
     p.add_argument("path", type=Path, help="the folder with kit.py")
     profile_flags(p)
@@ -928,9 +941,28 @@ def _overrides(args) -> dict[str, str]:
     return overrides
 
 
-def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path, overrides) -> None:
+def _kit_filaments(plate_parts) -> list | None:
+    """The filaments of a kit or list with parts in colours: theirs, which must agree (one COLOURS);
+    None when every part is one colour (each prints in filament 1)."""
+    found = None
+    for used in plate_parts:
+        for info in used:
+            mine = info.get("filaments")
+            if mine is None:
+                continue
+            if found is None:
+                found = mine
+            elif [f.manifest() for f in mine] != [f.manifest() for f in found]:
+                raise ValueError(f"parts in colours with different COLOURS ({info['folder']}): give them the same filaments")
+    return found
+
+
+def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path, overrides,
+                           filaments=None) -> None:
     """The manifest of a 3MF with several plates (a kit, a part in pieces): per plate its objects,
-    checks, hints and weight."""
+    checks, hints and weight. `filaments`: a kit with parts in colours (`_kit_filaments`): the
+    manifest lists them and each plate the indexes its objects use (a part in one colour uses 1)."""
+    from cadlib.colours import split
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, merge_checks, plate_hints, write_manifest
     from cadlib.rules import merge_applied
@@ -944,14 +976,21 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
                 {
                     "name": oname,
                     "bbox_mm": [round(float(v), 3) for v in mesh.extents],
-                    "volume_mm3": round(float(mesh.volume), 3),
+                    "volume_mm3": round(float(mesh.metadata.get("volume_mm3", mesh.volume)), 3),
                 }
                 for oname, mesh in plate
             ],
             "checks": merge_checks([checks_summary(i["report"]) for i in used], "max"),
             "hints": hints,
-            "estimate": {"grams": round(sum(estimate(m, profile).printed_g for _, m in plate), 1)},
+            "estimate": {"grams": round(sum(estimate(m.metadata.get("union", m), profile).printed_g
+                                            for _, m in plate), 1)},
         }
+        if filaments:
+            used_indexes = set()
+            for _, mesh in plate:
+                parts = split(mesh)
+                used_indexes |= {f for _, _, f in parts} if parts else {1}
+            entry["filaments"] = sorted(used_indexes)
         if conflicts:
             entry["hint_conflicts"] = conflicts
         manifest_plates.append(entry)
@@ -970,6 +1009,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
         original_sha256=None,
         layer_locked=[r for used in plate_parts for i in used for r in i.get("locks", [])],
         rules=merge_applied([i.get("rules", {}) for used in plate_parts for i in used]),   # per object on the plates
+        filaments=[f.manifest() for f in filaments] if filaments else None,
     )
     write_manifest(manifest, path.parent / f"{name}.print.json")
 
@@ -1545,6 +1585,103 @@ def cmd_mesh_preview(args) -> int:
     return 0
 
 
+def _build_kit_part(path: Path, module, profile, label: str | None = None) -> dict:
+    """One part of a kit or of a list (cad.py names) built, checked and turned as printed.
+
+    Its checks run on the mesh as designed with its PRINT_DOWN (check_mesh turns it itself). A part
+    in colours (cadlib.colours) is checked and ruled as the union of its bodies, and its mesh is the
+    colour parts in one (`colours.combined`), so turning it in plan turns every colour."""
+    import trimesh
+
+    from cadlib import dfa
+    from cadlib.checks import check_mesh
+    from cadlib.export import shape_to_mesh
+    from cadlib.manifest import validate_hints
+    from cadlib.orient import print_ready
+
+    where = f"{label or _rel(path)}: "
+    try:
+        hints = validate_hints(getattr(module, "PRINT_HINTS", None), profile)
+    except ValueError as e:
+        raise UserError(f"{where}{e}") from e
+    service = _service(module, where)
+    declared = _loads(module, where)
+    rules_off = _rules_off(module, where)
+    source, source_hash = _source(module, path, where)
+    try:
+        reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), where)
+        told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), where)
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    from cadlib import roles, rules
+    from cadlib.layers import drain_locks
+    from cadlib.style.log import drain
+
+    drain()
+    drain_locks()
+    roles.drain()
+    rules.drain_bridges()
+    result = run_model(module, profile)
+    locks = drain_locks()
+    marks = roles.drain()   # a kit gets no role map: its parts' marks serve the rules only
+    bridges = rules.drain_bridges()
+    down = _print_down(getattr(module, "PRINT_DOWN", None), f"{where}PRINT_DOWN")
+    if isinstance(result, list):
+        raise UserError(f"{where}a part in pieces cannot go into a kit: list its pieces as parts")
+    filaments = bodies = None
+    if isinstance(result, dict):
+        from cadlib import colours
+
+        try:
+            filaments = colours.parse(getattr(module, "COLOURS", None), list(result), profile.material)
+        except ValueError as e:
+            raise UserError(f"{where}{e}") from e
+        bodies = [result[f.key] for f in filaments]
+        shared = colours.overlaps(filaments, bodies)
+        if shared:
+            raise UserError(f"{where}colour bodies overlap ({', '.join(shared)})")
+        result = colours.union(bodies)
+    result, rule_lines, rules_delta, applied = _apply_rules(result, marks, profile, down, rules_off, bridges)
+    del marks
+    mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
+    report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
+    _add_notes(report, drain())
+    for line in rule_lines:
+        report.add("Rules", "info", line)
+    _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash,
+                 rules_delta)
+    _add_layer_lock(report, locks, profile)
+    if filaments is not None:
+        from cadlib import colours
+
+        report.add("Colours", "info", colours.report_line(filaments), id="colours",
+                   data={"filaments": [f.manifest() for f in filaments]})
+        for note in colours.notes(filaments, profile.material):
+            report.add("Colours", "warn", note)
+        parts = []
+        for f, body in zip(filaments, colours.split_after_rules(result, bodies)):
+            part_mesh = shape_to_mesh(body) if body is not None else None
+            if part_mesh is None or part_mesh.is_empty or not part_mesh.is_watertight:
+                report.add("Colours", "fail", f"colour {f.key}: its body is empty or not closed after the cut "
+                           "to the union", id="colour_mesh")
+                break
+            parts.append((f.key, part_mesh, f.index))
+        else:
+            mesh = colours.combined(parts, mesh)
+    return {
+        "name": getattr(module, "NAME", path.name),
+        "folder": _rel(path),
+        "mesh": print_ready(mesh, down) if down else mesh,
+        "hints": hints,
+        "report": report,
+        "locks": locks,
+        "rules": applied,
+        "reasons": reasons,
+        "distinct_by": told,
+        "filaments": filaments,
+    }
+
+
 def _turned(mesh, along: str):
     """The mesh turned about Z by 90 degrees when that puts its long side along `along` ("x" or "y").
     Turning in plan keeps the print orientation: the side on the bed stays on the bed."""
@@ -1588,6 +1725,177 @@ def _split_to_fit(objects, used, bed_xy, margin, kit_name, before):
         groups.append(([obj], [info]))
     print(f"  {kit_name}: plate {before + 1} doesn't fit the bed: split into {len(groups)} plates")
     return groups
+
+
+def _given(args, name: str):
+    """The value --set gives `name`, as the model would get it, or None."""
+    for item in getattr(args, "set", None) or []:
+        key, sep, raw = item.partition("=")
+        if sep and key.strip() == name:
+            try:
+                return ast.literal_eval(raw.strip())
+            except (ValueError, SyntaxError):
+                return raw.strip()
+    return None
+
+
+def _plates_preview(name: str, plates, layouts, path: Path, out_dir: Path, bed_xy) -> None:
+    """Prints the plates of a written 3MF and draws them as placed: `<name>.png` and the Mini App's
+    3D preview `<name>.preview.bin` (a kit, a list of copies)."""
+    import trimesh
+
+    from cadlib.export import plate_origin
+    from cadlib.preview import render_preview
+
+    placed = []
+    placed_plates = []  # the plate number (1..) of each placed mesh, for the 3D preview
+    for n, (plate, centres) in enumerate(zip(plates, layouts)):
+        ox, oy = plate_origin(n, len(plates), bed_xy)
+        print(f"  plate {n + 1}: {', '.join(oname for oname, _ in plate)}")
+        for (_, mesh), (cx, cy) in zip(plate, centres):
+            m = mesh.copy()
+            lo, hi = m.bounds
+            m.apply_translation((ox + cx - (lo[0] + hi[0]) / 2, oy + cy - (lo[1] + hi[1]) / 2, -lo[2]))
+            placed.append(m)
+            placed_plates.append(n + 1)
+    print(f"  3MF  {_rel(path)}  {path.stat().st_size / 1024:.0f} KB")
+    png = render_preview(trimesh.util.concatenate(placed), out_dir / f"{name}.png", f"{name}: the plates as in the 3MF")
+    print(f"  PNG  {_rel(png)}")
+    _write_web_preview([(m, None, n) for m, n in zip(placed, placed_plates)], out_dir / f"{name}.preview.bin")
+
+
+def cmd_names(args) -> int:
+    """One model, a list of texts (cadlib.names): each value built as a copy of the part with that
+    text in its parameter, checked as a kit part, all copies laid out on as few plates as fit, one
+    3MF `out/<NAME>-names.3mf` and one print manifest. A copy that fails its checks or does not
+    build is named and no manifest is written."""
+    import contextlib
+    import io
+
+    from cadlib import names
+    from cadlib.export import write_plates_3mf
+    from cadlib.manifest import remove_stale
+
+    t0 = time.perf_counter()
+    folder = args.path.resolve()
+    module = load_model(folder)
+    param = args.param or getattr(module, "TEXT_PARAM", None)
+    try:
+        rows = names.read_list(args.list, param, Path.cwd())
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    for key in rows[0]:
+        if not key.isupper() or not hasattr(module, key):
+            raise UserError(f"the model has no parameter {key!r} (an UPPER_CASE name at the top of model.py)")
+    # An empty FONT cell keeps the font --set or the model gives: it is not an override to "".
+    rows = [{k: v for k, v in row.items() if k != "FONT" or v} for row in rows]
+    for row in rows:   # the font a copy uses: its FONT column, else --set FONT, else the model's FONT (cadlib.text)
+        font = row.get("FONT") or _given(args, "FONT") or getattr(module, "FONT", None)
+        for key, value in row.items():
+            if key == "FONT":
+                continue
+            try:
+                missing = names.missing_glyphs(value, font)
+            except ValueError as e:
+                raise UserError(str(e)) from e
+            if missing:
+                raise UserError(f"{value!r}: the font {font or 'DejaVu Sans Bold'} has no {' '.join(missing)}")
+    profile = _profile(args)
+    bed_xy = profile.build_volume_mm[:2]
+    base = getattr(module, "NAME", folder.name)
+    list_name = f"{base}-names"
+    out_dir = folder / "out"
+    out_dir.mkdir(exist_ok=True)
+    remove_stale(out_dir / f"{list_name}.print.json")
+    given = list(getattr(args, "set", None) or [])
+    apply_overrides(module, given)()   # a bad --set fails here, once, before any copy
+    labels = names.object_names(rows)
+    objects, used, failures = [], [], []
+    print(f"== {list_name}: {len(rows)} copies of {_rel(folder)} ({profile.printer}, {profile.material})")
+    for label, row in zip(labels, rows):
+        # --set and the copy's values in one call: a value --set gives is never recomputed from the text
+        restore = None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):   # the "set NAME = ..." lines per copy
+                restore = apply_overrides(module, given + [f"{k}={v!r}" for k, v in row.items()])
+            info = _build_kit_part(folder, module, profile, label=label)
+        except Exception as e:   # one copy's value tripping the model fails that copy, not the list
+            print(f"  {label}: FAIL {e if isinstance(e, UserError) else f'{type(e).__name__}: {e}'}")
+            failures.append(label)
+            continue
+        finally:
+            if restore is not None:
+                restore()
+        failed = [c for c in info["report"].checks if c.level == "fail"]
+        if failed:
+            print(f"  {label}: FAIL " + "; ".join(f"{c.name}: {c.message}" for c in failed))
+            failures.append(label)
+        else:
+            warned = [c for c in info["report"].checks if c.level == "warn"]
+            print(f"  {label}: ok" + (f", {len(warned)} warnings ({', '.join(sorted({c.name for c in warned}))})"
+                                      if warned else ""))
+        objects.append((label, info["mesh"]))
+        used.append(info)
+    if not objects:
+        print(f"NAMES FAILED ({time.perf_counter() - t0:.1f} s): no copy built")
+        return 1
+    plates, plate_parts = [], []
+    for group_objects, group_used in _split_to_fit(objects, used, bed_xy, profile.bed_margin_mm, list_name, 0):
+        plates.append(group_objects)
+        plate_parts.append(group_used)
+    path = out_dir / f"{list_name}.3mf"
+    try:
+        layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm)
+    except ValueError as e:
+        raise UserError(f"{list_name}: {e}") from e
+    from cadlib.estimate import estimate
+
+    grams = sum(estimate(m.metadata.get("union", m), profile).printed_g for _, m in objects)
+    print(f"  {len(objects)} copies on {len(plates)} plate{'s' if len(plates) != 1 else ''}, "
+          f"≈ {grams:.0f} g of {profile.material}")
+    _plates_preview(list_name, plates, layouts, path, out_dir, bed_xy)
+    elapsed = time.perf_counter() - t0
+    if failures:
+        print(f"NAMES FAILED ({elapsed:.1f} s): no manifest, {', '.join(failures)} "
+              f"{'fails its' if len(failures) == 1 else 'fail their'} checks (cad.py build {_rel(folder)} "
+              f"--set {param or 'PARAM'}=...)")
+        return 1
+    try:
+        filaments = _kit_filaments(plate_parts)
+    except ValueError as e:
+        raise UserError(f"{list_name}: {e}") from e
+    _write_plates_manifest(list_name, path, plates, plate_parts, profile, Path(module.__file__), _overrides(args),
+                           filaments=filaments)
+    print(f"  JSON {_rel(out_dir / f'{list_name}.print.json')}")
+    print(f"  {NO_ROLE_MAP}: a list of copies")
+    print(f"Done in {elapsed:.1f} s.")
+    return 0
+
+
+def cmd_fonts(args) -> int:
+    """Lists the fonts `cadlib.text.label(..., font=)` can use, and warns about a font in fonts/
+    (committed, public) whose licence is not an open one: it belongs in fonts/local/."""
+    from cadlib import text
+
+    try:
+        fonts = text.list_fonts()
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    print("default: DejaVu Sans Bold (matplotlib), Ukrainian: yes")
+    if not fonts:
+        print("no fonts in fonts/ or fonts/local/: put a .ttf or .otf there (README, Lettering fonts)")
+        return 0
+    bad = []
+    for f in fonts:
+        where = "fonts/local" if f.local else "fonts"
+        licence = f.licence.splitlines()[0][:70] if f.licence else "no licence in the file"
+        mark = ""
+        if not f.local and not f.open:
+            mark = "  WARN: not an open licence, move it to fonts/local/"
+            bad.append(f.path.name)
+        print(f"{where:11} {f.path.name:34} {f.family} {f.style}, Ukrainian: {'yes' if f.ukrainian else 'no'}, "
+              f"{licence}{mark}")
+    return 1 if bad else 0
 
 
 def cmd_assembly(args) -> int:
@@ -1635,13 +1943,8 @@ def cmd_kit(args) -> int:
 
     Each part gets the same checks as `build` (mesh, environment, loads, a remix's original and its
     EXPECTED_VOLUME_DELTA); only the re-check of the written 3MF and FEA are build-only."""
-    import trimesh
-
-    from cadlib.checks import check_mesh
-    from cadlib.export import plate_origin, shape_to_mesh, write_plates_3mf
-    from cadlib.manifest import remove_stale, validate_hints
-    from cadlib.orient import print_ready
-    from cadlib.preview import render_preview
+    from cadlib.export import write_plates_3mf
+    from cadlib.manifest import remove_stale
 
     t0 = time.perf_counter()
     folder = args.path.resolve()
@@ -1670,61 +1973,10 @@ def cmd_kit(args) -> int:
     built: dict[Path, dict] = {}
 
     def part(rel: str) -> dict:
-        """A part folder (relative to the kit's folder) built and turned as printed; each built once.
-
-        Its checks run on the mesh as designed with its PRINT_DOWN (check_mesh turns it itself)."""
+        """A part folder (relative to the kit's folder) built and turned as printed; each built once."""
         path = (folder / rel).resolve()
         if path not in built:
-            module = load_model(path)
-            try:
-                hints = validate_hints(getattr(module, "PRINT_HINTS", None), profile)
-            except ValueError as e:
-                raise UserError(f"{_rel(path)}: {e}") from e
-            service = _service(module, f"{_rel(path)}: ")
-            declared = _loads(module, f"{_rel(path)}: ")
-            rules_off = _rules_off(module, f"{_rel(path)}: ")
-            source, source_hash = _source(module, path, f"{_rel(path)}: ")
-            try:
-                reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), f"{_rel(path)}: ")
-                told = dfa.distinct_by(getattr(module, "DISTINCT_BY", None), f"{_rel(path)}: ")
-            except ValueError as e:
-                raise UserError(str(e)) from e
-            from cadlib import roles, rules
-            from cadlib.layers import drain_locks
-            from cadlib.style.log import drain
-
-            drain()
-            drain_locks()
-            roles.drain()
-            rules.drain_bridges()
-            result = run_model(module, profile)
-            locks = drain_locks()
-            marks = roles.drain()   # a kit gets no role map: its parts' marks serve the rules only
-            bridges = rules.drain_bridges()
-            down = _print_down(getattr(module, "PRINT_DOWN", None), f"{_rel(path)}: PRINT_DOWN")
-            if isinstance(result, list):
-                raise UserError(f"{_rel(path)}: a part in pieces cannot go into a kit: list its pieces as parts")
-            result, rule_lines, rules_delta, applied = _apply_rules(result, marks, profile, down, rules_off, bridges)
-            del marks
-            mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
-            report = check_mesh(mesh, profile, int(getattr(module, "EXPECTED_BODIES", 1)), down)
-            _add_notes(report, drain())
-            for line in rule_lines:
-                report.add("Rules", "info", line)
-            _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash,
-                         rules_delta)
-            _add_layer_lock(report, locks, profile)
-            built[path] = {
-                "name": getattr(module, "NAME", path.name),
-                "folder": _rel(path),
-                "mesh": print_ready(mesh, down) if down else mesh,
-                "hints": hints,
-                "report": report,
-                "locks": locks,
-                "rules": applied,
-                "reasons": reasons,
-                "distinct_by": told,
-            }
+            built[path] = _build_kit_part(path, load_model(path), profile)
         return built[path]
 
     for kit_name, plate_list in kits.items():
@@ -1754,22 +2006,7 @@ def cmd_kit(args) -> int:
         except ValueError as e:
             raise UserError(f"{kit_name}: {e}") from e
         print(f"== {kit_name}: {len(plates)} plates, {sum(map(len, plates))} parts ({profile.printer}, {profile.material})")
-        placed = []
-        placed_plates = []  # the plate number (1..) of each placed mesh, for the 3D preview
-        for n, (plate, centres) in enumerate(zip(plates, layouts)):
-            ox, oy = plate_origin(n, len(plates), bed_xy)
-            print(f"  plate {n + 1}: {', '.join(name for name, _ in plate)}")
-            for (_, mesh), (cx, cy) in zip(plate, centres):
-                m = mesh.copy()
-                lo, hi = m.bounds
-                m.apply_translation((ox + cx - (lo[0] + hi[0]) / 2, oy + cy - (lo[1] + hi[1]) / 2, -lo[2]))
-                placed.append(m)
-                placed_plates.append(n + 1)
-        print(f"  3MF  {_rel(path)}  {path.stat().st_size / 1024:.0f} KB")
-        png = render_preview(trimesh.util.concatenate(placed), out_dir / f"{kit_name}.png",
-                             f"{kit_name}: the plates as in the 3MF")
-        print(f"  PNG  {_rel(png)}")
-        _write_web_preview([(m, None, n) for m, n in zip(placed, placed_plates)], out_dir / f"{kit_name}.preview.bin")
+        _plates_preview(kit_name, plates, layouts, path, out_dir, bed_xy)
         by_folder = {i["folder"]: i for i in built.values()}
         dfa_report = dfa.summary([
             dfa.KitPart(f, by_folder[f]["name"], c, by_folder[f]["mesh"], by_folder[f]["reasons"], by_folder[f]["distinct_by"])
@@ -1782,7 +2019,11 @@ def cmd_kit(args) -> int:
             print(f"  no manifest: {', '.join(failed)} {verb} checks")
             failures.append(f"{kit_name}: {', '.join(failed)} {verb} checks (see cad.py build <part>)")
             continue
-        _write_plates_manifest(kit_name, path, plates, plate_parts, profile, kit_file, {})
+        try:
+            filaments = _kit_filaments(plate_parts)
+        except ValueError as e:
+            raise UserError(f"{kit_name}: {e}") from e
+        _write_plates_manifest(kit_name, path, plates, plate_parts, profile, kit_file, {}, filaments=filaments)
         print(f"  JSON {_rel(manifest_path)}")
         print(f"  {NO_ROLE_MAP}: a kit")
     elapsed = time.perf_counter() - t0
