@@ -1,8 +1,8 @@
 # Temperature tower
 
 `temp-tower`: one 10 mm block per nozzle temperature on a 1 mm base, hottest at the bottom, about
-45 × 12 × 71 mm and 16 g for the default 7 blocks. Each block has its temperature on the front, a
-45° overhang on the left, a 30° overhang (from horizontal) on the right and an 8 mm bridge over a
+55 × 17 × 71 mm for the default 7 blocks. Each block has its temperature on the front, a
+45° overhang on the left, a 30° overhang (from horizontal) on the right and an 18 mm bridge over a
 slot through the tower. Our own drawing from the usual facts of temperature towers.
 
 Build: `uv run cad.py build calibration/temp-tower --print-ready --set START_C=250 --set STEP_C=5 --set BLOCKS=7`
@@ -37,3 +37,6 @@ Pick the middle of the range of good blocks, not its edge, and tell me the value
 ## History
 
 - 2026-12-05: first version (filament knowledge base, stage 5).
+- 2026-12-09: bridge 8 → 18 mm, depth 10 → 15 mm (owner: the result should read more clearly). An 8 mm
+  bridge held at every temperature and its gap hid thin strings; the 10 mm deep tower swayed at the top.
+  The bridge is no longer held to `max_bridge_mm`: its sag is what the test shows.
