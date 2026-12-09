@@ -24,6 +24,7 @@ import hashlib
 import io
 import importlib.util
 import json
+import math
 import re
 import shutil
 import stat
@@ -183,6 +184,11 @@ def _parser() -> argparse.ArgumentParser:
     oap.add_argument("id", help="the order's folder name under orders/")
     oap.add_argument("--words", default="", help="the customer's yes in their words, kept in the brief")
     oap.set_defaults(func=cmd_order_approve)
+    oq = order_sub.add_parser("quote", help="the order's price from printer.toml [pricing]: design level, print cost "
+                                            "with a margin, hardware, finishing, minimum, rush; written to quote_uah")
+    oq.add_argument("id", help="the order's folder name under orders/")
+    oq.add_argument("--dry-run", action="store_true", help="print the breakdown, write nothing")
+    oq.set_defaults(func=cmd_order_quote)
 
     p = sub.add_parser("inspect", help="a summary of a file")
     p.add_argument("file", type=Path)
@@ -509,6 +515,83 @@ def _part_mesh(module, profile):
     return result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
 
 
+def _order_part(part: str, profile):
+    """(module, mesh) of one of an order's parts, built quietly; a UserError naming the part otherwise."""
+    path = ROOT / part
+    if not (path / "model.py").is_file():
+        raise UserError(f"part {part}: no folder or no model.py (kits and remixes are not covered yet)")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            module = load_model(path)
+            return module, _part_mesh(module, profile)
+    except UserError as e:
+        raise UserError(f"part {part}: {e}") from e
+    except Exception as e:
+        raise UserError(f"part {part}: the model did not build: {type(e).__name__}: {e}") from e
+
+
+def cmd_order_quote(args) -> int:
+    from cadlib import orders, pricing
+    from cadlib.config import load_profile, material_names, printer_data
+    from cadlib.estimate import estimate
+
+    folder, text = _order_brief(args.id)
+    try:
+        meta = orders.front_matter(text)
+        rules = pricing.load_pricing(printer_data().get("pricing", {}))
+    except ValueError as e:
+        raise UserError(str(e)) from e
+    level = str(meta.get("design_level") or "").strip()
+    if not level:
+        raise UserError(f"{orders.BRIEF}: design_level is empty: one of {', '.join(rules.levels)}")
+    quantity = orders.whole_over_zero(meta.get("quantity", 1))
+    if quantity is None:
+        raise UserError(f"{orders.BRIEF}: quantity must be a whole number over 0")
+    sums = {}
+    for key in ("print_cost_uah", "hardware_uah", "finishing_uah"):
+        value = meta.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise UserError(f"{orders.BRIEF}: {key} must be a number of UAH, 0 or more")
+        sums[key] = float(value)
+    rush = meta.get("rush", False)
+    if not isinstance(rush, bool):
+        raise UserError(f"{orders.BRIEF}: rush must be true or false")
+
+    firm = sums["print_cost_uah"] > 0
+    grams_note = ""
+    if firm:
+        print_cost = sums["print_cost_uah"]
+    else:
+        parts = _order_parts(meta)
+        material = str(meta.get("material") or "").strip()
+        known = {m.lower(): m for m in material_names()}
+        profile = load_profile(material=known[material.lower()]) if material.lower() in known else load_profile()
+        grams = sum(estimate(_order_part(part, profile)[1], profile).printed_g for part in parts) * quantity
+        print_cost = grams * rules.preliminary_uah_per_g
+        grams_note = (f" ({grams:.0f} g of {profile.material} for {quantity} copies, "
+                      f"{rules.preliminary_uah_per_g:g} UAH/g)" if parts else " (no parts yet: print not counted)")
+    try:
+        q = pricing.quote(rules, level, print_cost, firm, sums["hardware_uah"], sums["finishing_uah"], rush)
+    except ValueError as e:
+        raise UserError(f"{orders.BRIEF}: {e}") from e
+
+    print(f"== {folder.name}: {'firm' if firm else 'preliminary'} quote")
+    for label, uah in q.lines:
+        note = grams_note if label.startswith("print") else ""
+        print(f"  {label:<44} {uah:>9.2f} UAH{note}")
+    print(f"  {'total':<44} {q.total:>9d} UAH")
+    if args.dry_run:
+        print("  --dry-run: brief.md not changed")
+        return 0
+    breakdown = ", ".join(f"{label} {uah:.0f}" for label, uah in q.lines)
+    text = orders.set_front(text, "quote_uah", q.total)
+    text = orders.add_line(text, "Quote", f"{_today().isoformat()}: {q.total} UAH, "
+                                          f"{'firm' if firm else 'preliminary'} ({breakdown})")
+    _write_brief(folder, text)
+    print(f"  quote_uah = {q.total} written to {_rel(folder / orders.BRIEF)}")
+    return 0
+
+
 def cmd_order_sheet(args) -> int:
     from cadlib import approval, orders
     from cadlib.config import load_profile
@@ -539,16 +622,7 @@ def cmd_order_sheet(args) -> int:
     meshes, values = [], {}
     for part in parts:
         path = ROOT / part
-        if not (path / "model.py").is_file():
-            raise UserError(f"part {part}: no folder or no model.py (kits and remixes are not covered yet)")
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                module = load_model(path)
-                mesh = _part_mesh(module, profile)
-        except UserError as e:
-            raise UserError(f"part {part}: {e}") from e
-        except Exception as e:
-            raise UserError(f"part {part}: the model did not build: {type(e).__name__}: {e}") from e
+        module, mesh = _order_part(part, profile)
         meshes.append((path.name, mesh))
         # every UPPER_CASE name: one that is not a number gets its own error from approval.rows
         values[path.name] = {k: v for k, v in vars(module).items() if k.isupper()}
