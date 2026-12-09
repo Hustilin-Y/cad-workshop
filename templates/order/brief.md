@@ -10,8 +10,9 @@ deadline = ""           # a date (2026-12-31) once agreed, "" while unknown
 quantity = 1
 material = ""           # PLA, PETG, ABS, ASA, TPU (printer.toml [materials])
 colour = ""
-quote_uah = 0           # the agreed price, always in UAH
-approved_on = ""        # the date of the customer's yes
+quote_uah = 0           # the agreed price for the whole order (all copies), a whole number of UAH
+approved_on = ""        # the date of the customer's yes (written by `cad.py order approve`)
+approved_models = {}    # part -> sha256 of its model.py on the approved sheet (written by `cad.py order approve`)
 parts = []              # part folders, e.g. ["parts/hose-cap"]
 jobs = []               # bambu-mcp job ids
 prints = []             # bambu-mcp print ids
@@ -34,9 +35,11 @@ to them.
 
 All sizes in mm. Fill from the customer's measure sheet and photos; ask again when a value looks off.
 
-| Size | Value, mm | Tool | Who measured | Photo |
-|---|---|---|---|---|
-| | | | | |
+| Size | Value, mm | Parameter | Tool | Who measured | Photo |
+|---|---|---|---|---|---|
+| | | | | | |
+
+Parameter: the model's UPPER_CASE parameter for this size (`ROD_D`, or `hose-cap.ROD_D` when the order has several parts: here a dot means `part.PARAM`, the part's folder name, unlike `--set module.NAME`). `cad.py order sheet` shows its value beside the customer's. Only the first table under this heading is read.
 
 ## Photos
 
@@ -56,8 +59,10 @@ Price in UAH, what it covers (model, prints, test pieces, delivery), the date it
 
 ## Approval
 
-What was shown (preview PNG, assembly, a test print), when, and the customer's yes in their own
-words with the date. No printing for the customer before this is filled in.
+What was shown (the approval sheet from `cad.py order sheet`, an assembly, a test print), when,
+and the customer's yes in their own words with the date. `cad.py order sheet` and
+`cad.py order approve --words "..."` append dated lines here. No printing for the customer before
+this is filled in.
 
 ## Delivery
 
