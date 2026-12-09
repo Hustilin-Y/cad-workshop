@@ -26,9 +26,10 @@ BLOCKS = 7              # number of blocks (temperatures)
 BASE_H = 1.0            # base plate under the tower
 BASE_MARGIN = 1.0       # base plate beyond the tower on each side
 BLOCK_H = 10.0          # one block (one temperature)
-DEPTH = 10.0            # tower depth along Y
+DEPTH = 15.0            # tower depth along Y: deep enough that the top blocks do not sway
 CORE_W = 16.0           # the solid core carrying the label
-BRIDGE_L = 8.0          # the bridge's free span (at most printer.toml max_bridge_mm)
+BRIDGE_L = 18.0         # the bridge's free span and the stringing gap: long enough that the sag differs
+                        # between temperatures (an 8 mm bridge held at every one)
 BRIDGE_T = 1.0          # bridge thickness at the top of each block
 PILLAR_W = 5.0          # the pillar the bridge lands on
 OH_H = 5.0              # height of each overhang wedge, at the top of its block
@@ -40,6 +41,7 @@ LABEL_RELIEF = 0.6      # how far the digits stand out of the front face
 # --- limits --------------------------------------------------------------------------------------
 MIN_C, MAX_C = 150, 320           # the tower's whole range (bambu-mcp clamps to its registry too)
 BLOCKS_RANGE = (2, 12)
+BRIDGE_RANGE = (5.0, 25.0)        # the sag is the test, so the bridge may be longer than max_bridge_mm
 STEP_RANGE = (1, 20)
 
 NAME = "temp-tower"
@@ -74,8 +76,8 @@ def _validate(p) -> None:
     if top < MIN_C:
         raise ValueError(f"the top block would be {top} °C (START_C {start} - (BLOCKS-1) x STEP_C {step}): "
                          f"at least {MIN_C} °C, lower BLOCKS or STEP_C")
-    if BRIDGE_L > p.max_bridge_mm:
-        raise ValueError(f"BRIDGE_L = {BRIDGE_L:g} mm is longer than printer.toml max_bridge_mm ({p.max_bridge_mm:g})")
+    if not BRIDGE_RANGE[0] <= BRIDGE_L <= BRIDGE_RANGE[1]:
+        raise ValueError(f"BRIDGE_L = {BRIDGE_L:g} mm: allowed {BRIDGE_RANGE[0]:g}..{BRIDGE_RANGE[1]:g}")
     if min(PILLAR_W, BRIDGE_T * 2, DEPTH) < p.min_wall_mm:
         raise ValueError(f"PILLAR_W, BRIDGE_T or DEPTH under min_wall ({p.min_wall_mm:g} mm)")
     if BRIDGE_T + OH_H >= BLOCK_H:
