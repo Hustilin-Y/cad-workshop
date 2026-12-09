@@ -10,6 +10,8 @@
   build --all       build every part, remix and the calibration; one line each
   kit <folder>      every part of a set in one 3MF, a plate each, as <folder>/kit.py lists them
   coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend, shaft, snap (calibration/coupons/out/)
+  order new <slug>  open a customer order: orders/<date>-<slug>/ with brief, questions, measure sheet (--customer NAME)
+  order list        every order: id, status, customer, deadline, parts
 """
 
 from __future__ import annotations
@@ -138,6 +140,15 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--print-ready", action="store_true", help="also write the print manifest")
     profile_flags(p)
     p.set_defaults(func=cmd_coupon)
+
+    p = sub.add_parser("order", help="customer orders in orders/ (local only, never committed)")
+    order_sub = p.add_subparsers(dest="action", required=True)
+    on = order_sub.add_parser("new", help="open an order: orders/<yyyy-mm-dd>-<slug>/ from templates/order/")
+    on.add_argument("slug", help="lowercase Latin letters, digits and hyphens, e.g. hose-cap")
+    on.add_argument("--customer", default="", help="the customer's name for brief.md")
+    on.set_defaults(func=cmd_order_new)
+    ol = order_sub.add_parser("list", help="every order: id, status, customer, deadline, parts")
+    ol.set_defaults(func=cmd_order_list)
 
     p = sub.add_parser("inspect", help="a summary of a file")
     p.add_argument("file", type=Path)
@@ -370,6 +381,31 @@ def cmd_new_part(args) -> int:
     _render_template(TEMPLATES / "part_README.md", folder / "README.md", args.name)
     print(f"Created: {_rel(folder)}  (model.py, README.md)")
     print(f"Next: fill in the parameters in model.py and `uv run cad.py build {_rel(folder)}`")
+    return 0
+
+
+def cmd_order_new(args) -> int:
+    from cadlib import orders
+
+    try:
+        folder = orders.create(ROOT / "orders", TEMPLATES / "order", args.slug, args.customer)
+    except orders.OrderError as e:
+        raise UserError(str(e)) from e
+    print(f"Created: {_rel(folder)}  ({orders.BRIEF}, {', '.join(orders.COPIED)}, {'/, '.join(orders.SUBFOLDERS)}/)")
+    print(f"Next: ask the questions in questions.md for the part type, send measure-sheet.md to the customer, "
+          f"and fill in {orders.BRIEF} (customer, contact, need, deadline)")
+    return 0
+
+
+def cmd_order_list(args) -> int:
+    from cadlib import orders
+
+    rows = orders.list_orders(ROOT / "orders")
+    if not rows:
+        print("No orders yet: `uv run cad.py order new <slug>` opens one.")
+        return 0
+    for line in orders.format_table(rows):
+        print(line)
     return 0
 
 

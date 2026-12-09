@@ -38,6 +38,8 @@ The first run after installing can take a few minutes on Windows while Defender 
 | `uv run cad.py orient <folder or file>` | best sides to print on: a table, a PNG of each and the `PRINT_DOWN` line to use |
 | `uv run cad.py coupon <feature>` | a calibration coupon in `calibration/coupons/out/`: `hole`, `press`, `slide`, `magnet` (`--size 5x4,10x3`, default 5x4, 6x2, 10x3), `thread` (`--size M8`), `leak` (walls of 2, 4, 6 perimeters for `watertight_lines`), `bend` (`--series A`, `B` or `C`: five bars for a bucket of water, the plastic's strength as printed), `shaft` (`--size pot-6d`: bores for a real shaft), `snap` (arms bent to a stop at 1 to 4% strain: the plastic's snap-fit strain); `--from/--to/--step` set the range |
 | `uv run cad.py kit <folder>` | a set of parts in one 3MF for Bambu Studio: every part its own object, turned with `PRINT_DOWN` on the bed, a plate each (as `<folder>/kit.py` lists them; parts that don't fit the bed together are first turned in plan (long sides along X, then Y), and only then split onto more plates; the build says which). Each part gets the same checks as `build`, a remix's original and `EXPECTED_VOLUME_DELTA` included; only the 3MF re-check and FEA are build-only. Then a DFA summary: the part count against the parts that say in `SEPARATE_BECAUSE` why they are separate (`moves`, `material`, `assembly`, `print`; the base part, first in `kit.py`, always counts), bought parts from `FASTENERS = {kit: {fastener: count}}` in `kit.py`, a warning on two different parts of nearly the same size and volume unless one says in `DISTINCT_BY` what tells them apart, and a warning on a part under 6 mm long or 2 mm thick (hard to pick up and place) |
+| `uv run cad.py order new <slug>` | open a customer order `orders/<yyyy-mm-dd>-<slug>/` (`--customer NAME`), see [Orders](#orders) |
+| `uv run cad.py order list` | every order: id, status, customer, deadline, parts |
 | `uv run cad.py assembly <folder>` | the parts of a set put together as in use (`ASSEMBLY = {name: [(part folder, (dx, dy, dz)), ...]}` in `<folder>/kit.py`): `out/<name>.assembly.png` and the Mini App's 3D preview, to see how they fit before printing |
 
 Build flags:
@@ -216,6 +218,18 @@ def build(p):
 
 Filament numbers follow the order of `COLOURS`. Each spot of the part has one colour: bodies that overlap fail the build, so cut an inlay out of the body it sits in. The build checks, exports and runs the geometry rules on the union of the bodies, as for any part; material a rule adds goes to the first colour, material it removes is gone from every colour. The 3MF holds one object with a part per colour, each with its filament number (Bambu Studio's own layout for a part painted by parts), and the print manifest lists the filaments. The report has a `Colours` line, a warning past the AMS's 4 slots and when plastics are mixed. A part in colours gets no role map. Mesh parts, parts in pieces and kits are single colour for now.
 
+## Orders
+
+A paid or customer order gets a folder of its own: `uv run cad.py order new hose-cap --customer "Ann"` creates `orders/<yyyy-mm-dd>-hose-cap/` with
+- `brief.md`: a TOML block between `+++` lines (status, customer, contact, deadline, quantity, material, colour, `quote_uah`, `approved_on`, `parts`, bambu-mcp `jobs` and `prints`), then the need, what it mates with, the measurements, photos, revisions, quote, approval, delivery and notes;
+- `questions.md`: what to ask the customer, common questions and a section per part type, plus what we do not print;
+- `measure-sheet.md`: the sheet for the customer (tools, how to measure, photos with a ruler, a table to fill in);
+- empty `photos/` and `files/`.
+
+The questions and the sheet are copied from `templates/order/`, so each order keeps the version it was sent. Status is one of `brief`, `measuring`, `modelling`, `approval`, `printing`, `delivered`, `cancelled`. `uv run cad.py order list` prints a table of every order; a brief whose front matter is missing or broken shows status `?` with the reason, an unknown status is marked `!`.
+
+`orders/` is local only and gitignored: customer data never reaches this repository. It is backed up by the separate workshop-backup tool.
+
 ## Layout
 
 ```
@@ -225,7 +239,8 @@ cadlib/             export, preview, checks, orient, estimate, info, fasteners, 
 parts/<name>/       parts from scratch: model.py, README.md, out/
 remix/<name>/       remixes: source/ (the original), remix.py, SOURCE.md, README.md, out/
 calibration/        tolerance gauge; fit-test/ for fits against metal; opengrid/ test pieces for an openGrid board; coupons/ output of `cad.py coupon`
-templates/          templates for new part / new remix
+templates/          templates for new part / new remix; order/ for `order new`
+orders/             customer orders (local only, gitignored)
 multiclaude/        the add-in for the multiclaude Telegram bot
 tests/              pytest
 ```

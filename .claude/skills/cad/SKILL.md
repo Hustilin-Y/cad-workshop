@@ -18,6 +18,8 @@ Every command runs from the project root as `uv run cad.py ...`.
    - No need to ask about cosmetics (roundings, chamfers): choose them yourself and name them in the report.
 
    If the geometry can't be built without a size, stop and wait for the answer. Never silently substitute a "typical" size.
+
+   A customer or paid order: first `uv run cad.py order new <slug> --customer NAME`, ask from its `questions.md`, send its `measure-sheet.md`, and keep its `brief.md` (status, revisions, approval, job and print ids) up to date.
 2. **Create the folder:** `uv run cad.py new part <name>`. Latin letters with hyphens: `phone-stand`, `hose-clip`.
 3. **Write `model.py`.**
    - Every size is a parameter at the top, commented in mm with where the value came from ("measured", "tolerance").
