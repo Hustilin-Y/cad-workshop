@@ -517,9 +517,11 @@ def _part_mesh(module, profile):
 
 def _order_part(part: str, profile):
     """(module, mesh) of one of an order's parts, built quietly; a UserError naming the part otherwise."""
+    from cadlib import orders
+
     path = ROOT / part
-    if not (path / "model.py").is_file():
-        raise UserError(f"part {part}: no folder or no model.py (kits and remixes are not covered yet)")
+    if orders.entry_file(path) is None:
+        raise UserError(f"part {part}: no folder or no model.py/remix.py (kits are not covered yet)")
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             module = load_model(path)
@@ -532,13 +534,13 @@ def _order_part(part: str, profile):
 
 def _order_hardware(parts: list[str], quantity: int) -> float:
     """The parts' declared HARDWARE for `quantity` copies at hardware.toml prices; refuses a missing price."""
-    from cadlib import hardware
+    from cadlib import hardware, orders
 
     items = []
     for part in parts:
         path = ROOT / part
-        if not (path / "model.py").is_file():
-            raise UserError(f"part {part}: no folder or no model.py (kits and remixes are not covered yet)")
+        if orders.entry_file(path) is None:
+            raise UserError(f"part {part}: no folder or no model.py/remix.py (kits are not covered yet)")
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 module = load_model(path)
@@ -594,7 +596,7 @@ def cmd_order_quote(args) -> int:
         profile = load_profile(material=known[material.lower()]) if material.lower() in known else load_profile()
         grams = sum(estimate(_order_part(part, profile)[1], profile).printed_g for part in parts) * quantity
         print_cost = grams * rules.preliminary_uah_per_g
-        grams_note = (f" ({grams:.0f} g of {profile.material} for {quantity} copies, "
+        grams_note = (f" ({grams:.0f} g of {profile.material} for {quantity} cop{'y' if quantity == 1 else 'ies'}, "
                       f"{rules.preliminary_uah_per_g:g} UAH/g)" if parts else " (no parts yet: print not counted)")
     parts_hardware = _order_hardware(_order_parts(meta), quantity)
     try:
