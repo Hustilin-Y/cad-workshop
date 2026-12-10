@@ -416,3 +416,20 @@ def test_a_result_frozen_under_the_old_key_is_still_found(tmp_path, monkeypatch)
     hit = tp._lookup(entries, path, {}, None, [], [])
     assert hit is not None and hit[0]["quality"] == "full"
     assert set(tp._load_frozen(path)) == {"new"}
+
+
+def test_the_frozen_key_of_a_cad_solid_does_not_depend_on_its_tessellation(monkeypatch):
+    """Windows and Linux tessellate a curved solid to different vertex counts (example-styles gaudi,
+    2672 against 2656 vertices on CI 2026-12-10): a build123d solid is keyed by its B-rep, not a mesh."""
+    from build123d import Cylinder, Pos
+    import cadlib.topology as tp
+    import cadlib.topology.domain as dom
+
+    one = tp._mesh_bytes(Pos(1, 2, 3) * Cylinder(5, 10))
+    assert one != tp._mesh_bytes(Pos(1, 2, 3) * Cylinder(5, 10.01))
+
+    def no_mesh(obj):
+        raise AssertionError("a CAD solid must not be tessellated for its key")
+
+    monkeypatch.setattr(dom, "to_manifold", no_mesh)
+    assert tp._mesh_bytes(Pos(1, 2, 3) * Cylinder(5, 10)) == one

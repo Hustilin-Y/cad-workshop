@@ -100,13 +100,29 @@ def _note(message: str, level: str = "info") -> None:
 
 
 def _mesh_bytes(obj) -> bytes:
-    """The solid's vertices, rounded and sorted. Not its triangles: Windows and Linux mesh a cylinder to
-    the same vertices but join them into other triangles, so a key with them never matched across
-    machines (the PC freezes, the server and CI read)."""
-    from .domain import to_manifold
+    """What the key hashes of one solid, the same on every machine (the PC freezes, the server and CI
+    read). A CAD solid by its B-rep (volume, area, centre of mass, face and edge counts), never a mesh:
+    Windows and Linux tessellate a curved solid to other vertices and join a cylinder's vertices into
+    other triangles. A mesh (Manifold, trimesh) by its vertices, rounded and sorted."""
+    from . import domain
 
-    v = np.round(np.asarray(to_manifold(obj).to_mesh().vert_properties, float)[:, :3], 4) + 0.0  # no -0.0
-    return v[np.lexsort(v.T[::-1])].tobytes()
+    props = _shape_props(obj)
+    if props is not None:
+        return (np.round(np.asarray(props, float), 3) + 0.0).tobytes()  # + 0.0: no -0.0
+    v = np.round(np.asarray(domain.to_manifold(obj).to_mesh().vert_properties, float)[:, :3], 4) + 0.0
+    return v[np.lexsort(v.T[::-1])].tobytes()  # + 0.0: no -0.0
+
+
+def _shape_props(obj) -> list[float] | None:
+    """A build123d shape's exact properties, or None for a mesh."""
+    try:
+        from build123d import CenterOf, Shape
+    except ImportError:  # pragma: no cover
+        return None
+    if not isinstance(obj, Shape):
+        return None
+    c = obj.center(CenterOf.MASS)
+    return [obj.volume, obj.area, c.X, c.Y, c.Z, len(obj.faces()), len(obj.edges())]
 
 
 def _legacy_mesh_bytes(obj) -> bytes:
