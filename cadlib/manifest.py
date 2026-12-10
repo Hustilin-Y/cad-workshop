@@ -227,6 +227,7 @@ def build_manifest(
     rules: dict[str, dict[str, int]] | None = None,
     calibration: dict | None = None,
     filaments: list[dict] | None = None,
+    copies: int = 1,
 ) -> dict:
     """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
     slicing side keeps `profile.layer_mm` when the list is not empty. `roles`: the file name of the
@@ -236,7 +237,8 @@ def build_manifest(
     `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}}` (units: cadlib.rules.UNITS; a kit or a
     part in pieces adds up its objects), so the slice summary can say what the build changed. An
     optional top-level key, left out when no rule changed anything. `calibration`: the block of
-    cadlib.calibration for a calibration print; the key is left out when None.
+    cadlib.calibration for a calibration print; the key is left out when None. `copies`: a part laid
+    out N times on its plate (cadlib.copies), an object per copy; the key is left out for one copy.
 
     ValueError when the manifest breaks one of bambu-mcp's caps (name, plates, objects, lock reasons)."""
     locked = sorted(set(layer_locked or []))
@@ -283,6 +285,8 @@ def build_manifest(
         manifest["rules"] = {name: dict(counts) for name, counts in rules.items()}
     if calibration is not None:
         manifest["calibration"] = calibration
+    if copies > 1:
+        manifest["copies"] = copies
     if filaments:
         # A part in colours (cadlib.colours): bambu-mcp's contract, {index, material, color, name?}
         # per filament; each plate lists the indexes it uses.

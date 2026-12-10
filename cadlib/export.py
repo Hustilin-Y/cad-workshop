@@ -229,6 +229,7 @@ def write_plates_3mf(
     path: Path,
     bed_xy: tuple[float, float],
     margin: float,
+    layouts: list[list[tuple[float, float]]] | None = None,
 ) -> list[list[tuple[float, float]]]:
     """One 3MF with every part as its own object, plate by plate, for Bambu Studio.
 
@@ -237,7 +238,9 @@ def write_plates_3mf(
     geometry with your current printer and plastic); Metadata/model_settings.config adds the plates, and every
     object stands inside its plate's square. Returns the centres used, per plate, in the plate's own coordinates.
     A mesh in colours (`cadlib.colours.combined`) is written as `write_colour_3mf` writes one: an object of a
-    part per colour, each with its filament number.
+    part per colour, each with its filament number. `layouts`: the centres to use, per plate (the copies of
+    one part, cadlib.copies), instead of `layout_plate`'s rows. Each object's mesh is written with its
+    triangles in the given order, moved so its box is centred on its item's place, its bottom at Z = 0.
     """
     import zipfile
     from xml.sax.saxutils import quoteattr
@@ -246,8 +249,13 @@ def write_plates_3mf(
 
     if not plates or not all(plates):
         raise ValueError("every plate needs at least one part")
-    layouts = []
-    for n, plate in enumerate(plates, 1):
+    if layouts is not None:
+        if [len(c) for c in layouts] != [len(p) for p in plates]:
+            raise ValueError("layouts must give a centre per part of every plate")
+        plates_to_lay = []
+    else:
+        layouts, plates_to_lay = [], plates
+    for n, plate in enumerate(plates_to_lay, 1):
         try:
             layouts.append(layout_plate([m for _, m in plate], bed_xy, margin))
         except ValueError as e:
