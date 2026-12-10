@@ -551,3 +551,19 @@ def test_coupon_that_is_not_a_fit_has_no_block(workshop, capsys, argv, name):
 
 def test_fit_features_are_the_ones_with_a_block():
     assert sorted(cp.fit_features()) == ["hole", "magnet", "press", "shaft", "slide", "thread"]
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["hole", "--from", "2.0", "--to", "2.5", "--step", "0.1"], "0..2"),
+    (["hole", "--from", "0", "--to", "0.31", "--step", "0.01"], "32 samples"),
+])
+def test_cli_coupon_range_past_bambu_mcp_caps_is_refused_before_building(workshop, capsys, monkeypatch, argv, words):
+    from cad import main
+    from cadlib import coupon
+
+    def no_build(*a, **k):
+        raise AssertionError("built anyway")
+
+    monkeypatch.setattr(coupon, "make", no_build)
+    assert main(["coupon", *argv]) == 2
+    assert words in capsys.readouterr().out

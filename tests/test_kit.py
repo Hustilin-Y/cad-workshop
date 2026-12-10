@@ -192,6 +192,17 @@ def test_kit_hint_set_by_one_part_only_is_a_conflict(tmp_path):
     assert plate["hints"] == {} and plate["hint_conflicts"] == ["walls"]
 
 
+def test_kit_plate_with_a_loaded_part_carries_the_loads_hint(tmp_path):
+    loads = "LOADS = [{'kg': 0.2, 'at': (10, 0, 10), 'dir': '-z'}]\nSUPPORT = '-x'\n"
+    first = _kit(tmp_path, [[(".", 1), ("../two", 1)], [("../three", 1)]], {
+        "one": (20, "PRINT_HINTS = {'walls': 4}\n" + loads), "two": (20, "PRINT_HINTS = {'walls': 4}\n"),
+        "three": (20, "")})
+    assert main(["kit", str(first)]) == 0
+    a, b = _kit_manifest(first)["plates"]
+    assert a["hints"] == {"walls": 4, "loads": True} and "hint_conflicts" not in a
+    assert b["hints"] == {}
+
+
 def test_kit_invalid_hint_is_an_error_and_leaves_no_manifest(tmp_path, capsys):
     first = _kit(tmp_path, [[(".", 1)]], {"one": (20, "PRINT_HINTS = {'walls': 99}\n")})
     stale = first / "out" / "demo.print.json"

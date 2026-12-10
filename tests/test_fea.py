@@ -176,6 +176,37 @@ def test_a_layer_change_is_another_key(tmp_path, monkeypatch):
         fea.check_fea(Report(), declared, _bar(60), "PETG", cache=cache, layer=0.28)
 
 
+def test_a_strength_change_is_another_key():
+    """The strengths pick the worst load case: a measured k_z_asprinted must not reuse the old worst case."""
+    loads, support = _declared(LOADS=[{"kg": 1, "at": (60, 0, 5), "dir": "-z"}], SUPPORT="-x")
+    args = (_bar(60), loads, support, 2000.0, 0.35, (0.0, 0.0, 1.0), {"percentile": 99}, [], 0.2)
+    base = fea._key(*args, strengths=(50.0, 30.0))
+    assert fea._key(*args, strengths=(50.0, 30.0)) == base
+    assert fea._key(*args, strengths=(50.0, 20.0)) != base
+    assert fea._key(*args, strengths=(45.0, 30.0)) != base
+
+
+@needs_fea
+def test_a_measured_strength_solves_again(tmp_path, monkeypatch):
+    declared = _declared(LOADS=[{"kg": 1, "at": (60, 0, 5), "dir": "-z"}], SUPPORT="-x")
+    cache = tmp_path / "bar.fea.json"
+    fea.check_fea(Report(), declared, _bar(60), "PETG", cache=cache)
+    real = ld.plastic
+
+    def measured(material, path=ld.PRINTER_TOML):
+        from dataclasses import replace
+
+        return replace(real(material, path), k_z=0.5)
+
+    def boom(*a, **k):
+        raise AssertionError("solved again")
+
+    monkeypatch.setattr(ld, "plastic", measured)
+    monkeypatch.setattr(fea, "analyse_cases", boom)
+    with pytest.raises(AssertionError, match="solved again"):
+        fea.check_fea(Report(), declared, _bar(60), "PETG", cache=cache)
+
+
 # --- phase 7b: the stress field ----------------------------------------------------------------------
 
 

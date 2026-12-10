@@ -73,3 +73,25 @@ def test_bigger_nozzle_makes_taller_relief_and_wider_margin(block):
     place_logo(block, (x, 0, 10), (0, 0, 1), up=(0, 1, 0), height=20, p=load_profile(nozzle=0.4))
     with pytest.raises(ValueError, match="doesn't fit"):
         place_logo(block, (x, 0, 10), (0, 0, 1), up=(0, 1, 0), height=20, p=load_profile(nozzle=0.8))
+
+
+def test_deboss_refuses_a_wall_it_would_cut_through():
+    from cadlib.config import load_profile
+
+    p = load_profile()
+    thin = Pos(0, 0, 0.6) * Box(40, 40, 1.2)   # the profile's minimum wall: the 1.6 mm pocket goes through
+    with pytest.raises(ValueError, match=r"2\.8 mm.*emboss"):
+        place_logo(thin, (0, 0, 1.2), (0, 0, 1), up=(0, 1, 0), mode="deboss", p=p)
+    with pytest.raises(ValueError, match=r"2\.8 mm"):    # deep enough for the pocket, not for a wall under it
+        place_logo(Pos(0, 0, 1) * Box(40, 40, 2), (0, 0, 2), (0, 0, 1), up=(0, 1, 0), mode="deboss", p=p)
+    mesh = place_logo(Pos(0, 0, 1.5) * Box(40, 40, 3), (0, 0, 3), (0, 0, 1), up=(0, 1, 0), mode="deboss", p=p)
+    assert mesh.is_watertight and len(mesh.split(only_watertight=False)) == 1
+    assert mesh.bounds[0][2] == pytest.approx(0, abs=0.01)
+    place_logo(thin, (0, 0, 1.2), (0, 0, 1), up=(0, 1, 0), mode="emboss", p=p)   # a raised logo still fits
+
+
+def test_deboss_refuses_a_hollow_under_the_pocket():
+    hollow = Pos(0, 0, 5) * Box(40, 40, 10) - Pos(0, 0, 4) * Box(30, 30, 6)   # a 3 mm lid over a cavity
+    with pytest.raises(ValueError, match="thick"):
+        place_logo(hollow - Pos(0, 0, 7.5) * Box(30, 30, 1), (0, 0, 10), (0, 0, 1), up=(0, 1, 0), mode="deboss")
+    place_logo(hollow, (0, 0, 10), (0, 0, 1), up=(0, 1, 0), mode="deboss")
