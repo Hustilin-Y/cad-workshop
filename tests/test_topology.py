@@ -348,6 +348,41 @@ class _Keyed(Exception):
     """Stops a build at its topology key: the optimisation and the body are not needed to compare it."""
 
 
+def _frozen_key(folder, material, sets, monkeypatch) -> str:
+    """The topology key a build of the example computes, the build stopped there."""
+    import cadlib.topology as tp
+    from cad import apply_overrides, load_model, run_model
+    from cadlib.config import load_profile
+
+    keys, real_key = [], tp._key
+
+    def record(*a, **kw):
+        keys.append(real_key(*a, **kw))
+        raise _Keyed
+
+    with monkeypatch.context() as patch:  # undone at once: the next build wraps the real key again
+        patch.setattr(tp, "_key", record)
+        module = load_model(ROOT / folder)
+        apply_overrides(module, sets)
+        with pytest.raises(_Keyed):
+            run_model(module, load_profile(material=material) if material else load_profile())
+    return keys[0]
+
+
+def test_no_committed_frozen_result_is_left_over(monkeypatch):
+    """Every result in a committed topology.npz belongs to a build in FROZEN_BUILDS. A refreeze adds the
+    new key and keeps the old one, so without this check the file grows with results nothing reads."""
+    import cadlib.topology as tp
+
+    used: dict[str, set] = {}
+    for folder, material, sets in FROZEN_BUILDS:
+        used.setdefault(folder, set()).add(_frozen_key(folder, material, sets, monkeypatch))
+    for folder, keys in used.items():
+        left = set(tp._load_frozen(ROOT / folder / tp.FROZEN_FILE)) - keys
+        assert not left, (f"{folder}/{tp.FROZEN_FILE} holds results no build reads: {sorted(left)}. "
+                          "Drop them (tp._save_frozen with the rest) or add their build to FROZEN_BUILDS")
+
+
 def test_every_committed_frozen_file_is_checked():
     committed = {f.parent.relative_to(ROOT).as_posix() for base in ("parts", "remix")
                  for f in (ROOT / base).glob("example-*/topology.npz")}
@@ -361,24 +396,12 @@ def test_example_frozen_topology_matches_its_model(folder, material, sets, monke
     settings) is in its committed topology.npz. Otherwise the model or an input changed and the file is
     stale: CI's CAD_TOPOLOGY=frozen build fails and the server cannot build it."""
     import cadlib.topology as tp
-    from cad import apply_overrides, load_model, run_model
-    from cadlib.config import load_profile
 
-    keys, real_key = [], tp._key
-
-    def record(*a, **kw):
-        keys.append(real_key(*a, **kw))
-        raise _Keyed
-
-    monkeypatch.setattr(tp, "_key", record)
-    module = load_model(ROOT / folder)
-    apply_overrides(module, sets)
-    with pytest.raises(_Keyed):
-        run_model(module, load_profile(material=material) if material else load_profile())
+    key = _frozen_key(folder, material, sets, monkeypatch)
     frozen = tp._load_frozen(ROOT / folder / tp.FROZEN_FILE)
     command = " ".join(["uv run cad.py build", folder, *(f"--set {s}" for s in sets),
                         *([f"--material {material}"] if material else [])])
-    assert keys[0] in frozen, (f"{folder}/{tp.FROZEN_FILE} has no result for key {keys[0]} (it holds "
+    assert key in frozen, (f"{folder}/{tp.FROZEN_FILE} has no result for key {key} (it holds "
                                f"{sorted(frozen)}): the model or its inputs changed. Refreeze with `{command}` (add --topo "
                                "where the file held a full result) and commit the file")
 
