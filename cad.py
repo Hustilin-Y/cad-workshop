@@ -215,7 +215,7 @@ def load_model(folder: Path) -> ModuleType:
 
 
 # Declarations a model may leave out but --set can still give (cadlib.service).
-OPTIONAL_SETTINGS = ("ENVIRONMENT", "SERVICE_TEMP_C")
+OPTIONAL_SETTINGS = ("ENVIRONMENT", "SERVICE_TEMP_C", "COPIES", "COPIES_GAP", "COPIES_STAGGER")
 _ABSENT = object()
 
 
@@ -778,6 +778,7 @@ def _build(args, module) -> int:
     service = _service(module)
     declared = _loads(module)
     rules_off = _rules_off(module)
+    n_copies, copies_gap, copies_stagger = _copies_spec(module, profile)
 
     from cadlib import roles, rules
     from cadlib.layers import drain_locks
@@ -798,6 +799,8 @@ def _build(args, module) -> int:
         if declared is not None:
             raise UserError("LOADS on a part in pieces: the beam estimate needs one body, "
                             "declare the loads on a part built whole")
+        if n_copies > 1:
+            raise UserError("COPIES on a part in pieces: give each piece its count in build(p) instead")
         return _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies, print_down,
                              section, hints, result, t0, service, locks, marks, rules_off, bridges)
     filaments = bodies = None
@@ -816,6 +819,11 @@ def _build(args, module) -> int:
         result = colours.union(bodies)
     result, rule_lines, rules_delta, rules_applied = _apply_rules(result, marks, profile, print_down, rules_off,
                                                                   bridges)
+    print_ready = getattr(args, "print_ready", False)
+    if n_copies > 1:   # before anything is written
+        if "3mf" not in formats:
+            raise UserError("COPIES needs 3mf in FORMATS: each copy is an object of the 3MF")
+        _fit_copies(result, n_copies, copies_gap, copies_stagger, profile, print_down if print_ready else None)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down,
                                                  marks=marks if filaments is None else None, rule_lines=rule_lines)
@@ -823,9 +831,10 @@ def _build(args, module) -> int:
 
     holes = hardware.cuts_holes(marks)
     del marks   # they hold faces of the part: not needed past the role map
+    colour_meshes = None
     if filaments is not None:
-        _colour_3mf(report, files, name, result, bodies, filaments, profile, print_down,
-                    getattr(args, "print_ready", False))
+        colour_meshes = _colour_3mf(report, files, name, result, bodies, filaments, profile, print_down,
+                                    print_ready)
     corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
                                    source, source_hash, rules_delta)
     if getattr(args, "fea", False):
@@ -834,14 +843,18 @@ def _build(args, module) -> int:
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
     _add_hardware(report, module, holes)
 
-    png = render_preview(mesh, out_dir / f"{name}.png", name, section=section, print_down=print_down)
-    print(f"  PNG  {_rel(png)}")
-    _write_web_preview([(plate_mesh, None, 0)], out_dir / f"{name}.preview.bin")
-    if getattr(args, "print_ready", False) and not report.failed:
+    if n_copies > 1:
+        _copies_3mf(report, files["3mf"], name, plate_mesh, colour_meshes, n_copies, copies_gap, copies_stagger,
+                    profile, roles_path, out_dir)
+    else:
+        png = render_preview(mesh, out_dir / f"{name}.png", name, section=section, print_down=print_down)
+        print(f"  PNG  {_rel(png)}")
+        _write_web_preview([(plate_mesh, None, 0)], out_dir / f"{name}.preview.bin")
+    if print_ready and not report.failed:
         if "3mf" in files:
             roles_file = _roles_file(report)
             _write_print_manifest(args, module, name, files["3mf"], plate_mesh, profile, report, hints, source_hash,
-                                  locks, roles_file, rules_applied, filaments=filaments)
+                                  locks, roles_file, rules_applied, filaments=filaments, copies=n_copies)
             print(f"  JSON {_rel(manifest_path)}")
             if roles_file:
                 print(f"  JSON {_rel(roles_path)}")
@@ -1374,9 +1387,10 @@ def _calibration(module, profile, mesh) -> dict | None:
     return block
 
 
-def _colour_3mf(report, files, name, ruled, bodies, filaments, profile, print_down, print_ready) -> None:
+def _colour_3mf(report, files, name, ruled, bodies, filaments, profile, print_down, print_ready) -> list | None:
     """A part in colours: its 3MF rewritten as one object with a part per colour (cadlib.colours),
-    the colour bodies cut to the ruled union and turned as the union was."""
+    the colour bodies cut to the ruled union and turned as the union was. Returns the colour meshes
+    written, (colour key, mesh, filament) each, or None when none was."""
     import trimesh
 
     from cadlib import colours
@@ -1389,18 +1403,18 @@ def _colour_3mf(report, files, name, ruled, bodies, filaments, profile, print_do
         report.add("Colours", "warn", note)
     report.add("Roles", "info", "no role map: a part in colours (the 3MF holds a part per colour)")
     if "3mf" not in files:
-        return
+        return None
     meshes = []
     for f, body in zip(filaments, colours.split_after_rules(ruled, bodies)):
         m = shape_to_mesh(body) if body is not None else None
         if m is None:
             report.add("Colours", "fail", f"colour {f.key}: nothing of it is left after the geometry rules",
                        id="colour_mesh")
-            return
+            return None
         if m.is_empty or not m.is_watertight:
             report.add("Colours", "fail", f"colour {f.key}: its body is empty or not closed after the cut to the union",
                        id="colour_mesh")
-            return
+            return None
         meshes.append((f.key, m, f.index))
     if print_ready and print_down is not None:
         turn = trimesh.geometry.align_vectors(down_vector(print_down), [0, 0, -1])
@@ -1410,20 +1424,27 @@ def _colour_3mf(report, files, name, ruled, bodies, filaments, profile, print_do
         for _, m, _ in meshes:
             m.apply_translation((0, 0, dz))
     write_colour_3mf(meshes, files["3mf"], name)
+    return meshes
 
 
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
-                          locks=(), roles=None, rules=None, filaments=None) -> None:
+                          locks=(), roles=None, rules=None, filaments=None, copies=1) -> None:
+    """`mesh`: one copy as printed. With `copies` > 1 the plate lists an object per copy (cadlib.copies),
+    the weight is the plate's and the manifest carries `copies`."""
+    from cadlib import copies as copies_module
     from cadlib.estimate import estimate
     from cadlib.manifest import build_manifest, checks_summary, write_manifest
 
     calibration = _calibration(module, profile, mesh)
     overrides = _overrides(args)
-    obj = {
-        "name": name,
-        "bbox_mm": [round(float(v), 3) for v in mesh.extents],
-        "volume_mm3": round(float(mesh.volume), 3),
-    }
+    objects = [
+        {
+            "name": oname,
+            "bbox_mm": [round(float(v), 3) for v in mesh.extents],
+            "volume_mm3": round(float(mesh.volume), 3),
+        }
+        for oname in (copies_module.names(name, copies) if copies > 1 else [name])
+    ]
     manifest = build_manifest(
         kind="part",
         name=name,
@@ -1432,9 +1453,9 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         model_path=Path(module.__file__),
         overrides=overrides,
         profile=profile,
-        plates=[{"index": 1, "objects": [obj], **({"filaments": [f.index for f in filaments]} if filaments else {})}],
+        plates=[{"index": 1, "objects": objects, **({"filaments": [f.index for f in filaments]} if filaments else {})}],
         checks=checks_summary(report),
-        estimate_g=round(estimate(mesh, profile).printed_g, 1),
+        estimate_g=round(copies * estimate(mesh, profile).printed_g, 1),
         hints=hints,
         original_sha256=original_sha256,
         layer_locked=list(locks),
@@ -1442,8 +1463,91 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         rules=rules,
         calibration=calibration,
         filaments=[f.manifest() for f in filaments] if filaments else None,
+        copies=copies,
     )
     write_manifest(manifest, file.parent / f"{name}.print.json")
+
+
+def _copies_spec(module, profile, where: str = "") -> tuple[int, float, bool]:
+    """The model's COPIES, COPIES_GAP and COPIES_STAGGER checked (cadlib.copies)."""
+    from cadlib import copies
+
+    try:
+        return (copies.count(getattr(module, "COPIES", None)),
+                copies.gap_mm(getattr(module, "COPIES_GAP", None), profile),
+                copies.stagger(getattr(module, "COPIES_STAGGER", None)))
+    except ValueError as e:
+        raise UserError(f"{where}{e}") from e
+
+
+def _fit_copies(result, n, gap, stagger, profile, print_down) -> None:
+    """Refuse COPIES that don't fit the bed before anything is written: the part's footprint from a
+    coarse tessellation (a B-rep) or its vertices (a mesh), turned as the 3MF will lie."""
+    import numpy as np
+    import trimesh
+
+    from cadlib import copies
+    from cadlib.checks import down_vector
+
+    if isinstance(result, trimesh.Trimesh):
+        pts = np.asarray(result.vertices, dtype=float)
+    else:
+        verts, _ = result.tessellate(0.1, 0.3)
+        pts = np.array([(v.X, v.Y, v.Z) for v in verts], dtype=float)
+    if print_down is not None:
+        pts = pts @ trimesh.geometry.align_vectors(down_vector(print_down), [0, 0, -1])[:3, :3].T
+    extents, radius = copies.footprint(pts)
+    try:
+        copies.layout(extents, radius, n, tuple(profile.build_volume_mm[:2]), profile.bed_margin_mm, gap, stagger)
+    except ValueError as e:
+        raise UserError(f"COPIES: {e}") from e
+
+
+def _copies_3mf(report, path: Path, name, plate_mesh, colour_meshes, n, gap, stagger, profile, roles_path: Path,
+                out_dir: Path) -> None:
+    """Rewrite the part's 3MF with an object per copy on one plate (cadlib.copies), move its role map
+    (if any) to describe one copy in the object's own coordinates, and draw the plate."""
+    import trimesh
+
+    from cadlib import colours, copies
+    from cadlib.estimate import estimate
+    from cadlib.export import write_plates_3mf
+
+    if colour_meshes:
+        one = colours.combined(colour_meshes, plate_mesh)
+    else:   # the copy exactly as the 3MF holds it: the role map's triangle runs stay valid
+        one = trimesh.load(path, force="mesh", process=False)
+    extents, radius = copies.footprint(one.vertices)
+    bed_xy = tuple(profile.build_volume_mm[:2])
+    try:
+        centres = copies.layout(extents, radius, n, bed_xy, profile.bed_margin_mm, gap, stagger)
+    except ValueError as e:
+        raise UserError(f"COPIES: {e}") from e
+    plates = [[(oname, one) for oname in copies.names(name, n)]]
+    layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm, layouts=[centres])
+    if roles_path.is_file():
+        _move_role_map(roles_path, path, one)
+    grams = n * estimate(plate_mesh, profile).printed_g
+    report.add("Copies", "info", f"{n} copies on one plate, {gap:g} mm apart{' in staggered rows' if stagger else ''}: "
+               f"{grams:.0f} g of plastic in all; each copy is its own object, so the printer can skip one",
+               id="copies", data={"count": n})
+    _plates_preview(name, plates, layouts, path, out_dir, bed_xy)
+
+
+def _move_role_map(roles_path: Path, path_3mf: Path, one) -> None:
+    """The role map of one copy for the copies' 3MF: its zones moved as write_plates_3mf moves each
+    object's mesh (box centred on X and Y, bottom at Z = 0), its sha256 the new file's."""
+    from cadlib.manifest import write_manifest
+    from cadlib.rolemap import BBOX_DECIMALS
+
+    lo, hi = one.bounds
+    shift = (-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2])
+    doc = json.loads(roles_path.read_text(encoding="utf-8"))
+    for zone in doc["zones"]:
+        zone["bbox_mm"] = [[round(float(v) + d, BBOX_DECIMALS) for v, d in zip(corner, shift)]
+                           for corner in zone["bbox_mm"]]
+    doc["file_sha256"] = _sha256(path_3mf)
+    write_manifest(doc, roles_path)
 
 
 def _check_source(folder: Path, source: Path, hash_before: str, result_mesh, module, report,
@@ -1950,6 +2054,8 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
     drain_locks()
     roles.drain()
     rules.drain_bridges()
+    if getattr(module, "COPIES", None) not in (None, 1):
+        print(f"  {where}COPIES = {getattr(module, 'COPIES')!r} ignored: the kit's or the list's count sets the copies")
     result = run_model(module, profile)
     locks = drain_locks()
     marks = roles.drain()   # a kit gets no role map: its parts' marks serve the rules only

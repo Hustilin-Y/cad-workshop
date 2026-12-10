@@ -173,6 +173,13 @@ def _check_volume_and_bodies(mesh: trimesh.Trimesh, report: Report, expected_bod
         report.add("2. Bodies", "warn", f"separate bodies: {bodies}, expected {expected_bodies}")
     else:
         report.add("2. Bodies", "ok", f"separate bodies: {bodies}")
+    from .copies import identical
+
+    solids = [c for c in parts if not (c.is_watertight and c.volume < 0)]
+    if identical(solids):
+        report.add("2. Copies", "warn", id="identical_bodies", data={"count": len(solids)}, message=
+                   f"{len(solids)} identical bodies in one object: build one and set COPIES = {len(solids)} in the "
+                   "model, so the printer can skip a copy (each copy becomes its own object)")
 
 
 def _check_fits_bed(mesh: trimesh.Trimesh, profile: Profile, report: Report) -> None:

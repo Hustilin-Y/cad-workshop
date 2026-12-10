@@ -98,7 +98,7 @@ Results stay B-rep, so STEP is exported. The strict printability helpers live in
 ## Checks in a build
 
 1. The mesh is closed and manifold, with no degenerate triangles. **Error.**
-2. The volume is above 0; the number of bodies is as expected. Volume ≤ 0 is an **error**, extra bodies a warning. A sealed cavity inside (an inward-facing shell) is a warning of its own, not a body: the slicer fills it with supports or traps air, so vent it or fill it.
+2. The volume is above 0; the number of bodies is as expected. Volume ≤ 0 is an **error**, extra bodies a warning. Several identical bodies are a warning of their own: declare `COPIES` instead (see [Copies of one part](#copies-of-one-part)). A sealed cavity inside (an inward-facing shell) is a warning of its own, not a body: the slicer fills it with supports or traps air, so vent it or fill it.
 3. The part fits the 256 × 256 × 256 bed with a 5 mm margin. **Error.**
 4. Plausible scale: the size is between 5 and 1000 mm. Otherwise a warning: the model may be in inches or metres.
 5. Support, warnings:
@@ -231,6 +231,24 @@ Filament numbers follow the order of `COLOURS`. Each spot of the part has one co
 
 `uv run cad.py fonts` lists them with their licence and whether they have the Ukrainian letters, and warns (exit 1) about a font in `fonts/` whose licence is not open; a test fails on one too. Keep the font in a parameter (`FONT = "Comfortaa"`, passed to `label(..., font=FONT)`) so `--set FONT=...` or a `FONT` column in a `cad.py names` list can change it. The workshop never downloads a font itself.
 
+## Copies of one part
+
+A batch of the same part on one plate (caps, jars, clips) is declared, never laid out inside `build(p)`:
+
+```python
+COPIES = 10             # 2..50 on one plate; 1 or absent: one object
+COPIES_GAP = 6.0        # mm between copies (optional; default the larger of 10 mm and two minimum walls)
+COPIES_STAGGER = True   # rows shifted by half a pitch, for round parts (optional)
+```
+
+`build(p)` still returns one copy, and everything else is about that copy: the checks, `EXPECTED_BODIES`, `PRINT_HINTS`, `LOADS`, `HARDWARE`, the STEP and STL, the role map. `build` then writes `out/<NAME>.3mf` with one object per copy, named `<NAME> #1`, `<NAME> #2`, ..., on one plate (the kit writer, `cadlib.export.write_plates_3mf`), and the PNG and the 3D preview show the plate. Each copy being its own object is the point: Bambu Studio labels the objects of a plate in the G-code, so the printer can skip one copy that fails and finish the rest. A single object holding all copies cannot be skipped in part. `--set COPIES=4` works like any parameter, also on a model that does not declare it.
+
+Copies go in rows from the back left, the block centred on the bed. Staggered rows space the copies by the circle round the part's footprint plus the gap, so neighbours never touch whatever the shape: 20 discs of Ø50 with a 6 mm gap fit the P2S bed staggered, 16 in plain rows. When the copies don't fit the bed, the build stops before writing anything and says how many fit. A gap under two minimum walls is refused (the nozzle would weld neighbours).
+
+The print manifest stays `kind: "part"` with a top-level `copies: N`, its plate lists an object per copy and its weight is the plate's. The role map `<NAME>.roles.json` describes one copy (its triangle ranges, its zones in the object's own coordinates, box centred, bottom at 0), and every object of the 3MF is that copy with the same triangles in the same order; its `file_sha256` is the multi-object 3MF's. A part in colours takes `COPIES` (an object of colour parts per copy). A part in pieces refuses it: give each piece its count in `build(p)`. A kit or a list (`cad.py names`) ignores it and says so: their own counts set the copies. `order quote` and `order sheet` count one copy per piece: the order's `quantity` is the number of pieces, whatever the plate holds.
+
+A part that returns several identical bodies without `COPIES` gets a `Copies` warning: build one and declare `COPIES`.
+
 ## Personalised items
 
 Name tags, keychains, door signs: the same part with a different text on each copy. The model keeps the text in an UPPER_CASE parameter (and may name it in `TEXT_PARAM = "NAME"`), and
@@ -289,6 +307,7 @@ The workshop only prepares files. Slicing and printing are done by [bambu-mcp](h
 - A build or kit whose checks fail writes no manifest.
 - `roles` (optional): the file name of the part's role map, `<name>.roles.json` (see [Face roles and geometry rules](#face-roles-and-geometry-rules-the-part-compiler)). Absent without a role map: parts in pieces, kits, parts over the caps.
 - `rules` (optional): the geometry rules that changed the part and how many things each changed, `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}, "sacrificial_bridge": {"counterbores": 1}, "overhang_chamfer": {"fillets": 3}}`, the same counts as the report's `Rules` lines. A kit or a part in pieces adds up its objects. Absent when no rule changed anything. Both keys leave the schema at 1: the reader ignores fields it does not know.
+- `copies` (optional): a part laid out N times on its plate (see [Copies of one part](#copies-of-one-part)): the plate lists an object per copy, the role map describes one copy. bambu-mcp slices the copies where they lie. Absent for one copy.
 - `filaments` (optional): a part in colours (see [Parts in colours](#parts-in-colours)), `[{"index": 1, "material": "PLA", "color": "#FFFFFF", "name": "white"}, ...]` (`name` optional), and each plate lists the indexes it uses in its own `filaments`. bambu-mcp maps each filament to an AMS slot. Absent for a single-colour part.
 - A part may carry slicing hints in `model.py`; all keys are optional, any other key or value fails the build with a message naming the key:
 
