@@ -1,1 +1,0 @@
-- Temperature tower: an 18 mm bridge (was 8) and 15 mm depth (was 10), so the bridge sag and the strings differ between temperatures and the top blocks do not sway.
