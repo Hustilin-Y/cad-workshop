@@ -565,9 +565,9 @@ def _detent(cs: list[float], p: Profile, **_) -> Coupon:
     return Coupon("coupon-detent", parts + rotors, 2 * len(cs), "",
                   "Each stator and its rotor are labelled with the notch depth. Put the rotor with the same label on its pin, "
                   "notches at the spring arm's bump, and turn it by hand both ways a few times. The depth that "
-                  "clicks clearly into every notch and turns without forcing goes to Detent's default depth; "
+                  "clicks clearly into every notch and turns without forcing goes to detent_depth_mm; "
                   "say too if the arm whitens at its root.",
-                  whole=True, goal="fit", goes_into="cadlib.detent's default notch depth (tell me the depth)")
+                  whole=True, goal="fit", goes_into="[tolerances] detent_depth_mm in printer.toml (tell me the depth)")
 
 
 # --- pilot: self-tapping screw pilots at stepped diameters -------------------------------------

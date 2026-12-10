@@ -347,34 +347,3 @@ def render_colors(path, height: float = 40.0) -> None:
     fig.savefig(path, facecolor=fig.get_facecolor())
     plt.close(fig)
 
-
-def render_top(mesh, path, title: str = "", color=(0.80, 0.62, 0.40)) -> None:
-    """Top view of a single-colour print: the higher the surface, the lighter; sunk parts darker."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.collections import PolyCollection
-
-    up = mesh.face_normals[:, 2] > 0.5
-    tris = mesh.triangles[up]
-    z = tris[:, :, 2].mean(axis=1)
-    order = np.argsort(z)
-    tris, z = tris[order], z[order]
-    zn = (z - z.min()) / max(np.ptp(z), 1e-9)
-    k = 0.45 + 0.7 * zn
-    colors = np.clip(np.asarray(color)[None, :] * k[:, None], 0, 1)
-    lo, hi = mesh.bounds[0][:2], mesh.bounds[1][:2]
-    size = hi - lo
-    fig, ax = plt.subplots(figsize=(10, 10 * size[1] / size[0] + 0.6), dpi=130)
-    ax.add_collection(PolyCollection(tris[:, :, :2], facecolors=colors, edgecolors="none", antialiaseds=False))
-    ax.set_xlim(lo[0] - 1, hi[0] + 1)
-    ax.set_ylim(lo[1] - 1, hi[1] + 1)
-    ax.set_aspect("equal")
-    ax.axis("off")
-    fig.patch.set_facecolor("#9a9a9a")
-    if title:
-        ax.set_title(title)
-    fig.tight_layout()
-    fig.savefig(path, facecolor=fig.get_facecolor())
-    plt.close(fig)

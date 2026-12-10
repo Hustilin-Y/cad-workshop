@@ -117,3 +117,11 @@ def test_build_fit_test_plate(capsys, repo_copy):
     out = capsys.readouterr().out
     assert "FAIL" not in out and "WARN" not in out
     assert "separate bodies: 4" in out
+
+
+def test_docstring_names_every_command():
+    import cad
+
+    commands = cad._parser()._subparsers._group_actions[0].choices
+    listed = {line.split()[0] for line in cad.__doc__.splitlines()[2:] if line.startswith("  ") and line.strip()}
+    assert set(commands) <= listed, sorted(set(commands) - listed)

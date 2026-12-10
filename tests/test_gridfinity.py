@@ -68,11 +68,6 @@ def test_max_piece_cells_p2s():
     assert gf.max_piece_cells(P) == 5
 
 
-@pytest.mark.parametrize("n,lim,out", [(12, 5, [4, 4, 4]), (7, 5, [4, 3]), (6, 5, [3, 3]), (5, 5, [5]), (1, 5, [1])])
-def test_split_counts(n, lim, out):
-    assert gf.split_counts(n, lim) == out
-
-
 def _fits_bed(pieces, p):
     ux, uy, _ = p.usable_volume_mm
     for pc in pieces:

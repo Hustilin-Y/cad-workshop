@@ -311,19 +311,19 @@ def nut_pocket(size: str, p: Profile, depth: float | None = None, slot: float = 
     return _mating(pocket, "free", "nut_pocket")
 
 
-# Пилотное отверстие, чтобы метрический винт сам нарезал резьбу в пластике: ≈ внутренний
-# диаметр резьбы d − 1.0825·P (ISO 724) с округлением вверх, чтобы печатная стенка не трескалась.
-# Для мягкого пластика (PETG) держит хорошо; на частую разборку лучше термовставка.
+# A pilot hole for a metric screw to tap its own thread in the plastic: about the thread's minor
+# diameter d − 1.0825·P (ISO 724), rounded up so the printed wall does not crack.
+# Holds well in a softer plastic (PETG); for frequent disassembly a heat-set insert is better.
 # M3 from the pilot coupon 2026-12-03 (PLA): 2.8 tight self-tapping, 2.9 freer; 2.6 was too tight.
 # The other sizes are not measured yet (they stay at about 0.87 d, which is tight in PLA).
 SELF_TAP_D: dict[str, float] = {"M2": 1.7, "M2.5": 2.1, "M3": 2.8, "M4": 3.4, "M5": 4.3}
 
 
 def self_tap_hole(size: str, depth: float, up: Up = None) -> Part:
-    """Глухое пилотное отверстие под винт, нарезающий резьбу в пластике сам (без вставки)."""
+    """A blind pilot hole for a screw that taps its own thread in the plastic (no insert)."""
     key = size.upper()
     if key not in SELF_TAP_D:
-        raise ValueError(f"Пилот под {size} не описан, есть: {', '.join(SELF_TAP_D)}")
+        raise ValueError(f"self-tapping pilot for {size} isn't described, there are: {', '.join(SELF_TAP_D)}")
     d = SELF_TAP_D[key]
     if depth < ENGAGE_D * nominal_d(key) - 1e-9:
         note("fasteners", f"self_tap_hole {key} {depth:g} mm deep: under {ENGAGE_D:g} × d = "

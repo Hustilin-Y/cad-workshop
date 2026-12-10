@@ -8,11 +8,18 @@
   inspect <file>    size, volume, bodies, base, flat faces: before a remix
   orient <path>     best sides to print on, with PNGs and a PRINT_DOWN line
   build --all       build every part, remix and the calibration; one line each
+  mesh-preview <folder>  the Mini App's 3D preview from built 3MFs, no rebuild (--all for every folder)
   kit <folder>      every part of a set in one 3MF, a plate each, as <folder>/kit.py lists them
+  assembly <folder> the parts of a set put together as in use (kit.py ASSEMBLY): a PNG and a 3D preview
+  names <folder> <list>  one model, a copy per text in the list: one 3MF and one manifest
+  fonts             the lettering fonts: family, style, licence, Ukrainian letters
   probe <folder>    a fit probe: only the slices around a part's mating and thread faces, printed first
-  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend, shaft, snap (calibration/coupons/out/)
+  coupon <feature>  a calibration coupon: hole, press, slide, magnet, thread, leak, bend, shaft, snap, friction,
+                    detent, pilot (calibration/coupons/out/)
   order new <slug>  open a customer order: orders/<date>-<slug>/ with brief, questions, measure sheet (--customer NAME)
   order list        every order: id, status, customer, deadline, parts
+  order quote <id>  the order's price from printer.toml [pricing], written to quote_uah
+  order sheet <id>  the customer's approval sheet; order approve <id> records their yes
 """
 
 from __future__ import annotations
@@ -154,7 +161,8 @@ def _parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("coupon", help="a calibration coupon: a labelled step series of one fit")
-    p.add_argument("feature", help="hole, press, slide, magnet, thread, leak, bend, shaft, snap")
+    p.add_argument("feature", help="hole, press, slide, magnet, thread, leak, bend, shaft, snap, friction, detent, "
+                                   "pilot (cadlib.coupon FEATURES)")
     p.add_argument("--from", dest="start", type=float, help="first value on the diameter, mm")
     p.add_argument("--to", dest="stop", type=float, help="last value on the diameter, mm")
     p.add_argument("--step", type=float, help="step, mm")

@@ -262,6 +262,11 @@ def test_check_engagement_wants_two_diameters():
         f.check_engagement("M3", 5.0)
 
 
+def test_unknown_self_tap_size_is_refused_in_english():
+    with pytest.raises(ValueError, match=r"self-tapping pilot for M7 isn't described, there are: M2, "):
+        f.self_tap_hole("M7", 10.0)
+
+
 def test_short_self_tap_pilot_is_noted():
     from cadlib.style.log import drain
 
