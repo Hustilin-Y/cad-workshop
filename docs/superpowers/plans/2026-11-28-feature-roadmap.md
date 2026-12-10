@@ -232,13 +232,16 @@ bambu-mcp live in that repository; they are listed here so the whole plan is in 
 Already in `printer.toml` for PLA on the 0.4 nozzle: hole, press, slide, thread, print-in-place,
 detent, bayonet, friction, snap strains. Magnet fit from PETG.
 
-1. Record what is printed: the temperature tower (print 62, spool 10, no calibration stored yet),
+1. Record what is printed: the temperature tower (print 62, spool 10; recorded 2026-12-10 from the
+   owner's photos: 215 °C for the ELEGOO PLA+ line, calibration #1),
    creep springs (print 61, `[loads.duration]`), test plates 3 and 4 (prints 52, 54, 58 to 60,
    bayonet recorded), the `quality-wall` "before" scan (print 53). The infill beams (prints 40 to
    51) belong to the optimiser and wait with it, and so do the creep springs (a week-long test,
    weights not hung yet, owner 2026-12-07).
 2. Spools: link spool 10 (the grey PLA all coupons ran on) to its KB line, retire the nearly empty
-   3 and 9, dry PETG spools 1 and 2.
+   3 and 9, dry PETG spools 1 and 2. 2026-12-10: every active spool is linked (a local
+   `333print-petg` line from the label, empty spool 150 g, for spools 3 and 11); the owner keeps 3
+   and 9 active for now. Temperature and retraction runs for the other lines wait for the owner.
 3. Print quality stage 0 (bambu-mcp `docs/print-quality-stage0-check.md`): slab, vibration
    calibration, `quality-wall` "after".
 4. **PETG set, the main gap for orders:** every fit is measured in PLA, PETG has only
@@ -272,6 +275,15 @@ Improvements to what exists (bambu-mcp): a failure reason button after a failed 
 question only for parts whose manifest has fits, a template for personalised items (a list of names
 to one kit, no manual transliteration, no repeated slicing; built 2026-12-09 in cad-workshop as
 `cad.py names`, spec `specs/2026-12-09-names-batch-design.md`, kits take parts in colours too).
+Added 2026-12-10:
+- Copies of one part as separate objects (`COPIES = N`, README "Copies of one part"; cad-workshop
+  #85, bambu-mcp #97): the printer can skip a failed copy. Before, copies laid out inside `build(p)`
+  were one object and could not be skipped.
+- bambu-mcp resumes a pause that is neither the owner's nor an emergency (#96, `auto_resume_stages`,
+  empty until the P2S power-loss pause code is seen in the log), and asks «Допечаталась или
+  прервана?» about a print whose end it did not see (#99).
+- The 2026-12-09 review: important and smaller findings fixed (cad-workshop #84, bambu-mcp #93, #94),
+  legacy and doc drift (#86, #98), PLA strengths from TDS V3.0 (#87).
 
 Waiting until the pilot, not removed: the optimiser proposal and the infill beam analysis, more
 work on 7e, and in bambu-mcp the daily prices, toolpaths for prints started elsewhere, printer
