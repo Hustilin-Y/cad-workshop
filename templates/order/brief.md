@@ -21,6 +21,10 @@ approved_models = {}    # part -> sha256 of its model.py on the approved sheet (
 parts = []              # part folders, e.g. ["parts/hose-cap"]
 jobs = []               # bambu-mcp job ids
 prints = []             # bambu-mcp print ids
+fit_print = 0           # the print id (one of prints) whose part fitted (written by `cad.py order fit`); 0 while unknown
+delivered_on = ""       # the date the order was handed over (written by `cad.py order deliver`)
+owner_hours = 0         # the owner's own hours on the order, entered at delivery (`order deliver --hours`)
+verdict = ""            # the customer's words on the result (written by `cad.py order deliver --verdict`)
 +++
 
 # Order {{id}}

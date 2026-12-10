@@ -20,6 +20,8 @@
   order list        every order: id, status, customer, deadline, parts
   order quote <id>  the order's price from printer.toml [pricing], written to quote_uah
   order sheet <id>  the customer's approval sheet; order approve <id> records their yes
+  order fit <id> <print>  the print whose part fitted; order deliver <id> --verdict TEXT [--hours H] hands it over
+  order pilot       the pilot table: per delivered order the days, owner hours, tokens, prints to fit, verdict
 """
 
 from __future__ import annotations
@@ -197,6 +199,20 @@ def _parser() -> argparse.ArgumentParser:
     oq.add_argument("id", help="the order's folder name under orders/")
     oq.add_argument("--dry-run", action="store_true", help="print the breakdown, write nothing")
     oq.set_defaults(func=cmd_order_quote)
+    of = order_sub.add_parser("fit", help="record the print whose part fitted (one of the brief's prints): fit_print")
+    of.add_argument("id", help="the order's folder name under orders/")
+    of.add_argument("print", help="the bambu-mcp print id, as in the brief's prints")
+    of.set_defaults(func=cmd_order_fit)
+    od = order_sub.add_parser("deliver", help="hand the order over: status delivered, delivered_on, the customer's "
+                                              "verdict and the owner's hours")
+    od.add_argument("id", help="the order's folder name under orders/")
+    od.add_argument("--verdict", required=True, help="the customer's words on the result")
+    od.add_argument("--hours", type=float, help="the owner's own hours on the order (kept when not given)")
+    od.set_defaults(func=cmd_order_deliver)
+    op = order_sub.add_parser("pilot", help="per delivered order: days, owner hours, Claude Code tokens, prints to "
+                                            "fit, verdict; then notes")
+    op.add_argument("--logs", type=Path, help="Claude Code's session logs (default ~/.claude/projects)")
+    op.set_defaults(func=cmd_order_pilot)
 
     p = sub.add_parser("inspect", help="a summary of a file")
     p.add_argument("file", type=Path)
@@ -800,6 +816,99 @@ def cmd_order_approve(args) -> int:
     if record["mismatches"]:
         print(f"  WARN {png.name} had {record['mismatches']} size(s) that differ from the model: "
               "approved as the customer saw it")
+    return 0
+
+
+def _order_meta(order_id: str) -> tuple[Path, str, dict]:
+    from cadlib import orders
+
+    folder, text = _order_brief(order_id)
+    try:
+        return folder, text, orders.front_matter(text)
+    except ValueError as e:
+        raise UserError(f"{orders.BRIEF}: {e}") from e
+
+
+def cmd_order_fit(args) -> int:
+    from cadlib import orders
+
+    folder, text, meta = _order_meta(args.id)
+    prints = meta.get("prints", [])
+    if not isinstance(prints, list):
+        raise UserError(f"{orders.BRIEF}: prints must be a list of bambu-mcp print ids")
+    place = next((i for i, p in enumerate(prints) if str(p) == args.print), None)
+    if place is None:
+        listed = ", ".join(str(p) for p in prints) or "none"
+        raise UserError(f"print {args.print} is not in the prints of {folder.name} ({listed}): "
+                        f"add it to prints in {orders.BRIEF} first")
+    text = orders.set_front(text, "fit_print", prints[place])
+    _write_brief(folder, text)
+    print(f"Fit recorded for {folder.name}: print {prints[place]}, {place + 1} of {len(prints)} prints")
+    return 0
+
+
+def cmd_order_deliver(args) -> int:
+    from cadlib import orders
+
+    folder, text, meta = _order_meta(args.id)
+    if meta.get("status") == "cancelled":
+        raise UserError(f"order {folder.name} is cancelled: set its status in {orders.BRIEF} first to deliver it")
+    if not str(meta.get("approved_on") or ""):
+        raise UserError(f"order {folder.name} has no approved_on: nothing is delivered without the customer's yes "
+                        f"(cad.py order approve {args.id})")
+    verdict = " ".join(args.verdict.split())
+    if not verdict:
+        raise UserError("--verdict is empty: write the customer's words on the result")
+    hours = args.hours
+    if hours is not None and not (math.isfinite(hours) and hours >= 0):
+        raise UserError("--hours must be a number of hours, 0 or more")
+    today = _today()
+    text = orders.set_front(text, "status", "delivered")
+    text = orders.set_front(text, "delivered_on", today)
+    text = orders.set_front(text, "verdict", verdict)
+    if hours is not None:
+        text = orders.set_front(text, "owner_hours", int(hours) if hours.is_integer() else hours)
+    said = f", owner hours {hours:g}" if hours is not None else ""
+    text = orders.add_line(text, "Revisions", f"{today.isoformat()}: delivered{said}: «{verdict}»")
+    _write_brief(folder, text)
+    print(f"Delivered {folder.name} on {today.isoformat()}: status delivered{said}")
+    if "fit_print" not in meta or meta.get("fit_print") in (0, ""):
+        print(f"  Next: record the print that fitted with `cad.py order fit {args.id} <print>`")
+    return 0
+
+
+def cmd_order_pilot(args) -> int:
+    from cadlib import orders, pilot
+
+    rows = []
+    for folder in sorted(d for d in (ROOT / "orders").glob("*") if d.is_dir() and not d.name.startswith(".")):
+        try:
+            meta = orders.front_matter((folder / orders.BRIEF).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue   # `order list` shows the broken ones
+        if meta.get("status") == "delivered":
+            rows.append(pilot.pilot_row(folder.name, meta))
+    if not rows:
+        print("No delivered orders yet: `cad.py order deliver <id> --verdict ...` records one.")
+        return 0
+    logs = args.logs or pilot.default_logs()
+    notes = []
+    if logs.is_dir():
+        found = pilot.scan(logs, [r.id for r in rows])
+        for r in rows:
+            r.tokens = found.tokens.get(r.id)
+        for label, owners in found.shared:
+            notes.append(f"session {label} touched {' and '.join(owners)}: its tokens count in each")
+        notes += [f"{r.id}: no session found in {logs} (tokens unknown)" for r in rows if r.tokens is None]
+    else:
+        notes.append(f"no logs folder {logs}: tokens not counted")
+    for line in pilot.format_rows(rows):
+        print(line)
+    if notes:
+        print()
+        print("Notes:")
+        for note in notes:
+            print(f"- {note}")
     return 0
 
 

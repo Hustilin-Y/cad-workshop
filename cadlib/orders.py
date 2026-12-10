@@ -263,6 +263,10 @@ def _toml_value(value) -> str:
         return value.isoformat()
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"can't write {value} as TOML")
+        return repr(value)
     if isinstance(value, dict):
         if not value:
             return "{}"
