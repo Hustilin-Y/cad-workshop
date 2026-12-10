@@ -9,7 +9,7 @@ created = {{date}}
 deadline = ""           # a date (2026-12-31) once agreed, "" while unknown
 quantity = 1
 material = ""           # PLA, PETG, ABS, ASA, TPU (printer.toml [materials])
-colour = ""
+colour = ""             # as the customer reads it: it goes on the approval sheet as written
 quote_uah = 0           # the agreed price for the whole order (all copies), a whole number of UAH (`cad.py order quote` writes it)
 design_level = ""       # file, simple, complex: printer.toml [pricing] levels
 print_cost_uah = 0      # the slices' own cost for the whole order (bambu-mcp: plastic + power + amortization); 0 before slicing
@@ -43,6 +43,7 @@ to them.
 ## Measurements
 
 All sizes in mm. Fill from the customer's measure sheet and photos; ask again when a value looks off.
+Write each Size in the customer's language: the approval sheet shows it as written.
 
 | Size | Value, mm | Parameter | Tool | Who measured | Photo |
 |---|---|---|---|---|---|

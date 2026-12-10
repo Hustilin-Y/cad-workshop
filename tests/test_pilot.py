@@ -363,3 +363,51 @@ def test_scan_ignores_files_outside_the_layout(tmp_path):
     _log(logs / "p" / "s" / "tool-results" / "r.jsonl", _user("orders/x"), _assistant("b", 1, 1, 1, 1))
     scan = pilot.scan(logs, ["x"])
     assert scan.tokens == {}
+
+
+# --- the order's part of a session ---------------------------------------------------------------
+
+def _at(entry: dict, when: str) -> dict:
+    """The entry with a log timestamp (UTC, as Claude Code writes it)."""
+    return {**entry, "timestamp": when}
+
+
+def test_pilot_counts_a_session_only_from_the_first_mention(root, tmp_path, capsys):
+    """A long session that did other work first: only the messages from the order's first mention count."""
+    oid = _order(root, "cap", status="delivered", delivered_on=date(2026, 12, 12))
+    logs = tmp_path / "logs"
+    _log(logs / "p" / "long.jsonl",
+         _assistant("before", 1000, 1000, 1000, 1000),
+         _user(f"open orders/{oid}/brief.md"),
+         _assistant("during", 1, 2, 3, 4),
+         _user("back to something else"),
+         _assistant("after-but-same-day", 10, 10, 10, 10))
+    rows, _ = _pilot(logs, capsys)
+    assert _tokens(rows[oid]) == ["11", "12", "13", "14"]
+
+
+def test_pilot_stops_counting_after_the_delivery_day(root, tmp_path, capsys):
+    oid = _order(root, "cap", status="delivered", delivered_on=date(2026, 12, 12))
+    logs = tmp_path / "logs"
+    _log(logs / "p" / "s.jsonl",
+         _at(_user(f"orders/{oid}"), "2026-12-11T09:00:00Z"),
+         _at(_assistant("m1", 1, 1, 1, 1), "2026-12-11T09:01:00Z"),
+         _at(_assistant("m2", 2, 2, 2, 2), "2026-12-12T12:00:00Z"),
+         _at(_assistant("later", 500, 500, 500, 500), "2026-12-15T12:00:00Z"))
+    rows, _ = _pilot(logs, capsys)
+    assert _tokens(rows[oid]) == ["3", "3", "3", "3"]
+
+
+def test_pilot_subagent_counts_from_its_parents_first_mention(root, tmp_path, capsys):
+    oid = _order(root, "cap", status="delivered", delivered_on=date(2026, 12, 12))
+    logs = tmp_path / "logs"
+    _log(logs / "p" / "s1.jsonl",
+         _at(_assistant("p0", 100, 0, 0, 0), "2026-12-11T08:00:00Z"),
+         _at(_user(f"orders/{oid}"), "2026-12-11T09:00:00Z"),
+         _at(_assistant("p1", 1, 0, 0, 0), "2026-12-11T09:01:00Z"))
+    _log(logs / "p" / "s1" / "subagents" / "agent-early.jsonl",
+         _at(_assistant("e1", 1000, 0, 0, 0), "2026-12-11T08:30:00Z"))
+    _log(logs / "p" / "s1" / "subagents" / "agent-late.jsonl",
+         _at(_assistant("l1", 10, 0, 0, 0), "2026-12-11T10:00:00Z"))
+    rows, _ = _pilot(logs, capsys)
+    assert _tokens(rows[oid])[0] == "11"
