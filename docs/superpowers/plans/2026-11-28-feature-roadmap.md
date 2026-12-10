@@ -284,6 +284,14 @@ Added 2026-12-10:
   прервана?» about a print whose end it did not see (#99).
 - The 2026-12-09 review: important and smaller findings fixed (cad-workshop #84, bambu-mcp #93, #94),
   legacy and doc drift (#86, #98), PLA strengths from TDS V3.0 (#87).
+- The review's test gaps closed (cad-workshop #89, bambu-mcp #100). The frozen topology key no longer
+  depends on how a solid is meshed: CAD solids are keyed by their B-rep, so a `topology.npz` frozen on
+  the PC matches on Linux, and CI builds every model with `CAD_TOPOLOGY=frozen`. A test fails on a
+  frozen result no build reads (#91).
+- bambu-mcp: a re-slice refused because the job's earlier sliced file is still being downloaded says
+  so (#101). A print from the printer screen reprinted while the service was down or the link was
+  lost is told apart from the ended one by its progress and its estimated start (#102).
+- Deployed 2026-12-10 (server and PC slice-agent at bambu-mcp dev `3e3e6aa`).
 
 Waiting until the pilot, not removed: the optimiser proposal and the infill beam analysis, more
 work on 7e, and in bambu-mcp the daily prices, toolpaths for prints started elsewhere, printer
@@ -292,7 +300,11 @@ their order after the pilot.
 
 **Pilot:** after A, B steps 1 to 4, and C1 to C6: three to five orders from people the owner knows,
 at a discount. Measured per order: time, tokens, prints until the part fits, the customer's
-verdict. These numbers decide what of C7 to C9 is needed.
+verdict. These numbers decide what of C7 to C9 is needed. Built 2026-12-10 (#90, spec `specs/2026-12-10-pilot-metrics-design.md`):
+`cad.py order fit <id> <print>`, `order deliver <id> --verdict "..." [--hours H]` and `order pilot`
+report per delivered order the days, the owner's hours, Claude Code tokens from the session logs,
+the prints until the part fitted and the verdict. Left before the pilot: B step 3 (print quality
+stage 0, the owner's bench work).
 
 
 ### 7a and 7b. Load-driven structure layer for the styles

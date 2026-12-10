@@ -198,6 +198,8 @@ def _parser() -> argparse.ArgumentParser:
                                             "with a margin, hardware, finishing, minimum, rush; written to quote_uah")
     oq.add_argument("id", help="the order's folder name under orders/")
     oq.add_argument("--dry-run", action="store_true", help="print the breakdown, write nothing")
+    oq.add_argument("--force", action="store_true",
+                    help="write the new price into an order the customer has approved (then send a new sheet)")
     oq.set_defaults(func=cmd_order_quote)
     of = order_sub.add_parser("fit", help="record the print whose part fitted (one of the brief's prints): fit_print")
     of.add_argument("id", help="the order's folder name under orders/")
@@ -673,6 +675,17 @@ def cmd_order_quote(args) -> int:
     if args.dry_run:
         print("  --dry-run: brief.md not changed")
         return 0
+    approved, agreed = str(meta.get("approved_on") or "").strip(), meta.get("quote_uah")
+    if approved and not args.force:
+        # The customer said yes to the sheet's price: a later quote never changes it silently.
+        if isinstance(agreed, (int, float)) and not isinstance(agreed, bool) and q.total != agreed:
+            diff = q.total - agreed
+            print(f"  the customer approved {agreed:g} UAH on {approved}: this quote is {diff:+g} UAH")
+        else:
+            print(f"  the customer approved {agreed} UAH on {approved}: the same")
+        print("  brief.md not changed. To charge the new price, agree it with the customer, then run "
+              "`order quote --force` and send a new sheet (`order sheet`)")
+        return 0
     breakdown = ", ".join(f"{label} {uah:.0f}" for label, uah in q.lines)
     text = orders.set_front(text, "quote_uah", q.total)
     text = orders.add_line(text, "Quote", f"{_today().isoformat()}: {q.total} UAH, "
@@ -880,7 +893,7 @@ def cmd_order_deliver(args) -> int:
 def cmd_order_pilot(args) -> int:
     from cadlib import orders, pilot
 
-    rows = []
+    rows, until = [], {}
     for folder in sorted(d for d in (ROOT / "orders").glob("*") if d.is_dir() and not d.name.startswith(".")):
         try:
             meta = orders.front_matter((folder / orders.BRIEF).read_text(encoding="utf-8"))
@@ -888,13 +901,14 @@ def cmd_order_pilot(args) -> int:
             continue   # `order list` shows the broken ones
         if meta.get("status") == "delivered":
             rows.append(pilot.pilot_row(folder.name, meta))
+            until[folder.name] = pilot._day(meta.get("delivered_on"))
     if not rows:
         print("No delivered orders yet: `cad.py order deliver <id> --verdict ...` records one.")
         return 0
     logs = args.logs or pilot.default_logs()
     notes = []
     if logs.is_dir():
-        found = pilot.scan(logs, [r.id for r in rows])
+        found = pilot.scan(logs, [r.id for r in rows], until)
         for r in rows:
             r.tokens = found.tokens.get(r.id)
         for label, owners in found.shared:

@@ -6,6 +6,11 @@ sub-agents in `<project>/<session>/subagents/*.jsonl`). A transcript belongs to 
 its lines names the order's folder `orders/<id>`; a sub-agent's transcript also belongs to the orders
 of its parent session. Assistant entries repeat per content block with the same `message.id`, and a
 resumed session repeats earlier messages, so each message is counted once per order.
+
+Only the order's part of a session counts: its messages from the first line that names the order (a
+sub-agent's from the time its parent first named it) to the end of the day the order was delivered,
+in local time. One long session may work on other things before and after: those are not the order's.
+A message without a timestamp counts once the order is named.
 """
 
 from __future__ import annotations
@@ -14,7 +19,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -36,6 +41,19 @@ def order_pattern(ids: list[str]) -> re.Pattern:
 class Transcript:
     mentions: set[str] = field(default_factory=set)
     usage: dict[str, list[int]] = field(default_factory=dict)  # message id -> the four counts
+    first: dict[str, tuple[int, datetime | None]] = field(default_factory=dict)  # order -> (line, time) first named
+    at: dict[str, tuple[int, datetime | None]] = field(default_factory=dict)     # message id -> (line, time) first seen
+
+
+def _time(value) -> datetime | None:
+    """An entry's ISO timestamp (`2026-12-10T17:03:00.123Z`) as an aware datetime, None when absent or bad."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
 
 
 def _count(value) -> int:
@@ -62,7 +80,10 @@ def read_transcript(path: Path, pattern: re.Pattern) -> Transcript:
                     continue
                 if not isinstance(entry, dict):
                     continue
+                when = _time(entry.get("timestamp"))
                 out.mentions |= found
+                for oid in found:
+                    out.first.setdefault(oid, (n, when))
                 message = entry.get("message")
                 if entry.get("type") != "assistant" or not isinstance(message, dict):
                     continue
@@ -74,6 +95,7 @@ def read_transcript(path: Path, pattern: re.Pattern) -> Transcript:
                 seen = out.usage.get(str(key))
                 # the blocks of one message carry its usage each; the last may hold the final output count
                 out.usage[str(key)] = counts if seen is None else [max(a, b) for a, b in zip(seen, counts)]
+                out.at.setdefault(str(key), (n, when))
         except OSError:
             pass
     return out
@@ -85,19 +107,37 @@ class Scan:
     shared: list[tuple[str, list[str]]] = field(default_factory=list)  # (transcript, its orders) for 2+ orders
 
 
-def scan(logs: Path, ids: list[str]) -> Scan:
-    """Sum the tokens of every transcript under `logs` per order in `ids`."""
+def scan(logs: Path, ids: list[str], until: dict[str, date | None] | None = None) -> Scan:
+    """Sum the tokens of every transcript under `logs` per order in `ids`: each order's part of each
+    transcript (module docstring), up to the end of its day in `until` (its delivery) when given."""
+    until = until or {}
     result = Scan()
     if not ids or not logs.is_dir():
         return result
     pattern = order_pattern(ids)
     per_order: dict[str, dict[str, list[int]]] = {}
-    parents: dict[Path, set[str]] = {}
+    parents: dict[Path, Transcript] = {}
 
-    def take(t: Transcript, owners: set[str], label: str) -> None:
+    def belongs(t: Transcript, key: str, oid: str, start: tuple[int | None, datetime | None]) -> bool:
+        line, when = t.at.get(key, (0, None))
+        first_line, first_time = start
+        if first_line is not None and line < first_line:
+            return False   # before the order was named in this transcript
+        if first_line is None and first_time is not None and when is not None and when < first_time:
+            return False   # a sub-agent's message from before its parent named the order
+        last = until.get(oid)
+        return last is None or when is None or when.astimezone().date() <= last
+
+    def take(t: Transcript, owners: set[str], label: str, parent: Transcript | None = None) -> None:
         for oid in owners:
             merged = per_order.setdefault(oid, {})
+            if oid in t.first:
+                start = (t.first[oid][0], None)
+            else:
+                start = (None, parent.first[oid][1] if parent is not None and oid in parent.first else None)
             for key, counts in t.usage.items():
+                if not belongs(t, key, oid, start):
+                    continue
                 seen = merged.get(key)
                 merged[key] = counts if seen is None else [max(a, b) for a, b in zip(seen, counts)]
         if len(owners) > 1:
@@ -105,17 +145,18 @@ def scan(logs: Path, ids: list[str]) -> Scan:
 
     for path in sorted(logs.glob("*/*.jsonl")):
         t = read_transcript(path, pattern)
-        parents[path] = t.mentions
+        parents[path] = t
         take(t, t.mentions, f"{path.parent.name}/{path.stem}")
     for path in sorted(logs.glob("*/*/subagents/*.jsonl")):
         session = path.parent.parent
         parent = session.parent / f"{session.name}.jsonl"
         t = read_transcript(path, pattern)
-        inherited = parents.get(parent, set())
+        parent_t = parents.get(parent)
+        inherited = parent_t.mentions if parent_t is not None else set()
         owners = t.mentions | inherited
         # a sub-agent of a session already noted as shared is not noted again
         label = f"{session.parent.name}/{session.name} sub-agent {path.stem}"
-        take(t, owners, label if owners != inherited else "")
+        take(t, owners, label if owners != inherited else "", parent_t)
     result.shared = [(label, owners) for label, owners in result.shared if label]
     result.tokens = {oid: [sum(c[i] for c in msgs.values()) for i in range(len(USAGE_KEYS))]
                      for oid, msgs in per_order.items()}
