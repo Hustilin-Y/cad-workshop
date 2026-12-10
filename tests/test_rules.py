@@ -15,8 +15,14 @@ def profile():
     return load_profile()
 
 
+def _apply(shape, down, marks, p, off, bridges=()):
+    """(the part with the rules applied, the report lines): `rules.run_rules` without the counts."""
+    result = rules.run_rules(shape, down, marks, p, off, bridges)
+    return result.shape, result.lines
+
+
 def test_bed_chamfer_on_a_plain_box(profile):
-    out, lines = rules.apply_rules(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
+    out, lines = _apply(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
     assert out.volume == pytest.approx(20 * 20 * 10 - 4 * 20 * profile.bed_chamfer_mm**2 / 2, rel=0.01)
     assert any(l.startswith("bed chamfer") for l in lines)
     assert "bed chamfer 0.4 mm on 4 edges" in lines
@@ -26,7 +32,7 @@ def test_no_bed_chamfer_next_to_a_mating_face(profile):
     part = Box(20, 20, 10)
     side = part.faces().sort_by(Axis.X)[-1]               # the face at X = +10
     roles.mark(side, "mating", "slide")
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, frozenset())
     assert any(l.startswith("bed chamfer 0.4 mm on 3 edges") for l in lines)
     s = profile.bed_chamfer_mm / 4
     assert out.is_inside((10 - s, 0, -5 + s))             # the mating face's bed edge stays sharp
@@ -35,19 +41,19 @@ def test_no_bed_chamfer_next_to_a_mating_face(profile):
 
 def test_no_bed_chamfer_at_a_mating_hole(profile):
     part = Pos(0, 0, 5) * Box(30, 20, 10) - Pos(0, 0, 10) * fasteners.clearance_hole("M3", 10, profile)
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, frozenset())
     assert "bed chamfer 0.4 mm on 4 edges, 1 edge next to mating or thread faces left sharp" in lines
 
 
 def test_existing_bed_chamfer_is_not_chamfered_again(profile):
-    once, _ = rules.apply_rules(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset({"teardrop"}))
-    _, lines = rules.apply_rules(once, (0, 0, -1), [], profile, frozenset({"teardrop"}))
+    once, _ = _apply(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset({"teardrop"}))
+    _, lines = _apply(once, (0, 0, -1), [], profile, frozenset({"teardrop"}))
     assert not any(l.startswith("bed chamfer 0.4 mm on") for l in lines)
 
 
 def test_teardrop_on_a_horizontal_hole(profile):
     part = Box(20, 20, 20) - Rot(0, 90, 0) * Cylinder(3, 20)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
+    out, lines = _apply(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
     assert out.volume < part.volume
     assert "teardrop on 1 hole" in lines
     roof = 3**2 * (1 - math.pi / 4) * 20                   # a 45 deg roof over a circle of radius 3
@@ -58,7 +64,7 @@ def test_teardrop_on_a_horizontal_hole(profile):
 
 def test_teardrop_points_against_down(profile):
     part = Box(20, 20, 20) - Rot(0, 90, 0) * Cylinder(3, 20)
-    out, lines = rules.apply_rules(part, (0, 1, 0), [], profile, frozenset({"bed_chamfer"}))
+    out, lines = _apply(part, (0, 1, 0), [], profile, frozenset({"bed_chamfer"}))
     assert "teardrop on 1 hole" in lines
     assert not out.is_inside((0, -3.5, 0)) and out.is_inside((0, 3.5, 0))
 
@@ -67,7 +73,7 @@ def test_vertical_and_large_holes_left_alone(profile):
     vertical = Box(20, 20, 20) - Cylinder(3, 20)
     big = Box(40, 40, 40) - Rot(0, 90, 0) * Cylinder(profile.teardrop_max_d_mm / 2 + 1, 40)
     for part in (vertical, big):
-        out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
+        out, lines = _apply(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
         assert out.volume == pytest.approx(part.volume)
         assert not any(l.startswith("teardrop on") for l in lines)
 
@@ -76,7 +82,7 @@ def test_existing_up_teardrop_left_alone(profile):
     # The tool runs down its Z; turned about Y by 90 deg it runs along X, its own -X then points up.
     tool = fasteners.clearance_hole("M3", 20, profile, up=(-1, 0, 0)).rotate(Axis.Y, 90)
     part = Box(20, 20, 20) - Pos(10, 0, 0) * tool
-    _, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
+    _, lines = _apply(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
     assert not any(l.startswith("teardrop on") for l in lines)
 
 
@@ -86,45 +92,45 @@ def test_thread_hole_left_alone(profile):
     tube = threads.internal_thread_tube(16, 10, 1.5, 20, p=profile)      # along Z from 0 to 20
     part = Box(20, 30, 30) - Rot(0, 90, 0) * Cylinder(8, 20) + Rot(0, 90, 0) * Pos(0, 0, -10) * tube
     marks = roles.drain()
-    _, lines = rules.apply_rules(part, (0, 0, -1), marks, profile, frozenset({"bed_chamfer"}))
+    _, lines = _apply(part, (0, 0, -1), marks, profile, frozenset({"bed_chamfer"}))
     assert not any(l.startswith("teardrop on") for l in lines)
 
 
 def test_roof_through_a_thin_wall_skipped(profile):
     part = Box(20, 20, 8) - Rot(0, 90, 0) * Pos(0, 0, 0) * Cylinder(3, 20)   # 1 mm of wall above the hole
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
+    out, lines = _apply(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
     assert out.volume == pytest.approx(part.volume)
     assert any(l.startswith("teardrop skipped on 1 hole") for l in lines)
 
 
 def test_turned_part_uses_down(profile):
-    _, lines = rules.apply_rules(Box(20, 10, 5), (1, 0, 0), [], profile, frozenset({"teardrop"}))
+    _, lines = _apply(Box(20, 10, 5), (1, 0, 0), [], profile, frozenset({"teardrop"}))
     assert "bed chamfer 0.4 mm on 4 edges" in lines
 
 
 def test_refused_chamfer_keeps_geometry(profile, monkeypatch):
     monkeypatch.setattr(finish, "bevel", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("OCCT")))
-    out, lines = rules.apply_rules(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
+    out, lines = _apply(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
     assert out.volume == pytest.approx(4000) and any("skipped" in l for l in lines)
 
 
 def test_bed_chamfer_skipped_over_the_edge_cap(profile, monkeypatch):
     monkeypatch.setattr(rules, "BED_CHAMFER_MAX_EDGES", 3)
-    out, lines = rules.apply_rules(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
+    out, lines = _apply(Box(20, 20, 10), (0, 0, -1), [], profile, frozenset())
     assert out.volume == pytest.approx(4000)
     assert "bed chamfer skipped: 4 bed edges, over the limit of 3 (RULES_OFF to silence)" in lines
 
 
 def test_rules_off(profile):
     part = Box(20, 20, 10)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer", "teardrop"}))
+    out, lines = _apply(part, (0, 0, -1), [], profile, frozenset({"bed_chamfer", "teardrop"}))
     assert out.volume == pytest.approx(part.volume)
     assert "bed chamfer off (RULES_OFF)" in lines and "teardrop off (RULES_OFF)" in lines
 
 
 def test_each_body_of_a_multi_body_part(profile):
     part = Pos(-20, 0, 5) * Box(10, 10, 10) + Pos(20, 0, 5) * Box(10, 10, 10)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, frozenset({"teardrop"}))
+    out, lines = _apply(part, (0, 0, -1), [], profile, frozenset({"teardrop"}))
     assert len(out.solids()) == 2
     assert "bed chamfer 0.4 mm on 8 edges" in lines
 
@@ -210,7 +216,7 @@ def test_coupon_holes_stay_sharp_like_the_fits_they_calibrate(profile, feature, 
     from cadlib import coupon
 
     made = coupon.make(feature, profile)
-    _, lines = rules.apply_rules(made.body, (0, 0, -1), roles.drain(), profile, frozenset({"teardrop"}))
+    _, lines = _apply(made.body, (0, 0, -1), roles.drain(), profile, frozenset({"teardrop"}))
     assert lines[0].endswith(f"{holes} edges next to mating or thread faces left sharp")
 
 
@@ -220,7 +226,7 @@ def test_press_hole_left_round_clearance_hole_roofed(profile):
     clearance = fasteners.clearance_hole("M3", 30, profile)            # free, through
     part = (Box(30, 20, 20) - Pos(15, -5, 0) * Rot(0, 90, 0) * insert
             - Pos(15, 5, 0) * Rot(0, 90, 0) * clearance)              # both along X, entering at X = +15
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
     assert "teardrop on 1 hole, 1 press/slide hole left round" in lines
     r = fasteners.clearance_d("M3", profile) / 2
     assert part.volume - out.volume == pytest.approx(r**2 * (1 - math.pi / 4) * 30, rel=0.01)
@@ -230,7 +236,7 @@ def test_press_hole_left_round_clearance_hole_roofed(profile):
 
 def test_only_a_press_hole_says_so(profile):
     part = Box(30, 20, 20) - Pos(15, 0, 0) * Rot(0, 90, 0) * fasteners.insert_hole("M3", profile)
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, frozenset({"bed_chamfer"}))
     assert out.volume == pytest.approx(part.volume)
     assert "teardrop: no horizontal hole to roof, 1 press/slide hole left round" in lines
 
@@ -253,7 +259,7 @@ def _plate_with_counterbore(profile, entry_on_bed: bool, **kw):
 
 def test_upside_down_counterbore_gets_membrane(profile):
     part = _plate_with_counterbore(profile, entry_on_bed=True)
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
     assert "sacrificial bridge on 1 counterbore (drill or push through after printing)" in lines
     d = fasteners.clearance_d("M3", profile)
     membrane = math.pi * (d / 2) ** 2 * 2 * profile.layer_mm
@@ -266,14 +272,14 @@ def test_upside_down_counterbore_gets_membrane(profile):
 @pytest.mark.parametrize("bridge", ["stepped", "sacrificial"])
 def test_counterbore_with_bridge_argument_left_alone(profile, bridge):
     part = _plate_with_counterbore(profile, entry_on_bed=True, bridge=bridge)
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
     assert out.volume == pytest.approx(part.volume)
     assert not any(l.startswith("sacrificial bridge on") for l in lines)
 
 
 def test_counterbore_facing_up_left_alone(profile):
     part = _plate_with_counterbore(profile, entry_on_bed=False)
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
     assert out.volume == pytest.approx(part.volume)
     assert "sacrificial bridge: no upside-down counterbore" in lines
 
@@ -284,7 +290,7 @@ def test_two_counterbores_of_one_size_only_the_upside_down_one_bridged(profile):
             - Pos(10, 0, 10) * fasteners.counterbore_hole("M3", 10, profile))
     bridges = rules.drain_bridges()
     assert len(bridges) == 1                                   # the same tool twice registers once
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, bridges)
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, bridges)
     assert "sacrificial bridge on 1 counterbore (drill or push through after printing)" in lines
     step = fasteners.metric("M3").head_h + profile.layer_mm
     assert out.is_inside((-10, 0, step + profile.layer_mm)) and not out.is_inside((10, 0, step + profile.layer_mm))
@@ -294,7 +300,7 @@ def test_upside_down_nut_pocket_gets_membrane(profile):
     pocket = fasteners.nut_pocket("M3", profile)
     hole = fasteners.clearance_hole("M3", 10, profile)
     part = Pos(0, 0, 5) * Box(30, 30, 10) - Rot(180, 0, 0) * pocket - Pos(0, 0, 10) * hole
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
     assert "sacrificial bridge on 1 counterbore (drill or push through after printing)" in lines
     d = fasteners.clearance_d("M3", profile)
     assert out.volume - part.volume == pytest.approx(math.pi * (d / 2) ** 2 * 2 * profile.layer_mm, rel=0.05)
@@ -305,7 +311,7 @@ def test_plain_hole_into_a_ceiling_left_alone(profile):
     tool = fasteners.counterbore_hole("M3", 10, profile)              # registers the candidate, facing up
     part = (Pos(0, 0, 10) * Box(40, 40, 20) - Pos(0, 0, 4) * Box(30, 30, 8)   # a cavity under the top
             - Pos(0, 0, 20) * fasteners.clearance_hole("M3", 12, profile) - Pos(15, 0, 20) * tool)
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_BRIDGE, rules.drain_bridges())
     assert out.volume == pytest.approx(part.volume)
 
 
@@ -333,7 +339,7 @@ def test_bottom_fillet_becomes_chamfer(profile):
     from build123d import chamfer
 
     part = _box_with_fillet(-1)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
     assert _cylinders(out) == _cylinders(part) - 1
     legs = 3.0 * rules.CONVEX_CHAMFER_FACTOR                 # tangent to the arc (ruling P25)
     box = Pos(0, 0, 10) * Box(30, 20, 20)
@@ -345,21 +351,21 @@ def test_bottom_fillet_becomes_chamfer(profile):
 
 def test_top_fillet_stays(profile):
     part = _box_with_fillet(+1)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
     assert out.volume == pytest.approx(part.volume) and _cylinders(out) == _cylinders(part)
     assert "overhang chamfer: no fillet facing down" in lines
 
 
 def test_fillet_facing_down_when_turned(profile):
     part = _box_with_fillet(+1)                       # on top in the file, printed upside down
-    out, lines = rules.apply_rules(part, (0, 0, 1), [], profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, 1), [], profile, ONLY_OVERHANG)
     assert _cylinders(out) == _cylinders(part) - 1
 
 
 def test_defeaturing_failure_keeps_fillet(profile, monkeypatch):
     monkeypatch.setattr(rules, "_defeature", lambda *a, **k: None)
     part = _box_with_fillet(-1)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
     assert out.volume == pytest.approx(part.volume) and _cylinders(out) == _cylinders(part)
     assert any(l.startswith("overhang chamfer skipped on 1 fillet: OCCT refused, geometry unchanged") for l in lines)
 
@@ -369,7 +375,7 @@ def test_horizontal_hole_near_a_bottom_fillet_keeps_its_cylinder(profile):
     bottom fillet keep their cylinders; the fillet alone turns into a chamfer."""
     part = (_box_with_fillet(-1) - Pos(0, -4, 4) * Rot(0, 90, 0) * Cylinder(1.5, 30)
             - Pos(15, 4, 4) * Rot(0, 90, 0) * fasteners.clearance_hole("M3", 30, profile))
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
     assert "overhang chamfer on 1 fillet (r 3 mm: chamfer 1.76 mm)" in lines
     assert _cylinders(out) == _cylinders(part) - 1
     assert not out.is_inside((0, -4, 4)) and not out.is_inside((0, 4, 4))
@@ -379,7 +385,7 @@ def test_fillet_next_to_a_mating_face_stays(profile):
     part = _box_with_fillet(-1)
     side = part.faces().sort_by(Axis.Y)[0]                       # the face at Y = -10, tangent to the fillet
     roles.mark(side, "mating", "slide")
-    out, lines = rules.apply_rules(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, -1), roles.drain(), profile, ONLY_OVERHANG)
     assert out.volume == pytest.approx(part.volume)
     assert "overhang chamfer: no fillet facing down, 1 next to mating or thread faces left round" in lines
 
@@ -395,7 +401,7 @@ def test_convex_chamfer_keeps_the_corner_wall(profile):
     body = fillet(inner, ri)
     outer = min(body.edges().filter_by(Axis.Y), key=lambda e: abs(e.center().X) + abs(e.center().Z))
     part = fillet(outer, ri + t)
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
+    out, lines = _apply(part, (0, 0, -1), [], profile, ONLY_OVERHANG)
     assert any(l.startswith("overhang chamfer on 1 fillet (r 11 mm: chamfer 6.44 mm)") for l in lines)
     assert (part - out).volume < 1e-3                         # nothing of the filleted part is lost
     c = ri + t                                                # the roundings' common centre, on the diagonal
@@ -419,17 +425,17 @@ def test_refused_batch_falls_back_tool_by_tool(profile, monkeypatch):
     real = rules._boolean
     monkeypatch.setattr(rules, "_boolean", lambda shape, tools, op: None if len(tools) > 1 else real(shape, tools, op))
     holes = Box(30, 20, 20) - Pos(0, -5, 0) * Rot(0, 90, 0) * Cylinder(2, 30) - Pos(0, 5, 0) * Rot(0, 90, 0) * Cylinder(2, 30)
-    out, lines = rules.apply_rules(holes, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
+    out, lines = _apply(holes, (0, 0, -1), [], profile, frozenset({"bed_chamfer"}))
     assert "teardrop on 2 holes" in lines and out.volume < holes.volume
 
     tool = fasteners.counterbore_hole("M3", 10, profile)
     plate = Pos(0, 0, 5) * Box(40, 20, 10) - Pos(-10, 0, 0) * Rot(180, 0, 0) * tool - Pos(10, 0, 0) * Rot(180, 0, 0) * tool
     marks, bridges = roles.drain(), rules.drain_bridges()
-    _, lines = rules.apply_rules(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
+    _, lines = _apply(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
     assert "sacrificial bridge on 2 counterbores (drill or push through after printing)" in lines
 
     monkeypatch.setattr(rules, "_boolean", lambda shape, tools, op: None)
-    out, lines = rules.apply_rules(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
+    out, lines = _apply(plate, (0, 0, -1), marks, profile, ONLY_BRIDGE, bridges)
     assert out.volume == pytest.approx(plate.volume)
     assert any(l.startswith("sacrificial bridge skipped on 2 counterbores: OCCT refused, geometry unchanged") for l in lines)
 
@@ -457,7 +463,7 @@ def test_refused_bed_chamfer_over_the_one_by_one_limit_skips(profile, within_bud
 
     part = _peg_plate(15)
     t = time.perf_counter()
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_BED)
+    out, lines = _apply(part, (0, 0, -1), [], profile, ONLY_BED)
     within_budget(time.perf_counter() - t, 4.0)
     assert out is part
     assert (f"bed chamfer skipped: OCCT refused 120 bed edges at once, over the one-by-one limit of "
@@ -467,7 +473,7 @@ def test_refused_bed_chamfer_over_the_one_by_one_limit_skips(profile, within_bud
 
 def test_refused_bed_chamfer_under_the_limit_goes_edge_by_edge(profile):
     part = _peg_plate(2)                                              # 16 bed edges
-    out, lines = rules.apply_rules(part, (0, 0, -1), [], profile, ONLY_BED)
+    out, lines = _apply(part, (0, 0, -1), [], profile, ONLY_BED)
     assert lines[0].startswith("bed chamfer 0.4 mm on ") and " of 16 edges (OCCT: " in lines[0]
     assert out.volume < part.volume
 

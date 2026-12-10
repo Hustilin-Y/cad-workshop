@@ -36,7 +36,7 @@ def test_tetp2_cantilever_within_3_percent_of_timoshenko():
     L, B, H, E, NU, F = 100.0, 10.0, 10.0, 3500.0, 0.35, 10.0
     m = MeshTet.init_tensor(np.linspace(0, L, 31), np.linspace(-B / 2, B / 2, 4), np.linspace(0, H, 4))
     loads, support = _declared(LOADS=[{"n": F, "at": (L, 0, H / 2), "dir": "-z"}], SUPPORT="-x")
-    field = fea.analyse(m.p.T, m.t.T, loads, support, E, NU, load_radius=2.0)
+    (field,) = fea.analyse_cases(m.p.T, m.t.T, [loads], support, E, NU, load_radius=2.0)
     inertia = B * H**3 / 12
     g = E / (2 * (1 + NU))
     kappa = 10 * (1 + NU) / (12 + 11 * NU)
@@ -254,7 +254,7 @@ def test_several_cases_solve_on_one_matrix():
     m = MeshTet.init_tensor(np.linspace(0, 100, 21), np.linspace(-5, 5, 3), np.linspace(0, 10, 3))
     loads, support = _declared(LOADS=CASES, SUPPORT="-x")
     both = fea.analyse_cases(m.p.T, m.t.T, [[loads[0]], [loads[1]]], support, 3500, 0.35, load_radius=6.0)
-    alone = fea.analyse(m.p.T, m.t.T, [loads[1]], support, 3500, 0.35, load_radius=6.0)
+    (alone,) = fea.analyse_cases(m.p.T, m.t.T, [[loads[1]]], support, 3500, 0.35, load_radius=6.0)
     assert np.allclose(both[1].displacement, alone.displacement, atol=1e-6)
     assert np.abs(both[1].displacement).max() > 3 * np.abs(both[0].displacement).max()
 
@@ -304,7 +304,7 @@ def _solve_plate(bores, extra=()):
         LOADS=[{"n": 20, "at": (58, 10, 3), "dir": "-y"}],
         SUPPORT=[regions.hole((x, 10, 3), "z", 4.0) for x in bores] + list(extra)))
     loads, support = declared
-    return fea.analyse(pts, tets, loads, support, 2000.0, 0.35, load_radius=2.0)
+    return fea.analyse_cases(pts, tets, [loads], support, 2000.0, 0.35, load_radius=2.0)[0]
 
 
 @needs_fea

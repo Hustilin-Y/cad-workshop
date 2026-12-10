@@ -15,12 +15,15 @@ into the `printer.toml` key the build names at the end.
 | `leak` | water, 24 hours on a paper towel (cups with walls of 2, 4, 6 perimeters, even counts only; print with the `watertight` goal) | 2 to 6 by 2 | `watertight_lines` |
 | `shaft` | the real shaft of `--size` (a `cadlib.shafts` name: pot-6d, pot-6k18, nema17-5d, n20-3d, square-8), the flat lined up | 0.0 to 0.45 by 0.05 | `shaft_press_mm` (pressed on), `shaft_slide_mm` (slides in) |
 | `snap` | your thumb: press each arm's tip to the post beside it, 20 times (opened often) or once and hold (assembled once) | 1 to 4% strain by 0.5 | `[materials.<plastic>]` `snap_strain_repeat` / `snap_strain_once`, as a fraction |
+| `friction` | a ramp of each angle and the loose block: lay the block on a ramp and see if it slides off by itself | 10 to 35° by 2.5 | `[materials.<plastic>]` `friction_mu`, the tan of the first angle it slides at |
+| `detent` | each rotor on its stator's pin, turned by hand both ways | 0.60 to 1.05 by 0.15 | `[tolerances]` `detent_depth_mm` |
+| `pilot` | a real self-tapping (or machine) screw of `--size` (default M3) | 2.4 to 3.0 by 0.1 | `cadlib.fasteners` `SELF_TAP_D` |
 | `bend` | a bucket of water hung from a rider at mid-span, the bar on two supports 64 mm apart (five 10 x 4 bars and two riders; `--series A` lying, `B` standing, `C` solid lying) | no range | `[materials.<plastic>]`: `k_z_asprinted` from B, the as-printed strength from A and C |
 
 Options: `--from`, `--to`, `--step` change the range, `--nozzle`, `--material` the profile,
 `--print-ready` writes the print manifest for bambu-mcp. A coupon printed in another plastic than
-PLA: `[tolerances]` hold the PLA values and each plastic adds its `clearance_add_mm`, so the build
-tells you what to subtract. Printed threads below M6 don't build yet. The `bend` coupon has no range:
+PLA: the value that fits goes under the same key into that plastic's own `[materials.<plastic>]`
+table, where it replaces `[tolerances]` plus the plastic's `clearance_add_mm`; the build says so. Printed threads below M6 don't build yet. The `bend` coupon has no range:
 its text gives the break load the current data predict and how to turn the measured loads into a
 factor (the series minimum or mean − 2·s, never the mean). Examples:
 

@@ -67,11 +67,6 @@ def max_piece_cells(p: Profile) -> int:
     return int(min(ux, uy) // PITCH)
 
 
-def split_counts(n: int, limit: int) -> list[int]:
-    """n cells in as few pieces of at most `limit` as possible, as equal as possible, larger first."""
-    return _even(n, math.ceil(n / limit))
-
-
 def _even(n: int, k: int) -> list[int]:
     base, extra = divmod(n, k)
     return [base + 1] * extra + [base] * (k - extra)

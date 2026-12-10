@@ -442,11 +442,7 @@ def _check_case(report: Report, loads, support, mesh, material: str, pl, print_d
     """The beam estimate for loads acting together: (the shell's stress factor, the safety factor)."""
     ks = [duration_factor(l, material, path) for l in loads]
     weighted = [replace(l, force_n=l.force_n / k) for l, k in zip(loads, ks)]
-    if not support.is_beam:
-        report.add("Load", "info", "the part is held by regions (" + ", ".join(r.describe() for r in support.regions)
-                   + "), not as a beam: no beam estimate, build --fea checks it")
-        return 1.0
-    a = support.axis
+    a = support.axis                                   # a beam: check_loads handles a part held by regions
     proj = mesh.vertices @ a
     s0, s1 = float(proj.min()), float(proj.max())
     for i, l in enumerate(loads):

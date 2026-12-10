@@ -126,12 +126,6 @@ def _comp_of(ib) -> np.ndarray:
     return comp
 
 
-def analyse(points: np.ndarray, tets: np.ndarray, loads, support, young: float, poisson: float,
-            *, load_radius: float) -> Field:
-    """Solves the part held by `support` under `loads` (cadlib.loads Load/Support, forces as given)."""
-    return analyse_cases(points, tets, [loads], support, young, poisson, load_radius=load_radius)[0]
-
-
 def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: float, poisson: float,
                   *, load_radius: float) -> list[Field]:
     """One Field per load case (a list of loads each), on one assembled matrix and one multigrid."""
