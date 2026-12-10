@@ -5,6 +5,7 @@ Fast tests use grids under 2 k elements. The whole-part runs are marked slow.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -326,3 +327,57 @@ def test_sag_limit_adds_material_for_a_light_load(tmp_path):
     assert meta["sag"] <= meta["sag_limit"] * 1.2 or meta["limit"] == "max"
     (soft_meta, _), = _load_frozen(tmp_path / "a.npz").values()
     assert soft_meta["sag"] is None
+
+
+# --- the examples' frozen results ------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Every build of an example that reads its committed topology.npz: (folder, --material, --set items).
+# The topology examples print in PETG (PRINT_HINTS), so their file holds the default and the PETG build.
+FROZEN_BUILDS = [
+    ("parts/example-topology", None, []),
+    ("parts/example-topology", "petg", []),
+    ("parts/example-topology-plate", None, []),
+    ("parts/example-topology-plate", "petg", []),
+    *(("parts/example-styles", None, [f"STYLE={s!r}", "DRIVEN=True"]) for s in ("hitech", "gaudi", "parametric", "biomech")),
+]
+
+
+class _Keyed(Exception):
+    """Stops a build at its topology key: the optimisation and the body are not needed to compare it."""
+
+
+def test_every_committed_frozen_file_is_checked():
+    committed = {f.parent.relative_to(ROOT).as_posix() for base in ("parts", "remix")
+                 for f in (ROOT / base).glob("example-*/topology.npz")}
+    assert committed == {folder for folder, _, _ in FROZEN_BUILDS}, "add the example's builds to FROZEN_BUILDS"
+
+
+@pytest.mark.parametrize("folder,material,sets", FROZEN_BUILDS,
+                         ids=lambda v: v if isinstance(v, str) else ",".join(v) if isinstance(v, list) else None)
+def test_example_frozen_topology_matches_its_model(folder, material, sets, monkeypatch):
+    """The key a build of the example computes (a hash of its domain, keep, avoid, loads, plastic and
+    settings) is in its committed topology.npz. Otherwise the model or an input changed and the file is
+    stale: CI's CAD_TOPOLOGY=frozen build fails and the server cannot build it."""
+    import cadlib.topology as tp
+    from cad import apply_overrides, load_model, run_model
+    from cadlib.config import load_profile
+
+    keys, real_key = [], tp._key
+
+    def record(*a, **kw):
+        keys.append(real_key(*a, **kw))
+        raise _Keyed
+
+    monkeypatch.setattr(tp, "_key", record)
+    module = load_model(ROOT / folder)
+    apply_overrides(module, sets)
+    with pytest.raises(_Keyed):
+        run_model(module, load_profile(material=material) if material else load_profile())
+    frozen = tp._load_frozen(ROOT / folder / tp.FROZEN_FILE)
+    command = " ".join(["uv run cad.py build", folder, *(f"--set {s}" for s in sets),
+                        *([f"--material {material}"] if material else [])])
+    assert keys[0] in frozen, (f"{folder}/{tp.FROZEN_FILE} has no result for key {keys[0]} (it holds "
+                               f"{sorted(frozen)}): the model or its inputs changed. Refreeze with `{command}` (add --topo "
+                               "where the file held a full result) and commit the file")
