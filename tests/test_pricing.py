@@ -1,5 +1,6 @@
 """C5: the customer price (cadlib.pricing) and `cad.py order quote`."""
 
+import re
 from datetime import date
 
 import pytest
@@ -146,3 +147,42 @@ def test_order_quote_refuses(root, capsys, extra, word):
     assert main(["order", "quote", "2026-12-01-cap"]) == 2
     assert word in capsys.readouterr().out
     assert (folder / "brief.md").read_bytes() == before
+
+
+PIECES_MODEL = '''
+from build123d import Box
+def build(p):
+    return [("a", Box(30, 20, 10), 1), ("b", Box(30, 20, 10), 2)]
+'''
+
+
+def _grams(out: str) -> float:
+    return float(re.search(r"\((\d+) g of ", out).group(1))
+
+
+def test_order_quote_preliminary_counts_every_piece(root, capsys):
+    _order(root, 'design_level = "file"\n')
+    assert main(["order", "quote", "2026-12-01-cap", "--dry-run"]) == 0
+    whole = _grams(capsys.readouterr().out)
+    (root / "parts" / "cap" / "model.py").write_text(PIECES_MODEL, encoding="utf-8")
+    assert main(["order", "quote", "2026-12-01-cap", "--dry-run"]) == 0
+    assert _grams(capsys.readouterr().out) == pytest.approx(3 * whole, abs=2)   # a + 2 × b, each the box
+
+
+def test_order_quote_refuses_an_unknown_material(root, capsys):
+    folder = _order(root, 'design_level = "file"\n')
+    brief = folder / "brief.md"
+    brief.write_text(brief.read_text(encoding="utf-8").replace('material = "PLA"', 'material = "PLA+"'),
+                     encoding="utf-8")
+    assert main(["order", "quote", "2026-12-01-cap"]) == 2
+    out = capsys.readouterr().out
+    assert "PLA+" in out and "PETG" in out and "ASA" in out
+
+
+def test_order_quote_takes_the_material_in_any_case(root, capsys):
+    folder = _order(root, 'design_level = "file"\n')
+    brief = folder / "brief.md"
+    brief.write_text(brief.read_text(encoding="utf-8").replace('material = "PLA"', 'material = "petg"'),
+                     encoding="utf-8")
+    assert main(["order", "quote", "2026-12-01-cap", "--dry-run"]) == 0
+    assert "g of PETG" in capsys.readouterr().out

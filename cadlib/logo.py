@@ -223,6 +223,18 @@ def _check_footprint(body: mf.Manifold, footprint: mf.CrossSection, frame: np.nd
                          "(an edge, a rounding, a hole or a recess closer than the margin)")
 
 
+def _check_depth(body: mf.Manifold, footprint: mf.CrossSection, frame: np.ndarray, pocket: float,
+                 wall: float) -> None:
+    """Solid material under the whole sunk logo down to the pocket's floor plus a printable wall:
+    otherwise the pocket cuts through the wall (two bodies, the relief out of the back)."""
+    need = pocket + wall
+    below = _extrude(footprint, -need, -0.02).transform(frame)
+    missing = footprint.area() - (body ^ below).volume() / (need - 0.02)   # mm² of area short of the depth
+    if missing > 0.1:
+        raise ValueError(f"the sunk logo needs a wall at least {need:.1f} mm thick under it (a {pocket:.1f} mm "
+                         f"pocket + a {wall:.1f} mm wall): use mode='emboss' or a thicker wall")
+
+
 def place_logo(body, origin, normal, up=(0, 0, 1), height: float = 20.0, mode: str = "emboss",
                base: float | None = None, step: float | None = None, check: bool = True,
                margin: float | None = None, p=None):
@@ -265,6 +277,7 @@ def place_logo(body, origin, normal, up=(0, 0, 1), height: float = 20.0, mode: s
         niche = sil.offset(gap, mf.JoinType.Round, 2.0, SEGMENTS)
         if check:
             _check_footprint(m, with_margin(niche), frame)
+            _check_depth(m, niche, frame, total, p.min_wall_mm)
         pocket = _extrude(niche, -total, 1.0)
         logo = logo_relief(height, base + LOGO_EMBED, step, min_line=min_line).translate((0, 0, -total - LOGO_EMBED))
         result = (m - pocket.transform(frame)) + logo.transform(frame)

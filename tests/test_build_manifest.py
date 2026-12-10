@@ -81,6 +81,19 @@ def test_hints_from_model(tmp_path):
     assert _manifest(folder)["hints"] == {"walls": 4}
 
 
+def test_declared_loads_set_the_loads_hint(tmp_path):
+    folder = _part(tmp_path, "PRINT_HINTS = {'walls': 4}\n"
+                             "LOADS = [{'kg': 0.2, 'at': (15, 0, 10), 'dir': '-z'}]\nSUPPORT = '-x'\n")
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    assert _manifest(folder)["hints"] == {"walls": 4, "loads": True}
+
+
+def test_no_loads_no_loads_hint(tmp_path):
+    folder = _part(tmp_path)
+    assert main(["build", str(folder), "--print-ready"]) == 0
+    assert "loads" not in _manifest(folder)["hints"]
+
+
 def test_invalid_hint_fails_the_build_naming_the_key(tmp_path, capsys):
     folder = _part(tmp_path, "PRINT_HINTS = {'walls': 99}\n")
     # Exit 2 is the CLI's code for every user error (a model's _validate failure too).
@@ -242,3 +255,14 @@ def test_build_manifest_rules_key_is_optional(tmp_path):
     assert "rules" not in build_manifest(**kw) and "rules" not in build_manifest(**kw, rules={})
     applied = {"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}}
     assert build_manifest(**kw, rules=applied)["rules"] == applied
+
+
+def test_a_name_bambu_mcp_refuses_fails_the_print_ready_build(tmp_path, capsys):
+    folder = tmp_path / "tiny"
+    folder.mkdir()
+    (folder / "model.py").write_text(MODEL.format(extra="").replace("NAME = 'tiny'", "NAME = 'Тримач'"),
+                                     encoding="utf-8")
+    assert main(["build", str(folder), "--print-ready"]) == 2
+    assert "A-Z a-z 0-9" in capsys.readouterr().out
+    assert not list((folder / "out").glob("*.print.json"))
+    assert main(["build", str(folder)]) == 0   # a plain build writes no manifest: the name is fine there

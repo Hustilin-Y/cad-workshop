@@ -438,7 +438,9 @@ def test_second_sheet_same_day_gets_a_new_file_and_a_sidecar(root, monkeypatch, 
     for png in (first, second):
         side = _sidecar(png)
         assert side == {"models": orders.model_hashes(root, ["parts/cap"]),
-                        "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": 0}
+                        "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": 0,
+                        "quote_uah": 350, "quantity": 2, "material": "PETG", "colour": "black",
+                        "deadline": "2026-12-15"}
     text = (folder / "brief.md").read_text(encoding="utf-8")
     assert "- 2026-12-10: sheet approval-2026-12-10.png" in text
     assert "- 2026-12-10: sheet approval-2026-12-10-2.png" in text
@@ -476,6 +478,42 @@ def test_approve_refuses_when_the_model_changed_after_the_sheet(root, monkeypatc
     assert ("the model changed since approval-2026-12-10.png: run `cad.py order sheet 2026-12-01-cap` again "
             "and send the new sheet") in out
     assert (folder / "brief.md").read_bytes() == before
+
+
+@pytest.mark.parametrize("old,new,named", [
+    ("quote_uah = 350", "quote_uah = 420", "quote_uah 350 → 420"),
+    ("quantity = 2", "quantity = 3", "quantity 2 → 3"),
+    ('material = "PETG"', 'material = "PLA"', "material PETG → PLA"),
+    ('colour = "black"', 'colour = "white"', "colour black → white"),
+    ("deadline = 2026-12-15", "deadline = 2026-12-20", "deadline 2026-12-15 → 2026-12-20"),
+])
+def test_approve_refuses_when_the_terms_changed_after_the_sheet(root, monkeypatch, capsys, old, new, named):
+    folder = _order(root)
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    brief = folder / "brief.md"
+    brief.write_text(brief.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    before = brief.read_bytes()
+    capsys.readouterr()
+    assert main(["order", "approve", "2026-12-01-cap"]) == 2
+    out = capsys.readouterr().out
+    assert named in out and "order sheet 2026-12-01-cap" in out
+    assert brief.read_bytes() == before
+
+
+def test_approve_an_old_sidecar_without_terms_warns(root, monkeypatch, capsys):
+    import json
+    folder = _order(root)
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    png = folder / "approval-2026-12-10.png"
+    side = {k: v for k, v in _sidecar(png).items() if k in ("models", "png_sha256", "mismatches")}
+    png.with_suffix(".json").write_text(json.dumps(side), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["order", "approve", "2026-12-01-cap"]) == 0
+    out = capsys.readouterr().out
+    assert "WARN approval-2026-12-10.png records no quote_uah, quantity, material, colour, deadline" in out
+    assert orders.front_matter((folder / "brief.md").read_text(encoding="utf-8"))["status"] == "printing"
 
 
 def test_approve_refuses_a_sheet_without_sidecar(root, monkeypatch, capsys):
@@ -648,3 +686,32 @@ def test_sheet_and_approve_keep_crlf(root, monkeypatch):
     after = raw.decode("utf-8").split("\r\n")
     assert [ln for ln in before if ln not in after and not ln.startswith(("status", "approved_"))] == []
     assert any(ln.startswith("- 2026-12-10: approved approval-2026-12-10.png") for ln in after)
+
+
+MATERIAL_MODEL = '''
+from build123d import Box
+ROD_D = 0.0   # mm, set by build: the plastic the sheet was built for shows in the table
+def build(p):
+    global ROD_D
+    ROD_D = 25.0 if p.material == "PETG" else 99.0
+    return Box(30, 20, 10)
+'''
+
+
+def test_sheet_builds_with_the_orders_material(root, monkeypatch, capsys):
+    folder = _order(root, model=MATERIAL_MODEL)   # material = "PETG"
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    assert "WARN" not in capsys.readouterr().out
+
+
+def test_sheet_refuses_an_unknown_material(root, monkeypatch, capsys):
+    folder = _order(root)
+    brief = folder / "brief.md"
+    brief.write_text(brief.read_text(encoding="utf-8").replace('material = "PETG"', 'material = "PLA+"'),
+                     encoding="utf-8")
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 2
+    out = capsys.readouterr().out
+    assert "PLA+" in out and "PETG" in out
+    assert not list(folder.glob("approval-*.png"))

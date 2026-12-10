@@ -168,6 +168,46 @@ def test_new_remix_rejects_bad_input(workshop, capsys):
     assert "no such file" in out and "isn't supported" in out
 
 
+def _rendered_source(tmp_path: Path, template: str, file_name: str) -> tuple[str, str]:
+    """Render a remix template for an original named `file_name`: (SOURCE, the docstring)."""
+    import ast
+
+    dst = tmp_path / "remix.py"
+    cad._render_template(cad.TEMPLATES / template, dst, "fix", cad._remix_replacements(file_name, "0" * 64))
+    tree = ast.parse(dst.read_text(encoding="utf-8"))   # valid Python whatever the name
+    (source,) = [ast.literal_eval(n.value) for n in tree.body
+                 if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "SOURCE"]
+    assert not [n for n in tree.body if isinstance(n, ast.Expr)][1:]   # nothing but the docstring runs
+    return source, ast.get_docstring(tree)
+
+
+@pytest.mark.parametrize("template", ["remix_mesh.py", "remix_step.py"])
+@pytest.mark.parametrize("file_name", [
+    'a"b.stl', "it's.stl", 'x"""; import os; """.stl', "back\\slash\\N.stl", 'end\\".stl',
+    "Тримач для ключів v2.stl", "two  spaces .3mf",
+])
+def test_remix_template_takes_any_file_name_as_data(tmp_path, template, file_name):
+    source, doc = _rendered_source(tmp_path, template, file_name)
+    assert source == f"source/{file_name}"
+    assert file_name in doc
+
+
+@pytest.mark.parametrize("file_name", ["line\nbreak.stl", "nul\x00.stl", "tab\t.stl", "esc\x1b.stl"])
+def test_remix_refuses_file_names_with_control_characters(file_name):
+    with pytest.raises(cad.UserError, match="control character"):
+        cad._remix_replacements(file_name, "0" * 64)
+
+
+def test_new_remix_keeps_a_cyrillic_name_with_quotes(workshop, capsys):
+    root, downloads = workshop
+    original = downloads / "Тримач 'v2' копія.stl"
+    m.to_mesh(Pos(0, 0, 10) * Box(20, 20, 20)).export(original)
+    assert main(["new", "remix", "holder-ua", str(original)]) == 0
+    folder = root / "remix" / "holder-ua"
+    assert main(["build", str(folder)]) == 0
+    assert "unchanged (SHA-256 matches SOURCE.md)" in capsys.readouterr().out
+
+
 # --- mesh operations ----------------------------------------------------------
 
 
