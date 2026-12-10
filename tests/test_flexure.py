@@ -35,10 +35,10 @@ def test_blade_solid_has_root_fillets():
 def test_numbers_follow_the_book():
     b = fx.Blade(15, 10, 0.8)
     assert fx.stiffness_ratio(b) == pytest.approx(4 * (15 / 0.8) ** 2)       # ~1400, as the notes say
-    e = 2680                                                                   # PLA along the layers
+    e = 2580                                                                   # PLA along the layers
     assert fx.stress(b, 10, "PLA") == pytest.approx(e * 0.4 * math.radians(10) / 15)
-    assert fx.allowable("PLA", 1_000_000) == pytest.approx(39 * 0.1)
-    assert fx.allowable("PLA", 1) == pytest.approx(39)
+    assert fx.allowable("PLA", 1_000_000) == pytest.approx(35 * 0.1)
+    assert fx.allowable("PLA", 1) == pytest.approx(35)
     assert fx.stress(b, fx.max_angle(b, "PLA"), "PLA") == pytest.approx(fx.allowable("PLA"))
     assert fx.euler_load(b, "PLA") == pytest.approx(math.pi ** 2 * e * b.inertia / (0.5 * 15) ** 2)
     assert fx.stop_gap(b, 0, P) == pytest.approx(P.nozzle_mm)

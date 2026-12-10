@@ -178,13 +178,6 @@ class RulesResult:
     applied: dict[str, dict[str, int]]
 
 
-def apply_rules(shape: Shape, down: tuple[float, float, float], marks: list[roles.Mark], p: Profile,
-                off: frozenset[str], bridges: Sequence[BridgeCandidate] = ()) -> tuple[Shape, list[str]]:
-    """(the part with the rules applied, the report lines): `run_rules` without the counts."""
-    result = run_rules(shape, down, marks, p, off, bridges)
-    return result.shape, result.lines
-
-
 def run_rules(shape: Shape, down: tuple[float, float, float], marks: list[roles.Mark], p: Profile,
               off: frozenset[str], bridges: Sequence[BridgeCandidate] = ()) -> RulesResult:
     """The part with the rules applied, the report lines and the counts of what changed.

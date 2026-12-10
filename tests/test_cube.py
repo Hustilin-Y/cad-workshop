@@ -44,4 +44,5 @@ def test_3mf_is_plain_core(tmp_path):
 def test_profile_nozzle_and_material():
     p = load_profile(nozzle=0.6, material="petg")
     assert p.min_wall_mm == 1.8
-    assert p.hole_clearance_mm == pytest.approx(load_profile().hole_clearance_mm + 0.05)   # PLA's value plus PETG's addition
+    assert p.hole_clearance_mm == pytest.approx(0.25)   # PETG's own measured value, not PLA's plus an addition
+    assert load_profile(material="abs").hole_clearance_mm == pytest.approx(load_profile().hole_clearance_mm + 0.1)

@@ -16,11 +16,14 @@ NAME = "{{name}}"
 EXPECTED_BODIES = 1
 SECTION = None      # "x" / "y" / "z" or ("y", 12.5): a section in the preview
 PRINT_DOWN = None   # the side on the bed when printed, if not the model's bottom: "-y", "+z"… (support and overhang checks)
+# HARDWARE = [("screw M3x12", 4), ("insert M3", 4)]   # bought parts per copy (screw, nut, washer, insert, magnet, other ...); [] for none. Priced from hardware.toml
 # LOADS = [{"kg": 5, "at": (120, 0, 10), "dir": "-z", "class": "held"}]   # what it carries ("n": 50 for newtons; class: short, repeated, held, cyclic + "cycles")
 # SUPPORT = "-x"            # where it is held: one side (a cantilever) or ("-x", "+x") (a beam on two supports)
 # ENVIRONMENT = "car-dash"   # where it lives (printer.toml [environments]): the build checks the plastic's heat limit; or SERVICE_TEMP_C = 65
 # RULES_OFF = {"bed_chamfer", "teardrop", "sacrificial_bridge", "overhang_chamfer"}   # turn the compiler's geometry rules off (all four are on by default)
 # LOAD_DIR = (0, 0, -1)     # direction of the load, set by hand: orient prefers layers along it (never derived from LOADS)
+# COPIES = 10               # this many copies on one plate, each its own object (the printer can skip one); build() returns ONE copy
+# COPIES_GAP = 6.0          # mm between copies (default: 10 mm or two minimum walls); COPIES_STAGGER = True: offset rows for round parts
 
 # Hints for the slicing step (written into out/<name>.print.json by `build --print-ready`); all optional.
 # Keys: walls (1..10), infill_pct (0..100), infill_pattern (grid, gyroid, honeycomb, cubic, line, rectilinear,

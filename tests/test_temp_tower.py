@@ -56,7 +56,7 @@ def test_default_tower(default):
     assert default.mesh.extents[2] == pytest.approx(71.0, abs=0.01)
     assert default.bodies == 1 and default.mesh.is_watertight
     x, y, _ = default.mesh.extents
-    assert 40 <= x <= 48 and 9 <= y <= 13                     # footprint about 45 x 10
+    assert 50 <= x <= 60 and 16 <= y <= 18                    # footprint about 55 x 17
 
 
 @pytest.mark.parametrize("bad,match", [
@@ -74,8 +74,8 @@ def test_tower_refuses_too_cold_and_degenerate(bad, match):
         build_with(**bad)
 
 
-def test_bridge_within_the_printer_limit(default):
-    p, m = default.profile, default.module
+def test_bridge_spans_the_gap(default):
+    m = default.module
     for i in range(m.BLOCKS):
         z = m.BASE_H + i * m.BLOCK_H + 2.0                     # under the bridge, below the wedges
         loops = section_loops(default.mesh, "z", z)
@@ -83,12 +83,13 @@ def test_bridge_within_the_printer_limit(default):
         assert len(spans) == 2                                 # core and pillar, the bridge's gap between
         gap = spans[1][0] - spans[0][1]
         assert gap == pytest.approx(m.BRIDGE_L, abs=0.01)
-        assert gap <= p.max_bridge_mm
+        assert gap > default.profile.max_bridge_mm   # longer than a part may rely on: the sag shows
 
 
-def test_bridge_longer_than_the_printer_allows_is_refused():
-    with pytest.raises(UserError, match="max_bridge_mm"):
-        build_with(BRIDGE_L=12.0)
+@pytest.mark.parametrize("length", [4.0, 26.0])
+def test_bridge_out_of_range_is_refused(length):
+    with pytest.raises(UserError, match="BRIDGE_L"):
+        build_with(BRIDGE_L=length)
 
 
 def test_each_label_lies_inside_its_section(default):

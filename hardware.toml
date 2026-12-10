@@ -1,0 +1,189 @@
+# Bought parts prices for `HARDWARE` in models (cadlib/hardware.py, roadmap C7), in UAH.
+# APPROXIMATE: typical AliExpress packs set by Claude on 2026-12-09 for the owner to correct from real orders.
+# One table per item: pack_uah (the pack's price with delivery), pack_count (pieces in it), note.
+# "screw M3" prices any M3 screw; add "screw M3x30" when one length costs noticeably more.
+
+["screw M2"]
+pack_uah = 90
+pack_count = 100
+note = "DIN912 socket head, 4-20 mm, steel, assorted set"
+
+["screw M2.5"]
+pack_uah = 95
+pack_count = 100
+note = "DIN912 socket head, 4-20 mm, steel, assorted set"
+
+["screw M3"]
+pack_uah = 100
+pack_count = 100
+note = "DIN912 socket head, 4-20 mm, steel, assorted set"
+
+["screw M4"]
+pack_uah = 100
+pack_count = 50
+note = "DIN912 socket head, 4-20 mm, steel, assorted set"
+
+["screw M5"]
+pack_uah = 130
+pack_count = 50
+note = "DIN912 socket head, 4-20 mm, steel, assorted set"
+
+["screw M6"]
+pack_uah = 140
+pack_count = 30
+note = "DIN912 socket head, 4-20 mm, steel, assorted set"
+
+["nut M2"]
+pack_uah = 50
+pack_count = 100
+note = "ISO 4032 hex nut"
+
+["nut M2.5"]
+pack_uah = 55
+pack_count = 100
+note = "ISO 4032 hex nut"
+
+["nut M3"]
+pack_uah = 60
+pack_count = 100
+note = "ISO 4032 hex nut"
+
+["nut M4"]
+pack_uah = 70
+pack_count = 100
+note = "ISO 4032 hex nut"
+
+["nut M5"]
+pack_uah = 90
+pack_count = 100
+note = "ISO 4032 hex nut"
+
+["nut M6"]
+pack_uah = 100
+pack_count = 100
+note = "ISO 4032 hex nut"
+
+["washer M2"]
+pack_uah = 40
+pack_count = 100
+note = "DIN125 flat washer"
+
+["washer M2.5"]
+pack_uah = 40
+pack_count = 100
+note = "DIN125 flat washer"
+
+["washer M3"]
+pack_uah = 45
+pack_count = 100
+note = "DIN125 flat washer"
+
+["washer M4"]
+pack_uah = 55
+pack_count = 100
+note = "DIN125 flat washer"
+
+["washer M5"]
+pack_uah = 65
+pack_count = 100
+note = "DIN125 flat washer"
+
+["washer M6"]
+pack_uah = 75
+pack_count = 100
+note = "DIN125 flat washer"
+
+["insert M2"]
+pack_uah = 120
+pack_count = 100
+note = "brass heat-set insert"
+
+["insert M2.5"]
+pack_uah = 130
+pack_count = 100
+note = "brass heat-set insert"
+
+["insert M3"]
+pack_uah = 140
+pack_count = 100
+note = "brass heat-set insert"
+
+["insert M4"]
+pack_uah = 180
+pack_count = 100
+note = "brass heat-set insert"
+
+["insert M5"]
+pack_uah = 220
+pack_count = 100
+note = "brass heat-set insert"
+
+["magnet 2x1"]
+pack_uah = 60
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 3x1"]
+pack_uah = 70
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 3x2"]
+pack_uah = 90
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 4x2"]
+pack_uah = 110
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 5x1"]
+pack_uah = 100
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 5x2"]
+pack_uah = 130
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 5x3"]
+pack_uah = 110
+pack_count = 50
+note = "N52 neodymium disc"
+
+["magnet 5x4"]
+pack_uah = 130
+pack_count = 50
+note = "N52 neodymium disc"
+
+["magnet 6x2"]
+pack_uah = 160
+pack_count = 100
+note = "N52 neodymium disc"
+
+["magnet 6x3"]
+pack_uah = 120
+pack_count = 50
+note = "N52 neodymium disc"
+
+["magnet 8x2"]
+pack_uah = 130
+pack_count = 50
+note = "N52 neodymium disc"
+
+["magnet 8x3"]
+pack_uah = 170
+pack_count = 50
+note = "N52 neodymium disc"
+
+["magnet 10x2"]
+pack_uah = 180
+pack_count = 50
+note = "N52 neodymium disc"
+
+["magnet 10x3"]
+pack_uah = 130
+pack_count = 20
+note = "N52 neodymium disc"

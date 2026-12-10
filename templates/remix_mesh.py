@@ -1,4 +1,4 @@
-"""{{name}}: a remix of {{file}}.
+"""{{name}}: a remix of {{file_doc}}.
 
 Build: uv run cad.py build remix/{{name}}
 The original in source/ is read-only; everything is written to out/.

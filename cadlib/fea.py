@@ -39,7 +39,7 @@ import trimesh
 from .checks import Report, down_vector
 from .config import PRINTER_TOML
 
-VERSION = 5                     # bump when the method changes, so old caches are not reused
+VERSION = 6                     # bump when the method changes, so old caches are not reused
 CLAMP_TOL = 0.3                 # nodes this close to the held end's plane are clamped, mm
 CG_MAXITER = 2000                # AMG-preconditioned CG converges in tens to hundreds; past this it is stuck
 CG_RTOL = 1e-8
@@ -124,12 +124,6 @@ def _comp_of(ib) -> np.ndarray:
     if (comp < 0).any():
         raise RuntimeError("FEA: some degrees of freedom have no displacement component")
     return comp
-
-
-def analyse(points: np.ndarray, tets: np.ndarray, loads, support, young: float, poisson: float,
-            *, load_radius: float) -> Field:
-    """Solves the part held by `support` under `loads` (cadlib.loads Load/Support, forces as given)."""
-    return analyse_cases(points, tets, [loads], support, young, poisson, load_radius=load_radius)[0]
 
 
 def analyse_cases(points: np.ndarray, tets: np.ndarray, cases, support, young: float, poisson: float,
@@ -372,7 +366,8 @@ def _kept(points: np.ndarray, loads, support, band: float, radius: float, exclud
     return keep
 
 
-def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer) -> str:
+def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer, *, strengths=None) -> str:
+    """The cache key. `strengths` (along, across the layers as printed) pick the check's worst case."""
     h = hashlib.sha256()
     h.update(np.ascontiguousarray(np.round(mesh.vertices, 6)).tobytes())
     h.update(np.ascontiguousarray(mesh.faces).tobytes())
@@ -382,6 +377,7 @@ def _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer) -> st
                                 for l in weighted],
         "cases": [l.case for l in weighted], "support": list(support.sides) + [repr(r) for r in support.regions], "E": young, "nu": poisson, "up": [float(x) for x in up], "cfg": cfg,
         "exclude": [[*map(float, p), float(r)] for p, r in exclude], "layer": layer,
+        "strengths": None if strengths is None else [float(x) for x in strengths],
     }, sort_keys=True).encode())
     return h.hexdigest()
 
@@ -415,7 +411,7 @@ def check_fea(report: Report, declared, mesh: trimesh.Trimesh, material: str, pr
     diag = float(np.linalg.norm(mesh.extents))
     edges = [fac * diag for fac in cfg["edge_fac"]]
     exclude = [(tuple(p), float(r)) for p, r in exclude]
-    key = _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer)
+    key = _key(mesh, weighted, support, young, poisson, up, cfg, exclude, layer, strengths=(pl.xy, pl.z_printed))
 
     result, cached = None, False
     if cache is not None and cache.is_file():

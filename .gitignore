@@ -9,8 +9,21 @@ out/
 
 # other people's models are never published (not even in a private repo, in case visibility changes)
 remix/*/source/
+# a downloaded archive or model dropped straight into remix/, or unpacked there into a folder of its
+# own, is someone else's model too: only `cad.py new remix` puts an original under source/
+remix/**/*.zip
+remix/**/*.7z
+remix/**/*.rar
+remix/**/*.3mf
+remix/**/*.stl
+remix/**/*.step
+remix/**/*.stp
+remix/**/*.obj
+remix/**/*.shapr
+remix/**/*.f3d
 # except our own generated example stubs (CC0)
 !remix/example-*/source/
+!remix/example-*/source/**
 
 # the workshop's logo belongs to its owner and stays out of the public repository
 assets/logo/
@@ -21,3 +34,14 @@ cadlib/logo_shiba.json
 
 # test scratch files
 tests/_tmp/
+
+# customer orders (briefs, contacts, photos, sizes): customer data never reaches the repository,
+# not even an example order. They are backed up by the separate workshop-backup tool.
+orders/
+
+# lettering fonts whose licence does not let anyone share them stay on this PC (fonts/README.md);
+# open ones (OFL, Apache) go in fonts/ and are committed
+fonts/local/
+
+# font copies at a Latin-only path for OCCT (cadlib.text), when the temp folder has other letters
+.cache/

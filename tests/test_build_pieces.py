@@ -137,3 +137,28 @@ def build(p):
     assert main(["kit", str(tmp_path / "long-x")]) == 0
     manifest = json.loads((tmp_path / "long-x" / "out" / "longs.print.json").read_text(encoding="utf-8"))
     assert [len(p["objects"]) for p in manifest["plates"]] == [2]      # one plate: long-y turned along X
+
+
+def test_preview_orient_and_assembly_refuse_a_part_in_pieces(tmp_path, capsys):
+    folder = _model(tmp_path)
+    (folder / "kit.py").write_text('ASSEMBLY = {"set": [(".", (0, 0, 0))]}\n', encoding="utf-8")
+    for command in (["preview", str(folder)], ["orient", str(folder), "--no-png"], ["assembly", str(folder)]):
+        assert main(command) == 2
+        assert "in pieces" in capsys.readouterr().out
+
+
+def test_pieces_build_reports_the_hardware(tmp_path, capsys):
+    folder = _model(tmp_path, TWO_PIECES + 'HARDWARE = [("screw M3x12", 2)]\n')
+    assert main(["build", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert out.count("[INFO] Hardware: per copy:") == 1
+
+
+def test_pieces_build_warns_about_undeclared_hardware(tmp_path, capsys):
+    holed = TWO_PIECES.replace("from build123d import Align, Box", "from build123d import Align, Box, Pos\n"
+                               "from cadlib import fasteners as f").replace(
+        'return [("a", Box(WIDE, 20, 5, align=low), 1)',
+        'return [("a", Box(WIDE, 20, 5, align=low) - Pos(10, 10, 5) * f.clearance_hole("M3", 5, p), 1)')
+    folder = _model(tmp_path, holed)
+    assert main(["build", str(folder)]) == 0
+    assert "declares no HARDWARE" in capsys.readouterr().out

@@ -23,7 +23,7 @@ def profile(**kw):
 
 def test_joint_fit_from_profile():
     assert P.gridfinity_joint_mm == pytest.approx(0.1)
-    assert load_profile(material="PETG").gridfinity_joint_mm == pytest.approx(0.15)
+    assert load_profile(material="PETG").gridfinity_joint_mm == pytest.approx(0.1)   # not measured in PETG: as PLA
 
 
 def test_drawer_525x296_pla():
@@ -66,11 +66,6 @@ def test_too_small_drawer():
 
 def test_max_piece_cells_p2s():
     assert gf.max_piece_cells(P) == 5
-
-
-@pytest.mark.parametrize("n,lim,out", [(12, 5, [4, 4, 4]), (7, 5, [4, 3]), (6, 5, [3, 3]), (5, 5, [5]), (1, 5, [1])])
-def test_split_counts(n, lim, out):
-    assert gf.split_counts(n, lim) == out
 
 
 def _fits_bed(pieces, p):

@@ -284,7 +284,7 @@ def test_cli_names_the_material_correction(workshop, capsys):
 
     assert main(["coupon", "hole", "--from", "0.1", "--to", "0.2", "--material", "petg"]) == 0
     out = capsys.readouterr().out
-    assert "clearance_add_mm" in out and "0.05" in out
+    assert "[materials.PETG] hole_clearance_mm" in out
 
 
 # --- leak ----------------------------------------------------------------------------------------
@@ -496,6 +496,7 @@ def test_detent_stators_and_rotors_with_a_turning_bore():
     assert len(rotors) == len(cs)
     hole = min(section_loops(shape_to_mesh(rotors[0]), "z", 1.0), key=lambda lp: np.ptp(lp[:, 0]))
     assert np.ptp(hole[:, 0]) == pytest.approx(cp.DETENT_PIN_D + P.print_in_place_gap_mm + 0.1, abs=0.1)
+    assert "detent_depth_mm" in c.goes_into     # the measured depth lives in printer.toml
 
 
 def test_pilot_holes_at_their_diameters():
@@ -504,6 +505,16 @@ def test_pilot_holes_at_their_diameters():
     plate = c.body.solids()[0]
     assert len(_hole_diameters(plate, cp.PILOT_DEPTH / 2 + 2.0)) == len(cs)
     assert "SELF_TAP_D" in c.goes_into
+
+
+def test_cli_help_and_docstring_list_every_coupon():
+    import cad
+
+    help_text = cad._parser()._subparsers._group_actions[0].choices["coupon"].format_help()
+    doc = cad.__doc__.split("coupon <feature>")[1].split("order new")[0]   # the coupon entry and its wrap
+    for kind in cp.FEATURES:
+        assert kind in help_text, kind
+        assert kind in doc, kind
 
 
 # --- calibration block in the manifest (filament KB stage 5) -------------------------------------
@@ -551,3 +562,19 @@ def test_coupon_that_is_not_a_fit_has_no_block(workshop, capsys, argv, name):
 
 def test_fit_features_are_the_ones_with_a_block():
     assert sorted(cp.fit_features()) == ["hole", "magnet", "press", "shaft", "slide", "thread"]
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["hole", "--from", "2.0", "--to", "2.5", "--step", "0.1"], "0..2"),
+    (["hole", "--from", "0", "--to", "0.31", "--step", "0.01"], "32 samples"),
+])
+def test_cli_coupon_range_past_bambu_mcp_caps_is_refused_before_building(workshop, capsys, monkeypatch, argv, words):
+    from cad import main
+    from cadlib import coupon
+
+    def no_build(*a, **k):
+        raise AssertionError("built anyway")
+
+    monkeypatch.setattr(coupon, "make", no_build)
+    assert main(["coupon", *argv]) == 2
+    assert words in capsys.readouterr().out

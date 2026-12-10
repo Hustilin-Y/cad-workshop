@@ -86,6 +86,3 @@ def shell_of(hints: dict | None, p: Profile, path: Path = PRINTER_TOML) -> Shell
     return Shell(walls, side_depth(walls, p), top * p.layer_mm, bottom * p.layer_mm, rho,
                  1.0 if rho >= 1 else rho ** exp, source)
 
-
-def solid_shell() -> Shell:
-    return Shell(0, 0.0, 0.0, 0.0, 1.0, 1.0, "solid")

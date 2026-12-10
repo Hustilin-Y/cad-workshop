@@ -125,6 +125,50 @@ def write_3mf(mesh: trimesh.Trimesh, path: Path, name: str) -> None:
             out.write(tail.encode())
 
 
+def write_colour_3mf(parts: list[tuple[str, trimesh.Trimesh, int]], path: Path, name: str) -> None:
+    """A part in several colours (cadlib.colours): one object of several parts, each part with its
+    filament number, as Bambu Studio writes a part painted by parts. Core 3MF (components), the
+    filaments in Metadata/model_settings.config. `parts`: (colour name, mesh, filament number), the
+    meshes already in place (turned as printed for --print-ready), none overlapping."""
+    import zipfile
+    from xml.sax.saxutils import quoteattr
+
+    if not parts:
+        raise ValueError("a part in colours needs at least one colour")
+    head = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<model unit="millimeter" xml:lang="en-US" '
+        'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+        '<metadata name="Application">cad-workshop</metadata><resources>'
+    )
+    whole = len(parts) + 1
+    cfg_parts = []
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", _3MF_CONTENT_TYPES)
+        z.writestr("_rels/.rels", _3MF_RELS)
+        with z.open("3D/3dmodel.model", "w", force_zip64=True) as out:
+            out.write(head.encode())
+            for oid, (pname, mesh, filament) in enumerate(parts, 1):
+                out.write(f'<object id="{oid}" name={quoteattr(pname)} type="model"><mesh><vertices>'.encode())
+                _write_mesh_body(out, mesh)
+                out.write(b"</triangles></mesh></object>")
+                cfg_parts.append(
+                    f'<part id="{oid}" subtype="normal_part"><metadata key="name" value={quoteattr(pname)}/>'
+                    '<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>'
+                    f'<metadata key="extruder" value="{int(filament)}"/></part>')
+            components = "".join(f'<component objectid="{oid}"/>' for oid in range(1, whole))
+            out.write(f'<object id="{whole}" name={quoteattr(name)} type="model"><components>{components}'
+                      f'</components></object></resources><build><item objectid="{whole}"/></build></model>'.encode())
+        z.writestr("Metadata/model_settings.config",
+                   '<?xml version="1.0" encoding="UTF-8"?>\n<config>'
+                   f'<object id="{whole}"><metadata key="name" value={quoteattr(name)}/>'
+                   f'<metadata key="extruder" value="{int(parts[0][2])}"/>{"".join(cfg_parts)}</object>'
+                   '<plate><metadata key="plater_id" value="1"/><metadata key="plater_name" value=""/>'
+                   '<metadata key="locked" value="false"/><model_instance>'
+                   f'<metadata key="object_id" value="{whole}"/><metadata key="instance_id" value="0"/>'
+                   f'<metadata key="identify_id" value="{whole}"/></model_instance></plate></config>')
+
+
 def _write_mesh_body(out, mesh: trimesh.Trimesh) -> None:
     """Vertices, then "</vertices><triangles>", then triangles: the inside of <mesh><vertices>…</triangles>."""
     for chunk in _chunks(mesh.vertices):
@@ -185,6 +229,7 @@ def write_plates_3mf(
     path: Path,
     bed_xy: tuple[float, float],
     margin: float,
+    layouts: list[list[tuple[float, float]]] | None = None,
 ) -> list[list[tuple[float, float]]]:
     """One 3MF with every part as its own object, plate by plate, for Bambu Studio.
 
@@ -192,14 +237,25 @@ def write_plates_3mf(
     The file stays core 3MF (no production extension, no Bambu project settings, so Bambu Studio opens it as
     geometry with your current printer and plastic); Metadata/model_settings.config adds the plates, and every
     object stands inside its plate's square. Returns the centres used, per plate, in the plate's own coordinates.
+    A mesh in colours (`cadlib.colours.combined`) is written as `write_colour_3mf` writes one: an object of a
+    part per colour, each with its filament number. `layouts`: the centres to use, per plate (the copies of
+    one part, cadlib.copies), instead of `layout_plate`'s rows. Each object's mesh is written with its
+    triangles in the given order, moved so its box is centred on its item's place, its bottom at Z = 0.
     """
     import zipfile
     from xml.sax.saxutils import quoteattr
 
+    from cadlib.colours import split as split_colours
+
     if not plates or not all(plates):
         raise ValueError("every plate needs at least one part")
-    layouts = []
-    for n, plate in enumerate(plates, 1):
+    if layouts is not None:
+        if [len(c) for c in layouts] != [len(p) for p in plates]:
+            raise ValueError("layouts must give a centre per part of every plate")
+        plates_to_lay = []
+    else:
+        layouts, plates_to_lay = [], plates
+    for n, plate in enumerate(plates_to_lay, 1):
         try:
             layouts.append(layout_plate([m for _, m in plate], bed_xy, margin))
         except ValueError as e:
@@ -222,20 +278,42 @@ def write_plates_3mf(
                 ox, oy = plate_origin(n, len(plates), bed_xy)
                 instances = []
                 for (name, mesh), (cx, cy) in zip(plate, centres):
-                    oid += 1
                     local = mesh.copy()
                     lo, hi = local.bounds
                     local.apply_translation((-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]))
-                    out.write(f'<object id="{oid}" name={quoteattr(name)} type="model"><mesh><vertices>'.encode())
-                    _write_mesh_body(out, local)
-                    out.write(b"</triangles></mesh></object>")
+                    colour_parts = split_colours(local)
+                    if colour_parts:   # a part in colours: an object per colour, then one of components
+                        part_ids, cfg_parts = [], []
+                        for key, part, filament in colour_parts:
+                            oid += 1
+                            part_ids.append(oid)
+                            out.write(f'<object id="{oid}" name={quoteattr(f"{name} {key}")} type="model">'
+                                      '<mesh><vertices>'.encode())
+                            _write_mesh_body(out, part)
+                            out.write(b"</triangles></mesh></object>")
+                            cfg_parts.append(
+                                f'<part id="{oid}" subtype="normal_part"><metadata key="name" value={quoteattr(key)}/>'
+                                '<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>'
+                                f'<metadata key="extruder" value="{int(filament)}"/></part>')
+                        oid += 1
+                        components = "".join(f'<component objectid="{i}"/>' for i in part_ids)
+                        out.write(f'<object id="{oid}" name={quoteattr(name)} type="model"><components>'
+                                  f'{components}</components></object>'.encode())
+                        cfg_objects.append(
+                            f'<object id="{oid}"><metadata key="name" value={quoteattr(name)}/>'
+                            f'<metadata key="extruder" value="{int(colour_parts[0][2])}"/>{"".join(cfg_parts)}</object>')
+                    else:
+                        oid += 1
+                        out.write(f'<object id="{oid}" name={quoteattr(name)} type="model"><mesh><vertices>'.encode())
+                        _write_mesh_body(out, local)
+                        out.write(b"</triangles></mesh></object>")
+                        cfg_objects.append(
+                            f'<object id="{oid}"><metadata key="name" value={quoteattr(name)}/>'
+                            f'<metadata key="extruder" value="1"/><part id="{oid}" subtype="normal_part">'
+                            f'<metadata key="name" value={quoteattr(name)}/>'
+                            '<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/></part></object>')
                     items.append(f'<item objectid="{oid}" transform="1 0 0 0 1 0 0 0 1 '
                                  f'{ox + cx:.4f} {oy + cy:.4f} 0" printable="1"/>')
-                    cfg_objects.append(
-                        f'<object id="{oid}"><metadata key="name" value={quoteattr(name)}/>'
-                        f'<metadata key="extruder" value="1"/><part id="{oid}" subtype="normal_part">'
-                        f'<metadata key="name" value={quoteattr(name)}/>'
-                        '<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/></part></object>')
                     instances.append(f'<model_instance><metadata key="object_id" value="{oid}"/>'
                                      f'<metadata key="instance_id" value="0"/>'
                                      f'<metadata key="identify_id" value="{oid}"/></model_instance>')

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Callable, Final
@@ -22,6 +23,12 @@ INFILL_PATTERNS: Final = (
     "rectilinear", "zig-zag", "adaptivecubic", "lightning",
 )
 MAX_REASON_CHARS: Final = 200
+# bambu-mcp's caps (its manifest.py): a manifest past one is refused whole, so it is never written.
+NAME_RE: Final = re.compile(r"[A-Za-z0-9._ -]{1,100}")   # name, file and role map file name
+MAX_PLATES: Final = 50
+MAX_OBJECTS: Final = 200          # per plate
+MAX_LOCK_REASONS: Final = 20
+MAX_LOCK_REASON_LEN: Final = 300
 # Print goals for PRINT_HINTS["goal"]: one key or [primary, secondary]; bambu-mcp defines their settings.
 GOAL_KEYS: Final = ("balanced", "speed", "strength", "quality", "cheap", "light", "fit", "watertight")
 
@@ -63,7 +70,11 @@ HINT_KEYS: Final[dict[str, tuple[Callable[[object], bool], str]]] = {
         lambda v: isinstance(v, str) and len(v) <= MAX_REASON_CHARS,
         f"a string of at most {MAX_REASON_CHARS} characters",
     ),
+    # true when the part declares LOADS: bambu-mcp warns about a weak plastic. Set by the build only.
+    "loads": (lambda v: isinstance(v, bool), "true or false"),
 }
+# Hints the build sets itself: a model may not give them in PRINT_HINTS.
+AUTO_HINTS: Final = {"loads": "it is set by the build from LOADS (declare the loads there)"}
 
 
 def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER_TOML) -> dict:
@@ -77,8 +88,11 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
     if not isinstance(hints, dict):
         raise ValueError(f"PRINT_HINTS must be a dict, got {type(hints).__name__}")
     for key, value in hints.items():
+        if key in AUTO_HINTS:
+            raise ValueError(f"PRINT_HINTS: leave out {key}: {AUTO_HINTS[key]}")
         if key not in HINT_KEYS:
-            raise ValueError(f"PRINT_HINTS: unknown key {key!r} (allowed: {', '.join(HINT_KEYS)})")
+            allowed = ", ".join(k for k in HINT_KEYS if k not in AUTO_HINTS)
+            raise ValueError(f"PRINT_HINTS: unknown key {key!r} (allowed: {allowed})")
         ok, allowed = HINT_KEYS[key]
         if not ok(value):
             raise ValueError(f"PRINT_HINTS: {key} must be {allowed}, got {value!r}")
@@ -89,6 +103,11 @@ def validate_hints(hints: object, profile: Profile, printer_toml: Path = PRINTER
                     f"PRINT_HINTS: material {value!r} isn't described in printer.toml, there are: {', '.join(names)}"
                 )
     return dict(hints)
+
+
+def with_loads(hints: dict, loads: bool) -> dict:
+    """The hints with `loads` set when the part declares LOADS (cadlib.loads)."""
+    return {**hints, "loads": True} if loads else dict(hints)
 
 
 def _count(report: Report, id: str) -> int:
@@ -139,15 +158,17 @@ def plate_hints(hints: list[dict]) -> tuple[dict, list[str]]:
     """Hints of the parts on one plate: the common hints when all parts agree, else ({}, sorted conflicting keys).
 
     A key one part sets and another leaves out is a conflict too: the plate would print one of them
-    with settings it never asked for."""
+    with settings it never asked for. `loads` is no conflict: the plate carries it when any of its
+    parts does, conflicts or not (it only makes bambu-mcp warn about a weak plastic)."""
+    loads = any(h.get("loads") for h in hints)
+    hints = [{k: v for k, v in h.items() if k != "loads"} for h in hints]
     keys = sorted({k for h in hints for k in h})
     conflicts = [
         k for k in keys
         if len({json.dumps(h[k], sort_keys=True) if k in h else None for h in hints}) > 1
     ]
-    if conflicts:
-        return {}, conflicts
-    return (dict(hints[0]) if hints else {}), []
+    merged = {} if conflicts or not hints else dict(hints[0])
+    return with_loads(merged, loads), conflicts
 
 
 def _sha256(path: Path) -> str:
@@ -164,6 +185,27 @@ def _git_commit() -> str | None:
         return None
     commit = out.stdout.strip()
     return commit if out.returncode == 0 and commit else None
+
+
+def _check_caps(name: str, file: str, roles: str | None, plates: list[dict], locked: list[str]) -> None:
+    """ValueError naming the reason when bambu-mcp would refuse the manifest."""
+    names = "1..100 characters of A-Z a-z 0-9 . _ - space, not starting with a dot"
+    for what, value in (("name", name), ("file", file), ("roles", roles)):
+        if value is not None and (not NAME_RE.fullmatch(value) or value.startswith(".") or not value.strip()):
+            raise ValueError(f"the manifest {what} {value!r} must be {names} (bambu-mcp refuses others): "
+                             "give the part a NAME like that")
+    if len(plates) > MAX_PLATES:
+        raise ValueError(f"{len(plates)} plates, bambu-mcp takes at most {MAX_PLATES}: split the kit")
+    for plate in plates:
+        if len(plate.get("objects", [])) > MAX_OBJECTS:
+            raise ValueError(f"plate {plate.get('index')}: {len(plate['objects'])} objects, bambu-mcp takes at "
+                             f"most {MAX_OBJECTS} a plate")
+    if len(locked) > MAX_LOCK_REASONS:
+        raise ValueError(f"the layer height is locked for {len(locked)} reasons, bambu-mcp takes at most "
+                         f"{MAX_LOCK_REASONS}")
+    long = [r for r in locked if len(r) > MAX_LOCK_REASON_LEN or not r.strip()]
+    if long:
+        raise ValueError(f"a layer lock reason must be 1..{MAX_LOCK_REASON_LEN} characters: {long[0][:60]!r}")
 
 
 def build_manifest(
@@ -184,6 +226,8 @@ def build_manifest(
     roles: str | None = None,
     rules: dict[str, dict[str, int]] | None = None,
     calibration: dict | None = None,
+    filaments: list[dict] | None = None,
+    copies: int = 1,
 ) -> dict:
     """`layer_locked`: why the geometry needs the profile's layer height (cadlib.layers.lock); the
     slicing side keeps `profile.layer_mm` when the list is not empty. `roles`: the file name of the
@@ -193,7 +237,12 @@ def build_manifest(
     `{"bed_chamfer": {"edges": 4}, "teardrop": {"holes": 2}}` (units: cadlib.rules.UNITS; a kit or a
     part in pieces adds up its objects), so the slice summary can say what the build changed. An
     optional top-level key, left out when no rule changed anything. `calibration`: the block of
-    cadlib.calibration for a calibration print; the key is left out when None."""
+    cadlib.calibration for a calibration print; the key is left out when None. `copies`: a part laid
+    out N times on its plate (cadlib.copies), an object per copy; the key is left out for one copy.
+
+    ValueError when the manifest breaks one of bambu-mcp's caps (name, plates, objects, lock reasons)."""
+    locked = sorted(set(layer_locked or []))
+    _check_caps(name, Path(file).name, roles, plates, locked)
     model_sha = _sha256(model_path)
     commit = _git_commit()
     manifest = {
@@ -209,7 +258,7 @@ def build_manifest(
             "material": profile.material,
             "nozzle_mm": profile.nozzle_mm,
             "layer_mm": profile.layer_mm,
-            "layer_locked": sorted(set(layer_locked or [])),
+            "layer_locked": locked,
             "tolerances": {
                 "hole_mm": profile.hole_clearance_mm,
                 "press_mm": profile.press_fit_mm,
@@ -236,6 +285,12 @@ def build_manifest(
         manifest["rules"] = {name: dict(counts) for name, counts in rules.items()}
     if calibration is not None:
         manifest["calibration"] = calibration
+    if copies > 1:
+        manifest["copies"] = copies
+    if filaments:
+        # A part in colours (cadlib.colours): bambu-mcp's contract, {index, material, color, name?}
+        # per filament; each plate lists the indexes it uses.
+        manifest["filaments"] = filaments
     return manifest
 
 

@@ -24,6 +24,10 @@ jobs:
       - name: Tests
         run: uv run pytest -q -m "not slow"
       - name: Build every model
+        # The examples' committed topology.npz must match their models: here a stale or missing
+        # result fails the build instead of a silent recompute. Refreeze locally and commit it.
+        env:
+          CAD_TOPOLOGY: frozen
         run: uv run cad.py build --all
 
   pytest-slow:

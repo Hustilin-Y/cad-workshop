@@ -85,7 +85,7 @@ def test_shaft_keys_fall_back_to_the_pin_fits(tmp_path):
     q = load_profile(material="petg", path=tmp_path / "printer.toml")
     assert q.shaft_press_mm == pytest.approx(q.press_fit_mm) and q.shaft_slide_mm == pytest.approx(q.slide_fit_mm)
     petg = load_profile(material="petg")
-    assert petg.shaft_press_mm == pytest.approx(0.05 + 0.05)
+    assert petg.shaft_press_mm == pytest.approx(0.05)   # not measured in PETG: the shared value
 
 
 def test_press_bore_is_tighter_than_slide():

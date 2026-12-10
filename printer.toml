@@ -42,7 +42,7 @@ slide_fit_mm = 0.25          # slide coupon 2026-12-05 (ELEGOO PLA grey, d8): .2
 # does not give, and a printed hole comes out under size while a printed pin keeps close to nominal.
 shaft_press_mm = 0.05        # a real shaft pressed into a printed bore (cadlib.shafts.bore, a knob); UNVERIFIED: copied from press_fit_mm until the shaft coupon
 shaft_slide_mm = 0.3         # a real shaft sliding in a printed bore (a hub with a set screw); UNVERIFIED: copied from slide_fit_mm until the shaft coupon
-magnet_fit_mm = 0.05         # on a disc magnet's nominal Ø for its pocket (cadlib.magnets); magnet coupon 2026-11-28: 6x2 in PETG tight at 0.05, ideal at 0.10, minus PETG's 0.05
+magnet_fit_mm = 0.05         # on a disc magnet's nominal Ø for its pocket (cadlib.magnets); UNVERIFIED in PLA: the PETG magnet coupon (2026-11-28, ideal 0.10) minus the old PETG guess of +0.05; PETG keeps its own 0.10
 thread_clearance_mm = 0.3    # on the major Ø of a printed nut; thread coupon M8 2026-12-05 (ELEGOO PLA grey): .25 comfortable, .30 about ideal; 2026-12-02 in ruby red read .20
 watertight_lines = 4         # wall lines (perimeters, an even count) of a vessel that holds water (cadlib.vessel); starting guess, the leak coupon sets it
 gridfinity_joint_mm = 0.1    # per joint between Gridfinity plate pieces laid in a drawer (printed pieces come out a little over size)
@@ -50,33 +50,40 @@ print_in_place_gap_mm = 0.2  # between parts printed together that must move (ca
 detent_depth_mm = 0.75       # a swivel detent's notch depth (cadlib.detent); detent coupon 2026-12-03 (PLA grey): .45 stiff, .60 .75 .90 click after a first break-in turn, 1.05 jams
 bayonet_lock_gap_mm = 0.2    # the model's clearance over a bayonet lug at the end of its wedge (cadlib.bayonet); test plate 2026-12-06 (ELEGOO PLA grey, d30): .10 and .15 jam on the way, .20 closes tight with no play. The print closes it: the roof's 45° underside sags
 
-# Per-plastic additions to the tolerances (added to [tolerances]) and hints.
+# Per-plastic additions to the tolerances (added to [tolerances]) and hints. A fit key measured in
+# a plastic (cadlib.config FIT_KEYS) goes into its own table and replaces [tolerances] plus the addition.
 [materials.PLA]
 clearance_add_mm = 0.0
 friction_mu = 0.32           # on itself, wall on wall: friction coupon 2026-12-03 (ELEGOO PLA grey): at 17.5° the block slides by itself (tan 17.5° = 0.32), at 15° only when touched
 density_g_cm3 = 1.24
 # price_per_kg = 0          # spool price in [estimate] currency; set it to see the cost in the build report
-hdt_c = 57                  # HDT ISO 75 at 0.45 MPa, Bambu PLA Basic TDS V3.0
-tds_edition = "Bambu PLA Basic TDS V2.0"     # the sheet the strengths and moduli below come from
-tensile_xy_mpa = 39         # tensile strength ISO 527, along / across the layers
-tensile_z_mpa = 35          # (annealed, dried specimens: real prints are weaker, the safety factor covers it)
+hdt_c = 57                  # HDT ISO 75 at 0.45 MPa (54 at 1.8 MPa), Bambu PLA Basic TDS V3.0
+tds_edition = "Bambu PLA Basic TDS V3.0"     # the sheet the strengths and moduli below come from; checked 2026-12-10 (V2.0 gave 39/35 MPa, E 2680/2160)
+tensile_xy_mpa = 35         # tensile strength ISO 527, along / across the layers
+tensile_z_mpa = 31          # (annealed 55 °C 8 h, dried specimens: real prints are weaker, the safety factor covers it)
 snap_strain_once = 0.035     # snap-fit strain assembled once (cadlib.snaps): snap coupon 2026-12-02, held a minute, clean up to 3.5%
 snap_strain_repeat = 0.025   # opened and closed often (the default): snap coupon 2026-12-02, 30 presses, marks at 3%, clean at 2.5%
 k_z_asprinted = 0.75        # share of tensile_z a real print keeps across the layers: UNVERIFIED until the bend coupon's series B
-young_xy_mpa = 2680         # Young's modulus ISO 527, same sheet
-young_z_mpa = 2160
+young_xy_mpa = 2580         # Young's modulus ISO 527, same sheet
+young_z_mpa = 2060
 poisson = 0.35              # not on the sheet: the usual value for printed PLA and PETG (literature)
 k_cyclic_1e6 = 0.1          # k_duration at 10^6 load cycles: UNVERIFIED, PLA fatigues worse than [loads.duration]
 note = "stiff, precise; softens from 55 °C: not for a car interior or boiling water"
 [materials.PETG]
-clearance_add_mm = 0.05
+clearance_add_mm = 0.0       # the fits not measured in PETG take the PLA values: PETG came out as loose as PLA or looser (plate 2026-12-08), so the old +0.05 guess was wrong
+# Coupon plate 3, 2026-12-08 (SUNLU PETG white, 0.4, goal fit): the tolerance gauge, holes and pins alike
+press_fit_mm = 0.1           # gauge: .10 in with force and holds (PLA .10)
+slide_fit_mm = 0.2           # gauge: .20 slides freely with almost no play (PLA .25)
+hole_clearance_mm = 0.25     # gauge "free": .25 goes in freely with play (plastic in plastic)
+thread_clearance_mm = 0.25   # thread coupon M8: a real M8 bolt turns in by hand all the way at .25 (PLA .30)
+magnet_fit_mm = 0.1          # magnet coupon 2026-11-28 in PETG: 6x2 tight at .05, ideal at .10
 density_g_cm3 = 1.27
 hdt_c = 71                  # HDT ISO 75 at 0.45 MPa, Bambu PETG Basic TDS V3.0
 tds_edition = "Bambu PETG Basic TDS V3.0"    # checked 2026-11-29: V2.0 gave 48/39 MPa and E 1460/1120, V3.0 is the current filament
 tensile_xy_mpa = 51         # tensile strength ISO 527
 tensile_z_mpa = 35          # across the layers, same sheet
-snap_strain_once = 0.03      # snap-fit strain assembled once (cadlib.snaps): UNVERIFIED, the snap coupon sets it
-snap_strain_repeat = 0.015    # opened and closed often (the default): UNVERIFIED
+snap_strain_once = 0.04      # snap-fit strain assembled once (cadlib.snaps): snap coupon 2026-12-08 (SUNLU PETG white), held a minute, clean at the coupon's top 4%: the limit is higher
+snap_strain_repeat = 0.04    # opened and closed often (the default): same coupon, 20 presses, clean at 4%; `coupon snap --from 4 --to 7` finds the limit
 k_z_asprinted = 0.75        # UNVERIFIED until the bend coupon's series B
 young_xy_mpa = 2780         # Young's modulus ISO 527, same sheet
 young_z_mpa = 2550
@@ -149,6 +156,14 @@ sun = true
 temp_c = 70                  # closed car in summer
 [environments.car-dash]
 temp_c = 90                  # on the dashboard under the windscreen
+
+[pricing]                   # customer price for an order (cad.py order quote, roadmap C5), all in UAH; owner 2026-12-09
+levels = { file = 0, simple = 200, complex = 500 }   # design work: a ready file / a part to measurements with 1-2 fits / several fits, a load or an assembly
+margin = 0.5                # on the print's own cost (plastic, power, amortization from the slices)
+minimum_uah = 100           # the smallest order
+rush = 0.3                  # added to the whole sum for a rush order
+preliminary_uah_per_g = 1.7 # print cost per gram before slicing (temperature tower: 18.56 UAH for 11 g)
+round_to_uah = 10           # the total is rounded up to this step
 
 # Filament estimate in the build report (cadlib/estimate.py): shells + infill, ±20% of the slicer.
 [estimate]
