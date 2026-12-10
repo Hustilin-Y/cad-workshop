@@ -125,3 +125,31 @@ def test_cli_probe_without_fits_says_so(tmp_path, capsys):
     assert main(["probe", str(folder)]) == 2
     assert "nothing to probe" in capsys.readouterr().out
     assert not (folder / "out" / "block-probe.3mf").exists()
+
+
+def test_cli_probe_failing_piece_writes_no_manifest(tmp_path, capsys, monkeypatch):
+    import cadlib.checks
+
+    folder = _write_model(tmp_path / "plate", HOLE_MODEL)
+    stale = folder / "out" / "plate-probe.print.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("{}", encoding="utf-8")
+    pieces, real_pieces, real_check = set(), probe.pieces, cadlib.checks.check_mesh
+
+    def tracked_pieces(*a, **kw):
+        cut = real_pieces(*a, **kw)
+        pieces.update(id(p.mesh) for p in cut)
+        return cut
+
+    def failing_check(mesh, *a, **kw):
+        report = real_check(mesh, *a, **kw)
+        if id(mesh) in pieces:   # only the probe's pieces fail, the part itself passes
+            report.add("Walls", "fail", "too thin for the test")
+        return report
+
+    monkeypatch.setattr(probe, "pieces", tracked_pieces)
+    monkeypatch.setattr(cadlib.checks, "check_mesh", failing_check)
+    assert main(["probe", str(folder)]) == 1
+    assert "PROBE FAILED" in capsys.readouterr().out
+    assert (folder / "out" / "plate.print.json").exists()   # the part passed
+    assert not stale.exists()

@@ -120,3 +120,14 @@ def test_overlapping_colours_are_refused(tmp_path):
 def test_colours_without_COLOURS_are_refused(tmp_path):
     folder = _model(tmp_path, TWO_COLOURS.replace("COLOURS = {", "_COLOURS = {"))
     assert main(["build", str(folder)]) == 2
+
+
+def test_preview_orient_and_assembly_take_a_part_in_colours(tmp_path, capsys):
+    folder = _model(tmp_path)
+    assert main(["preview", str(folder)]) == 0
+    assert (folder / "out" / "sign.png").is_file()
+    assert main(["orient", str(folder), "--no-png"]) == 0
+    assert "candidate sides" in capsys.readouterr().out
+    (folder / "kit.py").write_text('ASSEMBLY = {"pair": [(".", (0, 0, 0)), (".", (0, 0, 10))]}\n', encoding="utf-8")
+    assert main(["assembly", str(folder)]) == 0
+    assert (folder / "out" / "pair.assembly.png").is_file()

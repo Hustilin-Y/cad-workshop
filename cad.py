@@ -351,6 +351,19 @@ def run_model(module: ModuleType, profile):
     return result
 
 
+def _whole(result, command: str):
+    """A model's result as one body for a command that draws or turns the part: a part in colours is
+    fused (cadlib.colours.union), a part in pieces is refused (each piece prints on its own)."""
+    if isinstance(result, list):
+        raise UserError(f"{command} does not take a part in pieces: `build` draws and checks each piece, "
+                        "or make a piece a model of its own")
+    if isinstance(result, dict):
+        from cadlib import colours
+
+        return colours.union(list(result.values()))
+    return result
+
+
 def _check_colours(result: dict) -> dict:
     """A part in colours (cadlib.colours): {colour name: build123d solid}."""
     from build123d import Shape
@@ -400,8 +413,8 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 def _render_template(src: Path, dst: Path, name: str, extra: dict[str, str] | None = None) -> None:
     text = src.read_text(encoding="utf-8").replace("{{name}}", name).replace("{{date}}", date.today().isoformat())
-    for key, value in (extra or {}).items():
-        text = text.replace(key, value)
+    if extra:   # one pass: a value (a downloaded file's name) is never scanned for other keys
+        text = re.sub("|".join(map(re.escape, extra)), lambda m: extra[m.group(0)], text)
     dst.write_text(text, encoding="utf-8")
 
 
@@ -502,21 +515,44 @@ def _sheet_deadline(value) -> date:
     raise UserError("brief.md: deadline is empty or not a date (write 2026-12-31)")
 
 
-def _part_mesh(module, profile):
+def _part_mesh(module, profile, pieces: bool = False):
+    """The model's mesh, or with `pieces` [(mesh, copies), ...]: one per piece of a part in pieces."""
     import trimesh
 
     from cadlib.export import shape_to_mesh
 
+    def mesh_of(body):
+        if isinstance(body, dict):
+            return trimesh.util.concatenate([shape_to_mesh(s) for s in body.values()])
+        return body if isinstance(body, trimesh.Trimesh) else shape_to_mesh(body)
+
     result = run_model(module, profile)
     if isinstance(result, list):
-        raise UserError("a part in pieces is not covered by the sheet")
-    if isinstance(result, dict):
-        return trimesh.util.concatenate([shape_to_mesh(s) for s in result.values()])
-    return result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
+        if not pieces:
+            raise UserError("a part in pieces is not covered by the sheet")
+        return [(mesh_of(body), count) for _, body, count in result]
+    return [(mesh_of(result), 1)] if pieces else mesh_of(result)
 
 
-def _order_part(part: str, profile):
-    """(module, mesh) of one of an order's parts, built quietly; a UserError naming the part otherwise."""
+def _order_material(meta: dict) -> str | None:
+    """The order's plastic as a key of printer.toml [materials] (any case), None when the brief has none
+    yet; a UserError listing the known ones otherwise."""
+    from cadlib import orders
+    from cadlib.config import material_names
+
+    material = str(meta.get("material") or "").strip()
+    if not material:
+        return None
+    known = {m.lower(): m for m in material_names()}
+    if material.lower() not in known:
+        raise UserError(f"{orders.BRIEF}: material {material!r} is not in printer.toml, there are: "
+                        f"{', '.join(known.values())}")
+    return known[material.lower()]
+
+
+def _order_part(part: str, profile, pieces: bool = False):
+    """(module, mesh) of one of an order's parts, built quietly; a UserError naming the part otherwise.
+    With `pieces` the mesh is [(mesh, copies), ...] (see _part_mesh)."""
     from cadlib import orders
 
     path = ROOT / part
@@ -525,7 +561,7 @@ def _order_part(part: str, profile):
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             module = load_model(path)
-            return module, _part_mesh(module, profile)
+            return module, _part_mesh(module, profile, pieces)
     except UserError as e:
         raise UserError(f"part {part}: {e}") from e
     except Exception as e:
@@ -560,7 +596,7 @@ def _order_hardware(parts: list[str], quantity: int) -> float:
 
 def cmd_order_quote(args) -> int:
     from cadlib import orders, pricing
-    from cadlib.config import load_profile, material_names, printer_data
+    from cadlib.config import load_profile, printer_data
     from cadlib.estimate import estimate
 
     folder, text = _order_brief(args.id)
@@ -591,10 +627,10 @@ def cmd_order_quote(args) -> int:
         print_cost = sums["print_cost_uah"]
     else:
         parts = _order_parts(meta)
-        material = str(meta.get("material") or "").strip()
-        known = {m.lower(): m for m in material_names()}
-        profile = load_profile(material=known[material.lower()]) if material.lower() in known else load_profile()
-        grams = sum(estimate(_order_part(part, profile)[1], profile).printed_g for part in parts) * quantity
+        material = _order_material(meta)
+        profile = load_profile(material=material) if material else load_profile()
+        grams = sum(estimate(mesh, profile).printed_g * copies for part in parts
+                    for mesh, copies in _order_part(part, profile, pieces=True)[1]) * quantity
         print_cost = grams * rules.preliminary_uah_per_g
         grams_note = (f" ({grams:.0f} g of {profile.material} for {quantity} cop{'y' if quantity == 1 else 'ies'}, "
                       f"{rules.preliminary_uah_per_g:g} UAH/g)" if parts else " (no parts yet: print not counted)")
@@ -622,6 +658,28 @@ def cmd_order_quote(args) -> int:
     return 0
 
 
+SHEET_TERMS = ("quote_uah", "quantity", "material", "colour", "deadline")
+
+
+def _sheet_terms(meta: dict) -> dict:
+    """What the customer approves besides the model, checked, as the sheet shows and its sidecar keeps it."""
+    from cadlib import orders
+
+    quote = orders.whole_over_zero(meta.get("quote_uah"))
+    if quote is None:
+        raise UserError(f"{orders.BRIEF}: quote_uah must be a whole number of UAH over 0 "
+                        "(the total for the order, the customer approves the price too)")
+    for key in ("material", "colour"):
+        if not str(meta.get(key) or "").strip():
+            raise UserError(f"{orders.BRIEF}: {key} is empty (the customer approves it too)")
+    deadline = _sheet_deadline(meta.get("deadline"))
+    quantity = orders.whole_over_zero(meta.get("quantity", 1))
+    if quantity is None:
+        raise UserError(f"{orders.BRIEF}: quantity must be a whole number over 0")
+    return {"quote_uah": quote, "quantity": quantity, "material": str(meta["material"]),
+            "colour": str(meta["colour"]), "deadline": deadline.isoformat()}
+
+
 def cmd_order_sheet(args) -> int:
     from cadlib import approval, orders
     from cadlib.config import load_profile
@@ -635,19 +693,9 @@ def cmd_order_sheet(args) -> int:
     parts = _order_parts(meta)
     if not parts:
         raise UserError(f"{orders.BRIEF}: parts is empty (list the part folders, e.g. [\"parts/hose-cap\"])")
-    quote = orders.whole_over_zero(meta.get("quote_uah"))
-    if quote is None:
-        raise UserError(f"{orders.BRIEF}: quote_uah must be a whole number of UAH over 0 "
-                        "(the total for the order, the customer approves the price too)")
-    for key in ("material", "colour"):
-        if not str(meta.get(key) or "").strip():
-            raise UserError(f"{orders.BRIEF}: {key} is empty (the customer approves it too)")
-    deadline = _sheet_deadline(meta.get("deadline"))
-    quantity = orders.whole_over_zero(meta.get("quantity", 1))
-    if quantity is None:
-        raise UserError(f"{orders.BRIEF}: quantity must be a whole number over 0")
+    terms = _sheet_terms(meta)
 
-    profile = load_profile()
+    profile = load_profile(material=_order_material(meta))   # the fits the customer's plastic gets
     hashes = orders.model_hashes(ROOT, parts)  # the models as built for this sheet
     meshes, values = [], {}
     for part in parts:
@@ -663,11 +711,12 @@ def cmd_order_sheet(args) -> int:
 
     today = _today()
     sheet = approval.Sheet(order_id=folder.name, day=today, meshes=meshes, rows=table,
-                           material=str(meta["material"]), colour=str(meta["colour"]), quantity=quantity,
-                           quote_uah=quote, deadline=deadline)
+                           material=terms["material"], colour=terms["colour"], quantity=terms["quantity"],
+                           quote_uah=terms["quote_uah"], deadline=date.fromisoformat(terms["deadline"]))
     png = approval.draw(sheet, orders.next_sheet(folder, today))
     bad = [r for r in table if r.mismatch]
-    record = {"models": hashes, "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": len(bad)}
+    record = {"models": hashes, "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": len(bad),
+              **terms}   # the terms as on the sheet: approve refuses when the brief moved on
     orders.sidecar(png).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
     if meta.get("status") in ("brief", "measuring", "modelling"):
@@ -682,7 +731,8 @@ def cmd_order_sheet(args) -> int:
 
 
 def _sheet_record(png: Path, order_id: str) -> dict:
-    """The sidecar of a sheet, checked: {"models": {part: sha256}, "png_sha256": str, "mismatches": int}."""
+    """The sidecar of a sheet, checked: {"models": {part: sha256}, "png_sha256": str, "mismatches": int}, plus
+    the SHEET_TERMS as on the sheet (older sidecars lack them)."""
     from cadlib import orders
 
     again = f"run `cad.py order sheet {order_id}` again and send the new sheet"
@@ -719,6 +769,14 @@ def cmd_order_approve(args) -> int:
     if orders.model_hashes(ROOT, parts) != record["models"]:
         raise UserError(f"the model changed since {png.name}: run `cad.py order sheet {args.id}` again "
                         "and send the new sheet")
+    recorded = [k for k in SHEET_TERMS if k in record]
+    if recorded:
+        now = _sheet_terms(meta)
+        changed = [f"{k} {record[k]} → {now[k]}" for k in recorded if record[k] != now[k]]
+        if changed:
+            raise UserError(f"{orders.BRIEF} changed since {png.name} ({', '.join(changed)}): "
+                            f"run `cad.py order sheet {args.id}` again and send the new sheet")
+    unchecked = [k for k in SHEET_TERMS if k not in record]
     today = _today()
     text = orders.set_front(text, "approved_on", today)
     text = orders.set_front(text, "status", "printing")
@@ -728,6 +786,9 @@ def cmd_order_approve(args) -> int:
     text = orders.add_line(text, "Approval", f"{today.isoformat()}: approved {seen}" + (f": «{words}»" if words else ""))
     _write_brief(folder, text)
     print(f"Approved {folder.name} on {today.isoformat()}: status printing, sheet {seen}")
+    if unchecked:   # a sidecar from before the terms were recorded
+        print(f"  WARN {png.name} records no {', '.join(unchecked)} (an older sheet): not checked against "
+              f"{orders.BRIEF}, make sure the customer saw the current ones")
     if record["mismatches"]:
         print(f"  WARN {png.name} had {record['mismatches']} size(s) that differ from the model: "
               "approved as the customer saw it")
@@ -778,6 +839,9 @@ def _build(args, module) -> int:
     service = _service(module)
     declared = _loads(module)
     rules_off = _rules_off(module)
+    from cadlib.manifest import with_loads
+
+    hints = with_loads(hints, declared is not None)
 
     from cadlib import roles, rules
     from cadlib.layers import drain_locks
@@ -1078,6 +1142,9 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
         stem = old.name[: -len(".preview.bin")] if old.name.endswith(".preview.bin") else old.stem
         if old.suffix in (".stl", ".step", ".3mf", ".png", ".bin") and stem not in keep:
             old.unlink()
+    from cadlib import hardware
+
+    holes = hardware.cuts_holes(marks)
     plates, plate_parts, failed = [], [], []
     for piece, body, count in pieces:
         pname = f"{name}-{piece}"
@@ -1088,6 +1155,8 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
             plate_mesh = print_ready(mesh, print_down)
         _add_service(report, service, hints, profile)
         _add_layer_lock(report, locks, profile)
+        if not plates:   # HARDWARE is per copy of the whole part: told once, with the first piece
+            _add_hardware(report, module, holes)
         report.add("Weight", "info", estimate(mesh, profile).summary(profile))
         png = render_preview(mesh, out_dir / f"{pname}.png", pname, section=section, print_down=print_down)
         print(f"  PNG  {_rel(png)}")
@@ -1293,7 +1362,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
     manifest lists them and each plate the indexes its objects use (a part in one colour uses 1)."""
     from cadlib.colours import split
     from cadlib.estimate import estimate
-    from cadlib.manifest import build_manifest, checks_summary, merge_checks, plate_hints, write_manifest
+    from cadlib.manifest import checks_summary, merge_checks, plate_hints, write_manifest
     from cadlib.rules import merge_applied
 
     manifest_plates = []
@@ -1323,7 +1392,7 @@ def _write_plates_manifest(name, path, plates, plate_parts, profile, model_path,
         if conflicts:
             entry["hint_conflicts"] = conflicts
         manifest_plates.append(entry)
-    manifest = build_manifest(
+    manifest = _build_manifest(
         kind="kit",
         name=name,
         file=path,
@@ -1412,10 +1481,20 @@ def _colour_3mf(report, files, name, ruled, bodies, filaments, profile, print_do
     write_colour_3mf(meshes, files["3mf"], name)
 
 
+def _build_manifest(**kw) -> dict:
+    """cadlib.manifest.build_manifest; a manifest bambu-mcp would refuse whole fails with the reason."""
+    from cadlib.manifest import build_manifest
+
+    try:
+        return build_manifest(**kw)
+    except ValueError as e:
+        raise UserError(f"{kw['name']}: no print manifest: {e}") from e
+
+
 def _write_print_manifest(args, module, name, file, mesh, profile, report, hints, original_sha256,
                           locks=(), roles=None, rules=None, filaments=None) -> None:
     from cadlib.estimate import estimate
-    from cadlib.manifest import build_manifest, checks_summary, write_manifest
+    from cadlib.manifest import checks_summary, write_manifest
 
     calibration = _calibration(module, profile, mesh)
     overrides = _overrides(args)
@@ -1424,7 +1503,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
         "bbox_mm": [round(float(v), 3) for v in mesh.extents],
         "volume_mm3": round(float(mesh.volume), 3),
     }
-    manifest = build_manifest(
+    manifest = _build_manifest(
         kind="part",
         name=name,
         file=file,
@@ -1482,6 +1561,27 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _check_file_name(file_name: str) -> None:
+    import unicodedata
+
+    bad = sorted({f"U+{ord(c):04X}" for c in file_name if unicodedata.category(c) in ("Cc", "Cs")})
+    if bad:
+        raise UserError(f"file name {file_name!r} has a control character ({', '.join(bad)}): rename the file first")
+
+
+def _remix_replacements(file_name: str, digest: str) -> dict[str, str]:
+    """Template values for a new remix. The original's name is data: remix.py gets the whole literal
+    "source/{{file}}" as a Python literal and the name escaped for its docstring ({{file_doc}}), so no
+    name can break it or inject code. The templates stay valid Python."""
+    _check_file_name(file_name)
+    return {
+        "{{sha256}}": digest,
+        '"source/{{file}}"': repr(f"source/{file_name}"),
+        "{{file_doc}}": file_name.replace("\\", "\\\\").replace('"', '\\"'),
+        "{{file}}": file_name,
+    }
+
+
 def cmd_new_remix(args) -> int:
     from cadlib.meshio import SUPPORTED
 
@@ -1491,6 +1591,7 @@ def cmd_new_remix(args) -> int:
     ext = original.suffix.lower()
     if ext not in SUPPORTED:
         raise UserError(f"format {ext} isn't supported, expected: {', '.join(SUPPORTED)}")
+    _check_file_name(original.name)   # before the folder is made
     folder = _new_folder("remix", args.name)
     source_dir = folder / "source"
     source_dir.mkdir()
@@ -1500,7 +1601,7 @@ def cmd_new_remix(args) -> int:
     digest = _sha256(copy)
 
     is_step = ext in (".step", ".stp")
-    replacements = {"{{file}}": original.name, "{{sha256}}": digest}
+    replacements = _remix_replacements(original.name, digest)
     _render_template(TEMPLATES / ("remix_step.py" if is_step else "remix_mesh.py"), folder / "remix.py", args.name, replacements)
     _render_template(TEMPLATES / "remix_SOURCE.md", folder / "SOURCE.md", args.name, replacements)
     _render_template(TEMPLATES / "remix_README.md", folder / "README.md", args.name, replacements)
@@ -1523,7 +1624,7 @@ def cmd_preview(args) -> int:
         module = load_model(path)
         restore = apply_overrides(module, getattr(args, "set", None))
         try:
-            result = run_model(module, _profile(args))
+            result = _whole(run_model(module, _profile(args)), "preview")
         finally:
             restore()
         mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
@@ -1563,6 +1664,11 @@ def cmd_coupon(args) -> int:
     roles.drain()
     rules.drain_bridges()
     try:
+        if args.feature in coupon.fit_features():   # the range against bambu-mcp's caps, before any geometry
+            from cadlib.calibration import block
+
+            samples = coupon.samples(coupon.series(args.feature, args.start, args.stop, args.step))
+            block("fit", coupon.FEATURES[args.feature].key, samples=samples)
         made = coupon.make(args.feature, profile, start=args.start, stop=args.stop, step=args.step, **opts)
     except ValueError as e:
         raise UserError(str(e)) from e
@@ -1585,9 +1691,6 @@ def cmd_coupon(args) -> int:
 
     module.build = build
     if args.feature in coupon.fit_features():
-        from cadlib.calibration import block
-
-        samples = coupon.samples(coupon.series(args.feature, args.start, args.stop, args.step))
         module.CALIBRATION = lambda p: block("fit", made.key, samples=samples)
     recorded = [f"FEATURE={args.feature}"] + [f"{k.upper()}={v}" for k, v in
                                               {**opts, "from": args.start, "to": args.stop, "step": args.step}.items()
@@ -1707,7 +1810,7 @@ def _orient_model(module, profile):
 
     roles.drain()
     rules.drain_bridges()
-    result = run_model(module, profile)
+    result = _whole(run_model(module, profile), "orient")
     marks = roles.drain()
     rules.drain_bridges()   # the bridge candidates serve the build's rules only
     is_mesh = isinstance(result, trimesh.Trimesh)
@@ -1730,7 +1833,7 @@ def cmd_probe(args) -> int:
     from cadlib.checks import check_mesh
     from cadlib.estimate import estimate
     from cadlib.export import write_plates_3mf
-    from cadlib.manifest import build_manifest, checks_summary, merge_checks, remove_stale, write_manifest
+    from cadlib.manifest import checks_summary, merge_checks, remove_stale, write_manifest
     from cadlib.meshio import load_mesh
     from cadlib.preview import render_preview
 
@@ -1801,8 +1904,11 @@ def cmd_probe(args) -> int:
     png = render_preview(trimesh.util.concatenate(shown), out_dir / f"{pname}.png", pname)
     print(f"  PNG  {_rel(png)}")
 
+    if any(s["failed"] for s in summaries):   # as build: no manifest for a failed check (the stale one went above)
+        print("PROBE FAILED: a piece fails its checks (FAIL lines above).")
+        return 1
     part = json.loads(part_manifest.read_text(encoding="utf-8")) if part_manifest.exists() else {}
-    manifest = build_manifest(
+    manifest = _build_manifest(
         kind="part", name=pname, file=path, print_ready=True, model_path=Path(module.__file__),
         overrides=_overrides(args), profile=profile,
         plates=[{"index": 1, "objects": objects}],
@@ -1814,10 +1920,6 @@ def cmd_probe(args) -> int:
     )
     write_manifest(manifest, out_dir / f"{pname}.print.json")
     print(f"  JSON {_rel(out_dir / f'{pname}.print.json')}")
-    failed = any(s["failed"] for s in summaries)
-    if failed:
-        print("PROBE FAILED: a piece fails its checks (FAIL lines above).")
-        return 1
     print("Print the probe first, try it on the mating object, then print the part.")
     return 0
 
@@ -1936,6 +2038,9 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
     service = _service(module, where)
     declared = _loads(module, where)
     rules_off = _rules_off(module, where)
+    from cadlib.manifest import with_loads
+
+    hints = with_loads(hints, declared is not None)
     source, source_hash = _source(module, path, where)
     try:
         reasons = dfa.separate_because(getattr(module, "SEPARATE_BECAUSE", None), where)
@@ -2274,7 +2379,10 @@ def cmd_assembly(args) -> int:
         meshes = []
         for rel, offset in parts:
             path = (folder / rel).resolve()
-            result = run_model(load_model(path), profile)
+            try:
+                result = _whole(run_model(load_model(path), profile), "assembly")
+            except UserError as e:
+                raise UserError(f"{_rel(path)}: {e}") from e
             mesh = result if isinstance(result, trimesh.Trimesh) else shape_to_mesh(result)
             mesh = mesh.copy()
             mesh.apply_translation(tuple(float(v) for v in offset))

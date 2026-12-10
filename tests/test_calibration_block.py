@@ -90,3 +90,28 @@ def test_build_manifest_with_calibration(tmp_path):
     man = _manifest(tmp_path, calibration=cal)
     assert man["calibration"] == cal
     assert man["schema"] == 1
+
+
+def _tower(n):
+    return [{"z_from_mm": float(i), "z_to_mm": float(i + 1), "value": 200 + i} for i in range(n)]
+
+
+def _fit(values, label=None):
+    return [{"label": label or f"{v:.2f}", "value": v} for v in values]
+
+
+def test_block_caps_match_bambu_mcp():
+    assert len(block("temp_tower", "nozzle_temperature", sections=_tower(20))["sections"]) == 20
+    with pytest.raises(ValueError, match="21 sections.*20"):
+        block("temp_tower", "nozzle_temperature", sections=_tower(21))
+    assert len(block("fit", "hole_clearance_mm", samples=_fit([0.01 * i for i in range(30)]))["samples"]) == 30
+    with pytest.raises(ValueError, match="31 samples.*30"):
+        block("fit", "hole_clearance_mm", samples=_fit([0.01 * i for i in range(31)]))
+    block("fit", "hole_clearance_mm", samples=_fit([0.0, 2.0]))
+    for bad in (2.5, -0.1):
+        with pytest.raises(ValueError, match=r"0\.\.2"):
+            block("fit", "hole_clearance_mm", samples=_fit([bad]))
+    with pytest.raises(ValueError, match="20 characters"):
+        block("fit", "hole_clearance_mm", samples=_fit([0.1], label="x" * 21))
+    with pytest.raises(ValueError, match="20 characters"):
+        block("fit", "hole_clearance_mm", samples=_fit([0.1], label="a\tb"))

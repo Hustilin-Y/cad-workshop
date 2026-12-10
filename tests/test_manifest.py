@@ -30,7 +30,7 @@ FULL_HINTS = {
 
 
 def test_hint_keys_are_the_closed_list():
-    assert set(HINT_KEYS) == set(FULL_HINTS)
+    assert set(HINT_KEYS) == set(FULL_HINTS) | {"loads"}   # loads: set by the build from LOADS only
 
 
 def test_validate_hints_accepts_full_set():
@@ -46,6 +46,21 @@ def test_validate_hints_rejects_unknown_key():
     with pytest.raises(ValueError) as err:
         validate_hints({"wall": 3}, load_profile())
     assert "wall" in str(err.value) and "walls" in str(err.value)
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_validate_hints_refuses_loads_in_print_hints(value):
+    with pytest.raises(ValueError, match="loads.*LOADS"):
+        validate_hints({"loads": value}, load_profile())
+
+
+def test_loads_hint_follows_the_declared_loads():
+    from cadlib.manifest import HINT_KEYS, with_loads
+
+    ok, _ = HINT_KEYS["loads"]
+    assert ok(True) and ok(False) and not ok(1) and not ok("yes")
+    assert with_loads({"walls": 3}, True) == {"walls": 3, "loads": True}
+    assert with_loads({"walls": 3}, False) == {"walls": 3}
 
 
 def test_validate_hints_rejects_bad_value():
@@ -242,6 +257,14 @@ def test_plate_hints_agree_or_conflict():
     assert plate_hints([{}, {}]) == ({}, [])
 
 
+def test_plate_hints_loads_when_any_part_loads():
+    from cadlib.manifest import plate_hints
+
+    assert plate_hints([{"walls": 3, "loads": True}, {"walls": 3}]) == ({"walls": 3, "loads": True}, [])
+    assert plate_hints([{"walls": 3, "loads": True}, {"walls": 4}]) == ({"loads": True}, ["walls"])
+    assert plate_hints([{"loads": True}, {"loads": True}]) == ({"loads": True}, [])
+
+
 def test_goal_hint_accepts_one_or_two_keys():
     for goal in ("balanced", "speed", "strength", "quality", "cheap", "light", "fit", "watertight"):
         assert validate_hints({"goal": goal}, load_profile()) == {"goal": goal}
@@ -272,3 +295,41 @@ def test_config_is_the_one_reader_of_the_plastics():
     assert names[:4] == ["PLA", "PETG", "ABS", "ASA"]
     assert material("pla") == material("PLA") and "clearance_add_mm" in material("PLA")
     assert material("nylon") == {}
+
+
+# --- bambu-mcp's caps: a manifest it would refuse whole is never written -----------------------------
+
+@pytest.mark.parametrize("name", ["Тримач", "a&b", "a+b", ".hidden", "x" * 101, ""])
+def test_build_manifest_refuses_a_name_bambu_mcp_refuses(tmp_path, name):
+    with pytest.raises(ValueError, match="name"):
+        _manifest(tmp_path, name=name)
+
+
+@pytest.mark.parametrize("name", ["wall-hook", "Coupon_1.5 mm", "x" * 100])
+def test_build_manifest_takes_a_name_bambu_mcp_takes(tmp_path, name):
+    assert _manifest(tmp_path, name=name)[0]["name"] == name
+
+
+def test_build_manifest_refuses_a_file_or_role_map_name_bambu_mcp_refuses(tmp_path):
+    f = tmp_path / "ключ.3mf"
+    f.write_bytes(b"3mf")
+    with pytest.raises(ValueError, match="file"):
+        _manifest(tmp_path, file=f)
+    with pytest.raises(ValueError, match="roles"):
+        _manifest(tmp_path, roles="ключ.roles.json")
+    assert _manifest(tmp_path, roles="p.roles.json")[0]["roles"] == "p.roles.json"
+
+
+def test_build_manifest_refuses_too_many_plates_objects_or_lock_reasons(tmp_path):
+    obj = {"name": "o", "bbox_mm": [1, 1, 1], "volume_mm3": 1}
+    plates = [{"index": i, "objects": [obj]} for i in range(1, 52)]
+    with pytest.raises(ValueError, match="51 plates.*50"):
+        _manifest(tmp_path, kind="kit", plates=plates)
+    _manifest(tmp_path, kind="kit", plates=plates[:50])
+    with pytest.raises(ValueError, match="201 objects.*200"):
+        _manifest(tmp_path, plates=[{"index": 1, "objects": [obj] * 201}])
+    with pytest.raises(ValueError, match="21 reasons.*20"):
+        _manifest(tmp_path, layer_locked=[f"reason {i}" for i in range(21)])
+    with pytest.raises(ValueError, match="300"):
+        _manifest(tmp_path, layer_locked=["x" * 301])
+    assert len(_manifest(tmp_path, layer_locked=["same"] * 30)[0]["profile"]["layer_locked"]) == 1

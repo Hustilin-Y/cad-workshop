@@ -21,6 +21,11 @@ TESTS: Final = ("temp_tower", "retraction", "fit")
 _SHAPE: Final = {"temp_tower": "sections", "retraction": "value", "fit": "samples"}
 WHOLE_VARIABLES: Final = ("nozzle_temperature",)   # values sent as integers (M104 S<int>)
 _EPS: Final = 1e-6
+# bambu-mcp's caps (its manifest.py): a block past one gets the whole manifest refused.
+MAX_SECTIONS: Final = 20
+MAX_SAMPLES: Final = 30
+MAX_FIT_MM: Final = 2.0
+MAX_LABEL: Final = 20
 
 
 def _is_number(v: object) -> bool:
@@ -40,6 +45,8 @@ def _value(v: object, variable: str, where: str) -> int | float:
 def _sections(sections: object, variable: str) -> list[dict]:
     if not isinstance(sections, list) or not sections:
         raise ValueError("calibration: a temp_tower needs at least one section")
+    if len(sections) > MAX_SECTIONS:
+        raise ValueError(f"calibration: {len(sections)} sections, bambu-mcp takes at most {MAX_SECTIONS}")
     out, z = [], 0.0
     for i, s in enumerate(sections):
         where = f"section {i}"
@@ -62,14 +69,23 @@ def _sections(sections: object, variable: str) -> list[dict]:
 def _samples(samples: object, variable: str) -> list[dict]:
     if not isinstance(samples, list) or not samples:
         raise ValueError("calibration: a fit needs at least one sample")
+    if len(samples) > MAX_SAMPLES:
+        raise ValueError(f"calibration: {len(samples)} samples, bambu-mcp takes at most {MAX_SAMPLES}: "
+                         "a coarser --step or a shorter range")
     out = []
     for i, s in enumerate(samples):
         where = f"sample {i}"
         if not isinstance(s, dict) or not {"label", "value"} <= s.keys():
             raise ValueError(f"calibration {where}: needs label and value, got {s!r}")
-        if not isinstance(s["label"], str) or not s["label"].strip():
-            raise ValueError(f"calibration {where}: label must be the text printed on the sample, got {s['label']!r}")
-        out.append({"label": s["label"], "value": _value(s["value"], variable, where)})
+        label = s["label"]
+        if not isinstance(label, str) or not label.strip() or len(label) > MAX_LABEL or not label.isprintable():
+            raise ValueError(f"calibration {where}: label must be the text printed on the sample, 1..{MAX_LABEL} "
+                             f"characters, got {label!r}")
+        value = _value(s["value"], variable, where)
+        if not 0 <= value <= MAX_FIT_MM:
+            raise ValueError(f"calibration {where}: value {value:g} mm is outside 0..{MAX_FIT_MM:g} mm, "
+                             "the range bambu-mcp takes")
+        out.append({"label": label, "value": value})
     return out
 
 
