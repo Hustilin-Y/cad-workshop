@@ -100,18 +100,54 @@ def _note(message: str, level: str = "info") -> None:
 
 
 def _mesh_bytes(obj) -> bytes:
+    """The solid's vertices, rounded and sorted. Not its triangles: Windows and Linux mesh a cylinder to
+    the same vertices but join them into other triangles, so a key with them never matched across
+    machines (the PC freezes, the server and CI read)."""
+    from .domain import to_manifold
+
+    v = np.round(np.asarray(to_manifold(obj).to_mesh().vert_properties, float)[:, :3], 4) + 0.0  # no -0.0
+    return v[np.lexsort(v.T[::-1])].tobytes()
+
+
+def _legacy_mesh_bytes(obj) -> bytes:
     from .domain import to_manifold
 
     m = to_manifold(obj).to_mesh()
     return np.round(np.asarray(m.vert_properties, float), 4).tobytes() + np.asarray(m.tri_verts).tobytes()
 
 
-def _key(parts: dict, domain, keep, avoid) -> str:
+def _hash(parts: dict, objs, mesh_bytes) -> str:
     h = hashlib.sha256()
     h.update(json.dumps(parts, sort_keys=True, default=str).encode())
-    for obj in [domain, *keep, *avoid]:
-        h.update(_mesh_bytes(obj))
+    for obj in objs:
+        h.update(mesh_bytes(obj))
     return h.hexdigest()[:24]
+
+
+def _key(parts: dict, domain, keep, avoid) -> str:
+    return _hash(parts, [domain, *keep, *avoid], _mesh_bytes)
+
+
+def _legacy_key(parts: dict, domain, keep, avoid) -> str:
+    """The key before 2026-12-10 (it hashed the triangles too): results frozen under it are still read."""
+    return _hash(parts, [domain, *keep, *avoid], _legacy_mesh_bytes)
+
+
+def _lookup(entries: dict, path, parts: dict, domain, keep, avoid):
+    """The frozen (meta, rho) for these inputs, or None. A result found under the old key moves to the new
+    one, so the file can be committed and read on any machine."""
+    key = _key(parts, domain, keep, avoid)
+    if key in entries:
+        return entries[key]
+    if not entries:
+        return None
+    old = _legacy_key(parts, domain, keep, avoid)
+    if old not in entries:
+        return None
+    entries[key] = entries.pop(old)
+    if path:
+        _save_frozen(path, entries)
+    return entries[key]
 
 
 def _load_frozen(path: Path) -> dict:
@@ -247,7 +283,7 @@ def optimize(domain, p, loads, support, *, keep=(), avoid=(), print_down=None, m
         frozen = folder / FROZEN_FILE if folder is not None else False
     entries = _load_frozen(frozen) if frozen else {}
     mode = os.environ.get("CAD_TOPOLOGY", MODE)
-    hit = entries.get(key)
+    hit = _lookup(entries, frozen, fixed_parts, domain, keep, avoid)
     want_full = mode == "full"
 
     if hit is not None and (hit[0]["quality"] == "full" or not want_full):

@@ -381,3 +381,38 @@ def test_example_frozen_topology_matches_its_model(folder, material, sets, monke
     assert keys[0] in frozen, (f"{folder}/{tp.FROZEN_FILE} has no result for key {keys[0]} (it holds "
                                f"{sorted(frozen)}): the model or its inputs changed. Refreeze with `{command}` (add --topo "
                                "where the file held a full result) and commit the file")
+
+
+def test_the_frozen_key_does_not_hash_how_a_solid_is_triangulated():
+    """Windows and Linux mesh a hole's cylinder to the same vertices but join them into other triangles
+    (CI 2026-12-10), so a key that hashed the triangles never matched across machines."""
+    import manifold3d as mf
+    import cadlib.topology as tp
+
+    v = np.array([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 5], [10, 0, 5], [10, 10, 5], [0, 10, 5]],
+                 np.float32)
+    quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+
+    def box(split):
+        tris = []
+        for a, b, c, d in quads:
+            tris += [(a, b, c), (a, c, d)] if split else [(a, b, d), (b, c, d)]
+        return mf.Manifold(mf.Mesh(vert_properties=v, tri_verts=np.array(tris, np.uint32)))
+
+    one, other = box(True), box(False)
+    assert not np.array_equal(np.asarray(one.to_mesh().tri_verts), np.asarray(other.to_mesh().tri_verts))
+    assert tp._mesh_bytes(one) == tp._mesh_bytes(other)
+
+
+def test_a_result_frozen_under_the_old_key_is_still_found(tmp_path, monkeypatch):
+    """Owner's parts frozen before the key change are read, not run again, and move to the new key."""
+    import cadlib.topology as tp
+
+    monkeypatch.setattr(tp, "_key", lambda *a: "new")
+    monkeypatch.setattr(tp, "_legacy_key", lambda *a: "old")
+    path = tmp_path / tp.FROZEN_FILE
+    tp._save_frozen(path, {"old": ({"quality": "full", "h": 1.0, "saved": 1}, np.zeros(3))})
+    entries = tp._load_frozen(path)
+    hit = tp._lookup(entries, path, {}, None, [], [])
+    assert hit is not None and hit[0]["quality"] == "full"
+    assert set(tp._load_frozen(path)) == {"new"}

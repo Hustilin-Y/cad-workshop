@@ -9,3 +9,9 @@
 ### Fixed
 
 - Stale frozen topology results refrozen: the `--material petg` results of both topology examples (full runs) and the `DRIVEN` results of `example-styles` (preliminary, as before) no longer matched their inputs.
+
+### Fixed
+- The frozen topology key no longer hashes how a solid is triangulated: Windows and Linux mesh a
+  hole to the same vertices but other triangles, so a `topology.npz` frozen on the PC never matched
+  on the server or in CI. Results frozen under the old key are still read and move to the new one
+  on the next build.
