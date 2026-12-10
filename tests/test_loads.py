@@ -34,7 +34,7 @@ def _mod(**kw):
 
 
 def test_strengths_from_the_data_sheets():
-    assert ld.strength("PLA") == (39, 35)
+    assert ld.strength("PLA") == (35, 31)
     assert ld.strength("PETG") == (51, 35)
     assert ld.strength("ABS") == (33, 28)
     assert ld.strength("ASA") == (37, 31)
@@ -378,7 +378,7 @@ def test_plastic_data():
     assert (pe.xy, pe.z) == (51, 35) and pe.tds == "Bambu PETG Basic TDS V3.0"
     assert pe.k_z == pytest.approx(0.75) and pe.young_z == 2550 and pe.poisson == pytest.approx(0.35)
     pla = ld.plastic("PLA")
-    assert (pla.young_xy, pla.young_z) == (2680, 2160)
+    assert (pla.young_xy, pla.young_z) == (2580, 2060) and pla.tds == "Bambu PLA Basic TDS V3.0"
     assert ld.plastic("TPU") is None
 
 
