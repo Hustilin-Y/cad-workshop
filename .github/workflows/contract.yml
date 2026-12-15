@@ -1,0 +1,40 @@
+name: contract
+
+# The seam with bambu-mcp: this branch's real manifests (built from the workshop's own examples by
+# bambu-mcp's sample recipe) go through bambu-mcp's real job intake. bambu-mcp's own CI runs the
+# same with its PR head against this repository's dev, so a change on either side that breaks the
+# other fails a PR. Recipe and check live in bambu-mcp: contract/cad_samples.py, bambu_mcp.contract.
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+env:
+  BAMBU_MCP_REPO: Hustilin-Y/bambu-mcp
+  BAMBU_MCP_REF: dev  # what the server runs
+
+jobs:
+  bambu-mcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BAMBU_MCP_REPO }}
+          ref: ${{ env.BAMBU_MCP_REF }}
+          path: .bambu-mcp
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgl1
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            .bambu-mcp/uv.lock
+      - name: Build the samples
+        run: |
+          echo "bambu-mcp $(git -C .bambu-mcp rev-parse --short HEAD)"
+          uv run --frozen python .bambu-mcp/contract/cad_samples.py . "$RUNNER_TEMP/samples"
+      - name: Feed them to bambu-mcp's job intake
+        run: uv run --project .bambu-mcp --frozen python -m bambu_mcp.contract "$RUNNER_TEMP/samples"
