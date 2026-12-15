@@ -250,7 +250,7 @@ def build_manifest(
         "kind": kind,
         "name": name,
         "file": Path(file).name,
-        "file_sha256": _sha256(file),
+        "sha256": _sha256(file),
         "model_sha256": model_sha,
         "git_commit": commit,
         "print_ready": print_ready,
