@@ -72,4 +72,19 @@ Claude Code writes the model as code, builds it, checks it and hands over the fi
 - A public GitHub repository (account Hustilin-Y), a portfolio. `out/` and `remix/*/source/` are always in `.gitignore`: other people's models are never published, except our own generated stubs `remix/example-*/source/` (CC0).
 - The user's own parts and work in progress stay local and are not committed; commit only the workshop's code and examples.
 - Before committing, check that no one else's models, personal data or paths outside the project got into the index.
+- Branch model: `main` is the release branch, `dev` is the default branch. Work branches come from `dev` and go back into `dev` by PR. The server's checkout tracks `dev`: a release must not move it.
 - Commit and push only when the user asks.
+
+## Working with several sessions
+
+Several Claude Code sessions may work on this repo at the same time. One of them is the lead.
+
+- One session = one git worktree = one branch cut from `dev` = one PR into `dev`. Never two writing sessions in one checkout. Each worktree has its own ports, `.env` copy and test data.
+- The lead session splits the work, writes the briefs, reviews and merges PRs into `dev`, one at a time. A worker session brings its PR to green CI and stops there: it never merges.
+- Before starting, check `gh pr list` for a claim on the same files. Claim your work with a draft PR into `dev` right after the first commit and list the files and areas it touches in the description.
+- Contract first: when parallel tasks share an interface (a type, an API, a schema), land a small contract PR into `dev` before starting them.
+- Short-lived branches, small PRs. After each merge into `dev`, rebase the open branches on `dev`.
+- Changelog: a PR into `dev` adds `changes/<branch>.md` (the branch name with `/` as `-`, see `changes/README.md`) and never edits `CHANGELOG.md`. Branch context and handoff notes go into the PR description, not into a shared file.
+- Shared files change only in a release: the version bump and `CHANGELOG.md`. Name migrations by timestamp where the tool allows it. A lockfile conflict is regenerated, never merged by hand.
+- Release: run the full test suite on `dev`, then land a small PR into `dev` that folds `changes/*.md` (all but `README.md`) into a dated `CHANGELOG.md` section, deletes them and bumps the version. Then `dev` -> `main` as a merge commit, never squash (squash is fine for branches into `dev`).
+- `main` and `dev` take changes only through PRs. Pushing, opening a PR (draft claims included) and merging need the owner's OK in the current session.
