@@ -73,6 +73,7 @@ Claude Code writes the model as code, builds it, checks it and hands over the fi
 - The user's own parts and work in progress stay local and are not committed; commit only the workshop's code and examples.
 - Before committing, check that no one else's models, personal data or paths outside the project got into the index.
 - Branch model: `main` is the release branch, `dev` is the default branch. Work branches come from `dev` and go back into `dev` by PR. The server's checkout tracks `dev`: a release must not move it.
+- Deploy to workshop (`~/workspaces/shiba/cad-workshop`) only with the owner's `workshop-ops` (`python workshop_deploy.py plan cad-workshop`, then `deploy`, owner's OK first): it fast-forwards the server's `dev` to a pushed commit, records it, and re-installs the add-in when `multiclaude/` changed (only while the assistant is asleep). Never commit on the server: its daily health check reports commits there that are on no GitHub branch. The owner's untracked parts there are never touched.
 - A worker session in its own worktree commits and pushes its own work branch and opens or updates its PR into `dev` without asking. Everything else (merging, pushing to `dev` or `main`, releases, deploys) needs the owner's OK, see "Working with several sessions".
 
 ## Working with several sessions
