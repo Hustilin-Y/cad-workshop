@@ -11,7 +11,7 @@ on:
 
 env:
   BAMBU_MCP_REPO: Hustilin-Y/bambu-mcp
-  BAMBU_MCP_REF: test/seam-contract  # TEMP until Hustilin-Y/bambu-mcp#108 is merged, then dev
+  BAMBU_MCP_REF: dev  # what the server runs
 
 jobs:
   bambu-mcp:
