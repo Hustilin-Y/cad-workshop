@@ -67,6 +67,11 @@ Claude Code writes the model as code, builds it, checks it and hands over the fi
 - Suggest the print orientation, but the user makes the final choice in Bambu Studio. When the best side isn't obvious (remixes of downloaded models, figurines), run `uv run cad.py orient <folder or file>` and show its PNGs; it ranks sides by islands, base and overhangs. Record the suggested side in the model as `PRINT_DOWN` if it isn't the bottom in the file: the support and overhang checks use it. Explain the "Islands", "Ceilings", "Bodies above the bed" and "Base" warnings to the user rather than ignore them.
 - Remind the user to open the STL in Bambu Studio and make sure it shows no damaged-mesh warnings.
 
+## CI
+
+- `.github/workflows/tests.yml`: the test suite and `cad.py build --all` on Linux.
+- `.github/workflows/contract.yml`: the seam with bambu-mcp. Its sample recipe (`contract/cad_samples.py` in bambu-mcp) builds the workshop's own examples into manifests, and bambu-mcp's real job intake (`bambu_mcp.contract`, from bambu-mcp's `dev`) must take every one. A red run means the manifest no longer reads in bambu-mcp: fix the writer here or land the matching change in bambu-mcp first. Locally: `uv run python <bambu-mcp>/contract/cad_samples.py . <dest>`, then `uv run --project <bambu-mcp> python -m bambu_mcp.contract <dest>`.
+
 ## Git
 
 - A public GitHub repository (account Hustilin-Y), a portfolio. `out/` and `remix/*/source/` are always in `.gitignore`: other people's models are never published, except our own generated stubs `remix/example-*/source/` (CC0).
