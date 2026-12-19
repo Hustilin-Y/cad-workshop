@@ -1,1 +1,0 @@
-- `order sheet`, `order approve` and `order quote` take remix parts (`remix.py`), so a figurine from an image-to-3D service gets an approval sheet and a price; a remix's hash covers `remix.py` and every file under `source/`.

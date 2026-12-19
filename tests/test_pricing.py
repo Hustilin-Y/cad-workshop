@@ -186,3 +186,24 @@ def test_order_quote_takes_the_material_in_any_case(root, capsys):
                      encoding="utf-8")
     assert main(["order", "quote", "2026-12-01-cap", "--dry-run"]) == 0
     assert "g of PETG" in capsys.readouterr().out
+
+
+def test_order_quote_after_approval_keeps_the_agreed_price(root, capsys):
+    """The customer said yes to the sheet's price: a firm quote after slicing shows the difference and
+    writes nothing."""
+    folder = _order(root, 'design_level = "simple"\nprint_cost_uah = 37.4\nhardware_uah = 8\n'
+                          'approved_on = 2026-12-05\n')
+    text = (folder / "brief.md").read_text(encoding="utf-8").replace("quote_uah = 0", "quote_uah = 250")
+    (folder / "brief.md").write_text(text, encoding="utf-8")
+    before = (folder / "brief.md").read_bytes()
+    assert main(["order", "quote", "2026-12-01-cap"]) == 0
+    out = capsys.readouterr().out
+    assert "approved 250 UAH on 2026-12-05" in out and "+20 UAH" in out and "not changed" in out
+    assert (folder / "brief.md").read_bytes() == before
+
+
+def test_order_quote_force_writes_after_approval(root):
+    folder = _order(root, 'design_level = "simple"\nprint_cost_uah = 37.4\nhardware_uah = 8\n'
+                          'approved_on = 2026-12-05\n')
+    assert main(["order", "quote", "2026-12-01-cap", "--force"]) == 0
+    assert orders.front_matter((folder / "brief.md").read_text(encoding="utf-8"))["quote_uah"] == 270

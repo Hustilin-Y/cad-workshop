@@ -1,1 +1,0 @@
-- `cad.py order quote <id>`: the customer price from `printer.toml` `[pricing]` (design level, print cost with a margin, hardware, finishing, minimum order, rush, rounded up to 10 UAH), preliminary from estimated grams until the slices' cost is in the brief; written to `quote_uah` with a dated breakdown.
