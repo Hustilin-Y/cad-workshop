@@ -8,8 +8,10 @@ with N objects placed on one plate (cadlib.export.write_plates_3mf).
 
 Model settings, all optional:
 - `COPIES`: 2..50 (1 or absent: one object, as before).
-- `COPIES_GAP`: mm between neighbouring copies; the larger of `export.PART_GAP_MM` and two minimum
-  walls by default, never under two minimum walls (the nozzle would weld neighbours).
+- `COPIES_GAP`: mm between neighbouring copies, never under two minimum walls (the nozzle would weld
+  neighbours). By default the clearance rule of printer.toml [plate] (cadlib.plate): the comfortable
+  gap while the copies fit the plate with it, less when they do not, down to the least the part's
+  height, plastic and brim allow.
 - `COPIES_STAGGER = True`: rows shifted by half a pitch (a hexagonal layout), for round parts. The
   pitch is then the circle round the part's footprint plus the gap, so neighbours never overlap
   whatever the footprint's shape.
@@ -20,7 +22,6 @@ from __future__ import annotations
 import math
 
 from .config import Profile
-from .export import PART_GAP_MM
 
 MAX_COPIES = 50
 
@@ -38,11 +39,11 @@ def count(value: object) -> int:
     return int(value)
 
 
-def gap_mm(value: object, profile: Profile) -> float:
-    """The model's COPIES_GAP checked, or the default."""
+def gap_mm(value: object, profile: Profile) -> float | None:
+    """The model's COPIES_GAP checked; None when absent (`place` then chooses the gap)."""
     least = 2 * profile.min_wall_mm
     if value is None:
-        return float(max(PART_GAP_MM, least))
+        return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"COPIES_GAP must be a number of mm, got {value!r}")
     if value < least:
@@ -110,6 +111,39 @@ def layout(extents: tuple[float, float], radius: float, n: int, bed_xy: tuple[fl
     height = (rows - 1) * (h + gap) + h
     x0, y0 = (bed_xy[0] - width) / 2 + w / 2, (bed_xy[1] + height) / 2 - h / 2
     return [(x0 + (k % per_row) * (w + gap), y0 - (k // per_row) * (h + gap)) for k in range(n)]
+
+
+def gaps(height: float, profile: Profile, hints: dict | None = None) -> tuple[list[float], float]:
+    """(the gaps between the copies' boxes to try when the model gives none, the widest first; the
+    room each copy's brim takes at the bed's edge): the plate rule of printer.toml [plate] for a
+    part `height` mm tall with these PRINT_HINTS (its plastic and brim)."""
+    from . import plate
+
+    r = plate.rules(profile, (hints or {}).get("material"))
+    out = []
+    for level in plate.gap_levels(r):
+        ring, brim = plate.halo(height, hints, profile, r, level)
+        if 2 * ring not in out:
+            out.append(2 * ring)
+    return out, brim
+
+
+def place(extents: tuple[float, float], radius: float, height: float, n: int, profile: Profile,
+          gap: float | None, stagger: bool = False, hints: dict | None = None) -> tuple[float, list[tuple[float, float]]]:
+    """(the gap used, the copies' centres on the bed): `layout` with the model's `gap`, or, when it
+    gives none, with the widest gap of the plate rule that still fits all `n`. ValueError naming how
+    many fit with the tightest gap when they don't."""
+    bed_xy, margin = tuple(profile.build_volume_mm[:2]), profile.bed_margin_mm
+    if gap is not None:
+        return gap, layout(extents, radius, n, bed_xy, margin, gap, stagger)
+    tries, brim = gaps(height, profile, hints)
+    for k, g in enumerate(tries):
+        try:
+            return g, layout(extents, radius, n, bed_xy, margin + brim, g, stagger)
+        except ValueError:
+            if k == len(tries) - 1:
+                raise
+    raise AssertionError("unreachable")
 
 
 FIT_TOLERANCE_MM = 0.01   # a tessellated circle may reach a hair past its radius: a layout drawn to the edge still fits

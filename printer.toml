@@ -53,6 +53,7 @@ bayonet_lock_gap_mm = 0.2    # the model's clearance over a bayonet lug at the e
 # Per-plastic additions to the tolerances (added to [tolerances]) and hints. A fit key measured in
 # a plastic (cadlib.config FIT_KEYS) goes into its own table and replaces [tolerances] plus the addition.
 [materials.PLA]
+plate_gap_add_mm = 0.0       # added to [plate] gap_min_mm for this plastic
 clearance_add_mm = 0.0
 friction_mu = 0.32           # on itself, wall on wall: friction coupon 2026-12-03 (ELEGOO PLA grey): at 17.5° the block slides by itself (tan 17.5° = 0.32), at 15° only when touched
 density_g_cm3 = 1.24
@@ -71,6 +72,7 @@ k_cyclic_1e6 = 0.1          # k_duration at 10^6 load cycles: UNVERIFIED, PLA fa
 note = "stiff, precise; softens from 55 °C: not for a car interior or boiling water"
 [materials.PETG]
 clearance_add_mm = 0.0       # the fits not measured in PETG take the PLA values: PETG came out as loose as PLA or looser (plate 2026-12-08), so the old +0.05 guess was wrong
+plate_gap_add_mm = 1.0       # it strings between neighbours (see the note); UNVERIFIED, no test plate yet
 # Coupon plate 3, 2026-12-08 (SUNLU PETG white, 0.4, goal fit): the tolerance gauge, holes and pins alike
 press_fit_mm = 0.1           # gauge: .10 in with force and holds (PLA .10)
 slide_fit_mm = 0.2           # gauge: .20 slides freely with almost no play (PLA .25)
@@ -119,10 +121,25 @@ note = "like ABS but UV-resistant, for outdoors; enclosed chamber"
 
 [materials.TPU]
 clearance_add_mm = 0.0       # not calibrated: the fits above are for rigid plastics
+plate_gap_add_mm = 2.0       # oozes and strings most of all; UNVERIFIED, no test plate yet
 density_g_cm3 = 1.22
 # no hdt_c: Bambu's TPU 95A data sheets give none, so a heat check with TPU is a warning
 # no tensile_*: a flexible part is not a beam, so the LOADS check with TPU is a warning
 note = "flexible (95A); the rigid-plastic fits do not apply and are not calibrated for it; slow, no AMS"
+
+# Parts sharing a plate (cadlib.plate, cadlib.nesting): cad.py kit and names, and the default gap of COPIES.
+# The model and the source of every value: docs/superpowers/specs/2026-12-19-plate-nesting-design.md.
+# Two parts stand at least the mean of their clearances apart, plus their brims. A part's clearance is
+# max(gap_min_mm + the plastic's plate_gap_add_mm, two minimum walls, min(height / tall_aspect, gap_comfort_mm)).
+[plate]
+gap_min_mm = 4.0             # least free distance between two low parts; UNVERIFIED: between Bambu Studio's auto-arrange (brim to brim) and the 10 mm used here until 2026-12, no test plate yet
+gap_comfort_mm = 10.0        # the gap kept while it costs no extra plate: the workshop's layout gap until 2026-12, every kit so far printed with it
+tall_aspect = 12.0           # the gap between two tall parts is at least their height / this (a 60 mm part keeps 5 mm); UNVERIFIED rule of thumb for cooling air and strings between walls
+brim_mm = 5.0                # room on each side of a part whose PRINT_HINTS ask for a brim (auto or outer); Bambu Studio's default brim width, UNVERIFIED for auto brims
+exclude_mm = []              # bed regions no part may cover, [[x0, y0, x1, y1], ...] in mm from the bed's front left corner. The P2S machine profile of Bambu Studio has an empty bed_exclude_area (read 2026-12-19); with "clumping detection by probing" on it reserves about [153, 235, 216, 256] (wrapping_exclude_area): add it here if you print with that option
+outline_fill_max = 0.8       # a part whose shadow covers less of its box in plan than this share is nested by its outline
+outline_cell_mm = 0.5        # the raster the outlines are compared on
+outline_angles_deg = [0, 90, 180, 270, 45, 135, 225, 315]   # turns in plan tried for a part nested by its outline, the earlier the better
 
 # Where a part lives (ENVIRONMENT = "car-dash" in a model, or SERVICE_TEMP_C = 65): the build
 # fails when the plastic's hdt_c minus margin_c is below the temperature (cadlib/service.py).

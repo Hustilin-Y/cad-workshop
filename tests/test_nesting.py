@@ -1,4 +1,4 @@
-"""Parts nested by their outlines on one plate (cadlib.nesting, cad.py kit)."""
+"""Parts nested by their outlines on one plate (cadlib.nesting, cadlib.plate.lay_out, cad.py kit)."""
 
 import re
 import zipfile
@@ -8,8 +8,12 @@ import pytest
 import trimesh
 
 from cad import main
-from cadlib.nesting import footprint, nest, turned
+from cadlib import plate
+from cadlib.config import load_profile
+from cadlib.nesting import fill, footprint, turned
 
+P = load_profile()
+R = plate.rules(P)
 BED = (256.0, 256.0)
 MARGIN = 5.0
 
@@ -39,6 +43,10 @@ def _gap(a, b):
     return cKDTree(pa).query(pb)[0].min()
 
 
+def _lay_out(meshes, hints=None, turn=None):
+    return plate.lay_out(meshes, hints or [None] * len(meshes), turn or [True] * len(meshes), P)
+
+
 def test_footprint_is_the_shadow_grown_by_a_cell():
     box = trimesh.creation.box((10, 4, 3))
     mask = footprint(np.asarray(box.vertices)[:, :2], np.asarray(box.faces), 0.5)
@@ -46,29 +54,66 @@ def test_footprint_is_the_shadow_grown_by_a_cell():
     assert mask.sum() * 0.25 >= 40          # never less than the real 10 x 4
 
 
+def test_footprint_of_a_fine_mesh_has_no_holes():
+    # triangles smaller than a cell are marked by their corners: the disc must still come out whole
+    disc = trimesh.creation.cylinder(20, 2, sections=720)
+    disc = disc.subdivide().subdivide()
+    mask = footprint(np.asarray(disc.vertices)[:, :2], np.asarray(disc.faces), 0.5)
+    assert mask.sum() * 0.25 >= np.pi * 20 ** 2
+    inner = mask[10:-10, 10:-10]
+    yy, xx = np.ogrid[:inner.shape[0], :inner.shape[1]]
+    centre = ((inner.shape[0] - 1) / 2, (inner.shape[1] - 1) / 2)
+    assert inner[(yy - centre[0]) ** 2 + (xx - centre[1]) ** 2 < 28 ** 2].all()
+
+
+def test_fill_tells_a_box_from_an_l():
+    assert fill(trimesh.creation.box((50, 30, 5)), 0.5) > 0.95
+    assert fill(_l_shape(), 0.5) < 0.6
+
+
 def test_a_box_goes_into_the_recess_of_an_l():
     big = _l_shape()
     small = trimesh.creation.box((100, 100, 10))
-    places = nest([big, small], BED, MARGIN)
-    a, b = (_placed(m, ang, c) for m, (ang, c) in zip((big, small), places))
+    layout = _lay_out([big, small])
+    assert len(layout.plates) == 1 and layout.nested == 1
+    a, b = (_placed(m, *layout.plates[0][i]) for i, m in enumerate((big, small)))
     for m in (a, b):
         assert m.bounds[0][0] >= MARGIN - 0.01 and m.bounds[1][0] <= BED[0] - MARGIN + 0.01
         assert m.bounds[0][1] >= MARGIN - 0.01 and m.bounds[1][1] <= BED[1] - MARGIN + 0.01
-    assert _gap(a, b) >= 4.5                 # NEST_GAP_MM, less the sampling
+    assert _gap(a, b) >= layout.gap_mm - 0.5      # the layout's gap, less the sampling
+
+
+def test_a_tighter_gap_is_used_when_only_that_nests():
+    big = _l_shape()                                  # beside the 70 mm leg: 70 + 4 + 166 fits the 246 mm bed with room for the raster, 70 + 10 + 166 does not
+    layout = _lay_out([big, trimesh.creation.box((166, 166, 10))])
+    assert len(layout.plates) == 1 and layout.gap_mm == R.gap_min_mm
+    a, b = (_placed(m, *layout.plates[0][i]) for i, m in enumerate((big, trimesh.creation.box((166, 166, 10)))))
+    assert _gap(a, b) >= R.gap_min_mm - 0.5
 
 
 def test_a_small_part_goes_into_a_ring():
     ring = trimesh.creation.annulus(r_min=100, r_max=120, height=4, sections=96)
     ring.apply_translation((0, 0, 2))
     plug = trimesh.creation.box((60, 60, 8))
-    places = nest([ring, plug], BED, MARGIN)
-    (_, rc), (_, pc) = places
+    layout = _lay_out([ring, plug])
+    assert len(layout.plates) == 1
+    (_, rc), (_, pc) = layout.plates[0][0], layout.plates[0][1]
     assert np.hypot(pc[0] - rc[0], pc[1] - rc[1]) < 60    # inside the ring's hole
 
 
-def test_parts_that_do_not_fit_even_nested_are_refused():
-    with pytest.raises(ValueError, match="no room"):
-        nest([trimesh.creation.box((200, 200, 4)), trimesh.creation.box((100, 100, 4))], BED, MARGIN)
+def test_a_part_that_may_not_turn_is_nested_as_it_lies():
+    layout = _lay_out([_l_shape(), trimesh.creation.box((100, 100, 10))], turn=[False, False])
+    assert len(layout.plates) == 1 and [a for a, _ in layout.plates[0].values()] == [0.0, 0.0]
+
+
+def test_parts_that_do_not_fit_even_nested_stay_on_their_plates():
+    layout = _lay_out([_l_shape(), trimesh.creation.box((200, 200, 4))])
+    assert len(layout.plates) == 2 and layout.nested == 0
+
+
+def test_nesting_is_the_same_every_time():
+    meshes = [_l_shape(), trimesh.creation.box((100, 100, 10)), trimesh.creation.box((40, 40, 10))]
+    assert _lay_out(meshes) == _lay_out(meshes)
 
 
 def test_kit_nests_a_plate_whose_boxes_do_not_fit(tmp_path, capsys):
@@ -90,7 +135,7 @@ def test_kit_nests_a_plate_whose_boxes_do_not_fit(tmp_path, capsys):
     (folder / "kit.py").write_text("KITS = {'demo': [[('.', 1), ('../small', 1)]]}\n", encoding="utf-8")
     assert main(["kit", str(folder)]) == 0
     out = capsys.readouterr().out
-    assert "nested by their outlines" in out and "1 plates, 2 parts" in out
+    assert "1 plate saved by nesting parts by their outlines" in out and "1 plates, 2 parts" in out
     with zipfile.ZipFile(folder / "out" / "demo.3mf") as z:
         model = z.read("3D/3dmodel.model").decode()
     assert re.findall(r'name="([^"]+)" type="model"', model) == ["ell", "small"]

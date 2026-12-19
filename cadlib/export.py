@@ -183,7 +183,7 @@ def _write_mesh_body(out, mesh: trimesh.Trimesh) -> None:
 # Bambu Studio lays its plates out in a grid of ceil(√n) columns, each plate the bed's size plus a fifth of it as a gap
 # (LOGICAL_PART_PLATE_GAP in its source); objects placed inside a plate's square belong to that plate.
 BAMBU_PLATE_GAP = 1 / 5
-PART_GAP_MM = 10          # between parts sharing a plate
+PART_GAP_MM = 10          # between parts in `layout_plate`'s rows (kits pack tighter when rows overflow: cadlib.plate)
 
 
 def plate_origin(index: int, count: int, bed_xy: tuple[float, float]) -> tuple[float, float]:
