@@ -1018,7 +1018,7 @@ def _build(args, module) -> int:
     if n_copies > 1:   # before anything is written
         if "3mf" not in formats:
             raise UserError("COPIES needs 3mf in FORMATS: each copy is an object of the 3MF")
-        _fit_copies(result, n_copies, copies_gap, copies_stagger, profile, print_down if print_ready else None)
+        _fit_copies(result, n_copies, copies_gap, copies_stagger, profile, print_down if print_ready else None, hints)
     files, mesh, plate_mesh, report = _make_part(args, profile, out_dir, name, result, formats,
                                                  expected_bodies, print_down,
                                                  marks=marks if filaments is None else None, rule_lines=rule_lines)
@@ -1040,7 +1040,7 @@ def _build(args, module) -> int:
 
     if n_copies > 1:
         _copies_3mf(report, files["3mf"], name, plate_mesh, colour_meshes, n_copies, copies_gap, copies_stagger,
-                    profile, roles_path, out_dir)
+                    profile, roles_path, out_dir, hints)
     else:
         png = render_preview(mesh, out_dir / f"{name}.png", name, section=section, print_down=print_down)
         print(f"  PNG  {_rel(png)}")
@@ -1678,7 +1678,7 @@ def _write_print_manifest(args, module, name, file, mesh, profile, report, hints
     write_manifest(manifest, file.parent / f"{name}.print.json")
 
 
-def _copies_spec(module, profile, where: str = "") -> tuple[int, float, bool]:
+def _copies_spec(module, profile, where: str = "") -> tuple[int, float | None, bool]:
     """The model's COPIES, COPIES_GAP and COPIES_STAGGER checked (cadlib.copies)."""
     from cadlib import copies
 
@@ -1690,7 +1690,7 @@ def _copies_spec(module, profile, where: str = "") -> tuple[int, float, bool]:
         raise UserError(f"{where}{e}") from e
 
 
-def _fit_copies(result, n, gap, stagger, profile, print_down) -> None:
+def _fit_copies(result, n, gap, stagger, profile, print_down, hints=None) -> None:
     """Refuse COPIES that don't fit the bed before anything is written: the part's footprint from a
     coarse tessellation (a B-rep) or its vertices (a mesh), turned as the 3MF will lie."""
     import numpy as np
@@ -1707,14 +1707,15 @@ def _fit_copies(result, n, gap, stagger, profile, print_down) -> None:
     if print_down is not None:
         pts = pts @ trimesh.geometry.align_vectors(down_vector(print_down), [0, 0, -1])[:3, :3].T
     extents, radius = copies.footprint(pts)
+    height = float(pts[:, 2].max() - pts[:, 2].min())
     try:
-        copies.layout(extents, radius, n, tuple(profile.build_volume_mm[:2]), profile.bed_margin_mm, gap, stagger)
+        copies.place(extents, radius, height, n, profile, gap, stagger, hints)
     except ValueError as e:
         raise UserError(f"COPIES: {e}") from e
 
 
 def _copies_3mf(report, path: Path, name, plate_mesh, colour_meshes, n, gap, stagger, profile, roles_path: Path,
-                out_dir: Path) -> None:
+                out_dir: Path, hints=None) -> None:
     """Rewrite the part's 3MF with an object per copy on one plate (cadlib.copies), move its role map
     (if any) to describe one copy in the object's own coordinates, and draw the plate."""
     import trimesh
@@ -1730,7 +1731,7 @@ def _copies_3mf(report, path: Path, name, plate_mesh, colour_meshes, n, gap, sta
     extents, radius = copies.footprint(one.vertices)
     bed_xy = tuple(profile.build_volume_mm[:2])
     try:
-        centres = copies.layout(extents, radius, n, bed_xy, profile.bed_margin_mm, gap, stagger)
+        gap, centres = copies.place(extents, radius, float(one.extents[2]), n, profile, gap, stagger, hints)
     except ValueError as e:
         raise UserError(f"COPIES: {e}") from e
     plates = [[(oname, one) for oname in copies.names(name, n)]]
@@ -2355,7 +2356,17 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
         "distinct_by": told,
         "filaments": filaments,
         "hardware": bought or [],
+        "turn": _plate_turn(module, where),
     }
+
+
+def _plate_turn(module, where: str) -> bool:
+    """The model's PLATE_TURN checked: False keeps the part as it lies on a shared plate (its top
+    layer's lines then run the same way on every copy); True or absent lets the layout turn it."""
+    value = getattr(module, "PLATE_TURN", True)
+    if not isinstance(value, bool):
+        raise UserError(f"{where}PLATE_TURN must be True or False, got {value!r}")
+    return value
 
 
 def _kit_hardware(counts, by_folder, fasteners) -> None:
@@ -2387,11 +2398,25 @@ def _turned(mesh, along: str):
     return mesh
 
 
-def _split_to_fit(objects, used, bed_xy, margin, kit_name, before):
-    """A kit plate whose parts don't fit the bed together: first try turning them in plan (long sides
-    along X, then along Y), then fill several plates in order. A part that can't fit even alone stays
-    on a plate of its own, so the 3MF writer names it."""
+def _split_to_fit(objects, used, profile, kit_name, before):
+    """The parts listed for one plate on as few plates as fit.
+
+    Rows of boxes as before when they fit one plate (as listed, then turned long sides along X, then
+    along Y). Otherwise `cadlib.plate.lay_out`: the boxes packed with the clearance each part needs
+    (printer.toml [plate]), turned by 90 degrees where that helps, then the emptiest plates emptied by
+    the parts' outlines (cadlib.nesting). Never more plates than the rows gave. A part that can't fit
+    even alone stays on a plate of its own, so the 3MF writer names it.
+
+    Returns (objects, used, centres) per plate, the objects in the order listed: `centres` are their
+    places for `write_plates_3mf(layouts=)`, None for a plate laid out in rows of boxes."""
+    from cadlib import nesting, plate
     from cadlib.export import layout_plate
+
+    bed_xy, margin = profile.build_volume_mm[:2], profile.bed_margin_mm
+    try:
+        avoid = plate.rules(profile).exclude_mm
+    except (ValueError, KeyError) as e:
+        raise UserError(f"printer.toml [plate]: {e}") from e
 
     def fits(objs) -> bool:
         try:
@@ -2400,22 +2425,49 @@ def _split_to_fit(objects, used, bed_xy, margin, kit_name, before):
         except ValueError:
             return False
 
-    if fits(objects):
-        return [(objects, used)]
-    for along in ("x", "y"):
-        turned = [(name, _turned(m, along)) for name, m in objects]
-        if fits(turned):
-            print(f"  {kit_name}: plate {before + 1}: parts turned in plan to fit the bed")
-            return [(turned, used)]
-    groups: list[tuple[list, list]] = []
-    for obj, info in zip(objects, used):
-        if groups and fits(groups[-1][0] + [obj]):
-            groups[-1][0].append(obj)
-            groups[-1][1].append(info)
+    if not avoid:   # rows know nothing of bed regions to avoid
+        if fits(objects):
+            return [(objects, used, None)]
+        for along in ("x", "y"):
+            turned = [(name, _turned(m, along) if info.get("turn", True) else m)
+                      for (name, m), info in zip(objects, used)]
+            if fits(turned):
+                print(f"  {kit_name}: plate {before + 1}: parts turned in plan to fit the bed")
+                return [(turned, used, None)]
+    layout = plate.lay_out([m for _, m in objects], [info.get("hints") for info in used],
+                           [info.get("turn", True) for info in used], profile)
+    out = []
+    for places in layout.plates:
+        if set(places) & set(layout.alone):   # too big for the bed: the writer refuses it by name
+            out.append(([objects[i] for i in places], [used[i] for i in places], None))
             continue
-        groups.append(([obj], [info]))
-    print(f"  {kit_name}: plate {before + 1} doesn't fit the bed: split into {len(groups)} plates")
-    return groups
+        out.append(([(objects[i][0], nesting.turned(objects[i][1], angle)) for i, (angle, _) in places.items()],
+                    [used[i] for i in places], [centre for _, centre in places.values()]))
+    how = f"at least {layout.gap_mm:g} mm apart" + (
+        f", {layout.nested} plate{'s' if layout.nested != 1 else ''} saved by nesting parts by their outlines"
+        if layout.nested else "")
+    if len(out) == 1:
+        print(f"  {kit_name}: plate {before + 1}: parts packed to fit the bed ({how})")
+    else:
+        print(f"  {kit_name}: plate {before + 1} doesn't fit the bed: split into {len(out)} plates ({how})")
+    return out
+
+
+def _plate_layouts(plates, centres, bed_xy, margin):
+    """The centres of every plate for write_plates_3mf: the packed ones as given, the rest in rows.
+    ValueError naming the plate whose part is too big for the bed."""
+    from cadlib.export import layout_plate
+
+    out = []
+    for plate, given in zip(plates, centres):
+        if given is not None:
+            out.append(given)
+            continue
+        try:
+            out.append(layout_plate([m for _, m in plate], bed_xy, margin))
+        except ValueError as e:   # a part too big for any plate
+            raise ValueError(f"plate {len(out) + 1} ({', '.join(name for name, _ in plate)}): {e}") from e
+    return out
 
 
 def _given(args, name: str):
@@ -2530,13 +2582,15 @@ def cmd_names(args) -> int:
     if not objects:
         print(f"NAMES FAILED ({time.perf_counter() - t0:.1f} s): no copy built")
         return 1
-    plates, plate_parts = [], []
-    for group_objects, group_used in _split_to_fit(objects, used, bed_xy, profile.bed_margin_mm, list_name, 0):
+    plates, plate_parts, centres = [], [], []
+    for group_objects, group_used, group_centres in _split_to_fit(objects, used, profile, list_name, 0):
         plates.append(group_objects)
         plate_parts.append(group_used)
+        centres.append(group_centres)
     path = out_dir / f"{list_name}.3mf"
     try:
-        layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm)
+        layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm,
+                                   layouts=_plate_layouts(plates, centres, bed_xy, profile.bed_margin_mm))
     except ValueError as e:
         raise UserError(f"{list_name}: {e}") from e
     from cadlib.estimate import estimate
@@ -2677,6 +2731,7 @@ def cmd_kit(args) -> int:
         manifest_path = out_dir / f"{kit_name}.print.json"
         plates = []
         plate_parts = []  # per plate: the built part behind each object
+        centres = []  # per plate: nested places, or None for rows of boxes
         counts: dict[str, int] = {}  # part folder -> copies in the whole kit, in kit.py's order
         for plate in plate_list:
             objects = []
@@ -2691,12 +2746,14 @@ def cmd_kit(args) -> int:
             dupes = sorted({n for n in names if names.count(n) > 1})
             if dupes:
                 raise UserError(f"{kit_name}: duplicate object name {', '.join(map(repr, dupes))} on one plate")
-            for group_objects, group_used in _split_to_fit(objects, used, bed_xy, profile.bed_margin_mm, kit_name, len(plates)):
+            for group_objects, group_used, group_centres in _split_to_fit(objects, used, profile, kit_name, len(plates)):
                 plates.append(group_objects)
                 plate_parts.append(group_used)
+                centres.append(group_centres)
         path = out_dir / f"{kit_name}.3mf"
         try:
-            layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm)
+            layouts = write_plates_3mf(plates, path, bed_xy, profile.bed_margin_mm,
+                                       layouts=_plate_layouts(plates, centres, bed_xy, profile.bed_margin_mm))
         except ValueError as e:
             raise UserError(f"{kit_name}: {e}") from e
         print(f"== {kit_name}: {len(plates)} plates, {sum(map(len, plates))} parts ({profile.printer}, {profile.material})")

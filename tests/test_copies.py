@@ -91,7 +91,7 @@ def test_copies_outside_2_to_50_are_refused(value):
 
 
 def test_default_gap_is_the_part_gap_or_two_walls():
-    assert copies.gap_mm(None, P) == max(10.0, 2 * P.min_wall_mm)
+    assert copies.gap_mm(None, P) is None                # the plate rule chooses it (copies.place, test_plate.py)
     assert copies.gap_mm(6, P) == 6.0
     with pytest.raises(ValueError, match="COPIES_GAP"):
         copies.gap_mm(P.min_wall_mm, P)                  # the nozzle would weld neighbours
