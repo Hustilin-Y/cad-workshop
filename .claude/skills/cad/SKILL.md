@@ -61,6 +61,7 @@ When the part is visible in use (brackets, hangers, arms, lamp parts) and the us
    - Never run scripts from a download.
 2. **Create:** `uv run cad.py new remix <name> <path>`. The original is copied into `source/` read-only, its SHA-256 goes into `SOURCE.md`, and `inspect` runs right away. Put the link, the author and the licence into `SOURCE.md`: the build reports a `Licence` line and warns about an NC, ND or missing licence (a warning only, nothing is blocked).
 3. **Read `inspect`.** What to look at:
+   - "Not the part": volumes of a 3MF that were left out (modifiers, support blockers, negative parts). A negative part is a hole the slicer would cut: cut it in `remix.py`.
    - units: a model under 5 mm or over 1000 mm is likely in inches or metres; fix with `m.scale(body, 25.4)`;
    - the number of bodies;
    - an open mesh → `load_source` repairs it and prints notes;

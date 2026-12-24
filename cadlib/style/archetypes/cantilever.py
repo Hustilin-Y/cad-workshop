@@ -554,14 +554,14 @@ def _layout_material(g: _Frame):
     from cadlib.loads import plastic, safety_target
     from cadlib.structure.layout import Material
 
-    pl = plastic(g.p.material)
+    pl = plastic(g.p.material, g.printer)
     if pl is None:
         raise ValueError(f"a load-driven {g.d.name} bracket needs the strength of {g.p.material}: "
                          "printer.toml has none")
     moduli = [e for e in (pl.young_xy, pl.young_z) if e is not None]
     if not moduli:
         raise ValueError(f"a load-driven {g.d.name} bracket needs young_*_mpa of {g.p.material} in printer.toml")
-    sf = safety_target()
+    sf = safety_target(g.printer)
     strength = pl.xy if g.up is None else min(pl.xy, pl.z_printed)
     return Material(strength / sf, strength / sf, min(moduli) / sf, g.p.density_g_cm3,
                     2 * g.p.min_wall_mm, g.spec.depth)
@@ -849,11 +849,11 @@ def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down
         return _lattice_for_load(style, spec, p, print_down, printer)
     if style not in DRIVEN_STYLES:
         raise ValueError(f"load-driven layouts are {', '.join(DRIVEN_STYLES + LATTICE_STYLES)}, not {style}")
-    target = safety_target()
+    target = safety_target(printer)
     spec = replace(spec, driven=True)
     hi = spec.height / 3                                  # root_t's Tunable range
     for _ in range(3):                                    # an arm at least as wide as its widest bar
-        g = _frame(spec, p, get_dialect(style), print_down)
+        g = replace(_frame(spec, p, get_dialect(style), print_down), printer=printer)
         widest = max(w for b in _driven_bars(g) for w in b.widths)
         if widest <= spec.root_t or spec.root_t >= hi - 1e-6:
             break
@@ -861,9 +861,9 @@ def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down
         note("cantilever", f"{style}: {spec.load_n:g} N needs {widest:.1f} mm bars, root_t {spec.root_t:.1f} → "
                            f"{grown:.1f} mm", "info")
         spec = replace(spec, root_t=grown)
-    a = cantilever(style, spec, p, print_down)
+    a = cantilever(style, spec, p, print_down, printer=printer)
     for _ in range(TUNE_ROUNDS):
-        factor = _tip_safety(a, spec, p, print_down)
+        factor = _tip_safety(a, spec, p, print_down, printer)
         tun = a.tunables["root_t"]
         if factor >= target + SAFETY_MARGIN or spec.root_t >= tun.hi - 1e-6:
             break
@@ -871,8 +871,8 @@ def cantilever_for_load(style: str, spec: CantileverSpec, p: Profile, print_down
         note("cantilever", f"{style}: safety ×{factor:.1f} under {spec.load_n:g} N, root_t "
                            f"{spec.root_t:.1f} → {grown:.1f} mm", "info")
         spec = replace(spec, root_t=grown)
-        a = cantilever(style, spec, p, print_down)
-    final = _tip_safety(a, spec, p, print_down)
+        a = cantilever(style, spec, p, print_down, printer=printer)
+    final = _tip_safety(a, spec, p, print_down, printer)
     short = final < target + SAFETY_MARGIN
     note("cantilever", f"{style}: beam estimate safety ×{final:.1f} (target ×{target:g}) with root_t "
                        f"{spec.root_t:.1f} mm" + (": not reached, raise depth or root_t, or take a stronger "

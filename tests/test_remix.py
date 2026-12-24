@@ -259,6 +259,66 @@ def test_repair_broken_download(block):
     assert fixed.mesh.volume > 0 and any("inside out" in n for n in fixed.notes)
 
 
+def _with_t_junctions(mesh: trimesh.Trimesh, cuts: int) -> trimesh.Trimesh:
+    """Split one side of an edge `cuts` times and close the gap with zero-area triangles,
+    the way some exporters write a flat face: the mesh stays closed only with them."""
+    faces = [list(f) for f in mesh.faces]
+    vertices = [np.asarray(v, dtype=float) for v in mesh.vertices]
+    a, b = faces[0][0], faces[0][1]                       # face 0 keeps its long edge a→b
+    other = next(i for i, f in enumerate(faces) if i and a in f and b in f)
+    x = next(v for v in faces[other] if v not in (a, b))  # the far side is b→a→x
+    del faces[other]
+    last = b
+    for k in range(cuts, 0, -1):                          # new vertices from b toward a
+        vertices.append(vertices[a] + (vertices[b] - vertices[a]) * k / (cuts + 1))
+        mid = len(vertices) - 1
+        faces.append([last, mid, x])                      # the far side, now in pieces
+        faces.append([a, mid, last])                      # the zero-area filler
+        last = mid
+    faces.append([last, a, x])
+    return trimesh.Trimesh(vertices=np.array(vertices), faces=np.array(faces), process=False)
+
+
+@pytest.mark.parametrize("cuts", [1, 2, 3])
+def test_repair_keeps_a_mesh_closed_by_zero_area_triangles(block, cuts):
+    source = _with_t_junctions(block, cuts)
+    assert source.is_watertight and (~source.nondegenerate_faces()).sum() == cuts
+
+    result = m.repair(source)
+
+    assert result.mesh.is_watertight and result.mesh.is_winding_consistent
+    assert result.mesh.nondegenerate_faces().all()
+    assert result.mesh.volume == pytest.approx(block.volume, rel=1e-9)
+    assert len(result.mesh.faces) == len(source.faces)    # each filler and its neighbour became two real triangles
+    assert any("zero-area" in n for n in result.notes)
+    assert not any("open" in n for n in result.notes)
+    m.subtract(result.mesh, Pos(0, 0, 10) * Cylinder(2, 30))   # fit for booleans
+
+
+def test_repair_never_opens_a_closed_mesh(block, monkeypatch):
+    """A zero-area triangle that cannot be flipped away stays, with a note: closed beats clean."""
+    monkeypatch.setattr(m, "_flip_slivers", lambda vertices, faces: (faces, 0))
+    source = _with_t_junctions(block, 2)
+    result = m.repair(source)
+    assert result.mesh.is_watertight
+    assert result.mesh.volume == pytest.approx(block.volume, rel=1e-9)
+    assert any("kept 2 zero-area" in n for n in result.notes)
+
+
+def test_repair_drops_a_loose_zero_area_pair(block):
+    """Two zero-area triangles back to back hold nothing closed: they go, as before."""
+    n = len(block.vertices)
+    line = np.array([[100.0, 0, 0], [101.0, 0, 0], [102.0, 0, 0]])
+    source = trimesh.Trimesh(
+        vertices=np.vstack([block.vertices, line]),
+        faces=np.vstack([block.faces, [[n, n + 1, n + 2], [n + 2, n + 1, n]]]),
+        process=False,
+    )
+    result = m.repair(source)
+    assert result.mesh.is_watertight and len(result.mesh.faces) == len(block.faces)
+    assert result.mesh.bounds[1][0] < 100
+
+
 def test_open_mesh_rejected_with_hint(block):
     open_mesh = block.copy()
     open_mesh.update_faces(np.arange(len(open_mesh.faces) - 1))
