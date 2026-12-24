@@ -1,13 +1,17 @@
 """C1/C2: `cad.py order new` and `order list`, run against a temporary ROOT (no real orders/ touched)."""
 
+import dataclasses
+import hashlib
 import re
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 import cad
 from cad import main
 from cadlib import orders
+from cadlib.config import load_profile
 
 TEMPLATES = cad.TEMPLATES / "order"
 
@@ -440,7 +444,7 @@ def test_second_sheet_same_day_gets_a_new_file_and_a_sidecar(root, monkeypatch, 
         assert side == {"models": orders.model_hashes(root, ["parts/cap"]),
                         "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": 0,
                         "quote_uah": 350, "quantity": 2, "material": "PETG", "colour": "black",
-                        "deadline": "2026-12-15"}
+                        "deadline": "2026-12-15", "fits": orders.fits_hash(load_profile(material="PETG"))}
     text = (folder / "brief.md").read_text(encoding="utf-8")
     assert "- 2026-12-10: sheet approval-2026-12-10.png" in text
     assert "- 2026-12-10: sheet approval-2026-12-10-2.png" in text
@@ -715,3 +719,129 @@ def test_sheet_refuses_an_unknown_material(root, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "PLA+" in out and "PETG" in out
     assert not list(folder.glob("approval-*.png"))
+
+
+# --- the customer's yes covers what is printed (review 2026-12-24) ---------------------------------
+
+SHARED_MODEL = (
+    "from pathlib import Path\nfrom build123d import Box\nfrom cadlib.shared import load_module\n"
+    "HERE = Path(__file__).resolve().parent\n"
+    "shared = load_module(HERE.parent / 'lib' / 'shared.py')\n"
+    "ROD_D = 25.0\ndef build(p):\n    return Box(20, 20, shared.H)\n"
+)
+
+
+def _approved(root, monkeypatch, model=None):
+    folder = _order(root, model=model) if model else _order(root)
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    assert main(["order", "approve", "2026-12-01-cap"]) == 0
+    return folder
+
+
+def _meta(folder) -> dict:
+    return orders.front_matter((folder / "brief.md").read_text(encoding="utf-8"))
+
+
+def test_approve_refuses_when_a_shared_module_changed(root, monkeypatch, capsys):
+    lib = root / "parts" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "shared.py").write_text("H = 10\n", encoding="utf-8")
+    folder = _approved(root, monkeypatch, SHARED_MODEL)
+    assert _meta(folder)["approved_models"]["parts/cap"].startswith(orders.HASH_V2)
+    (lib / "shared.py").write_text("H = 80\n", encoding="utf-8")
+    capsys.readouterr()
+    assert main(["order", "approve", "2026-12-01-cap"]) == 2
+    assert "the model changed since" in capsys.readouterr().out
+    assert main(["order", "list"]) == 0
+    assert "parts/cap: model changed after approval" in capsys.readouterr().out
+
+
+def test_part_files_follow_shared_modules_and_leave_out_built_files(root):
+    part, lib = root / "parts" / "a", root / "parts" / "lib"
+    for d in (part / "out", part / "__pycache__", lib):
+        d.mkdir(parents=True)
+    (part / "model.py").write_text("from pathlib import Path\nX = Path(__file__).parents[1] / 'lib' / 'one.py'\n", encoding="utf-8")
+    (lib / "one.py").write_text("from pathlib import Path\nY = Path(__file__).parent / 'two.py'\n", encoding="utf-8")
+    (lib / "two.py").write_text("H = 1\n", encoding="utf-8")
+    for name in ("topology.npz", "README.md", "out/a.stl", "__pycache__/m.cpython-312.pyc"):
+        (part / name).write_bytes(b"x")
+    got = [f.relative_to(root.resolve()).as_posix() for f in orders.part_files(root, part / "model.py")]
+    assert got == ["parts/a/topology.npz", "parts/lib/one.py", "parts/lib/two.py"]
+
+
+def test_the_repos_kit_arms_name_their_shared_module():
+    repo = Path(cad.__file__).resolve().parent
+    for part, module in (("example-hanger-kit-arm-a", None), ("lamp-hanger-arm-left", "parts/lamp-hanger/hanger.py"),
+                         ("rod-cap-thread-test", "parts/rod-cap/model.py")):
+        files = [f.relative_to(repo).as_posix() for f in orders.part_files(repo, repo / "parts" / part / "model.py")]
+        assert files and (module is None or module in files), part
+
+
+def test_a_record_from_before_shared_files_counted_still_holds(root):
+    part = root / "parts" / "a"
+    part.mkdir(parents=True)
+    (part / "model.py").write_bytes(b"x = 1\n")
+    (part / "topology.npz").write_bytes(b"frozen")
+    old = {"parts/a": hashlib.sha256(b"x = 1\n").hexdigest()}
+    assert orders.changed_models(root, old) == []
+    (part / "model.py").write_bytes(b"x = 2\n")
+    assert orders.changed_models(root, old) == ["parts/a"]
+
+
+def test_approve_refuses_when_a_clearance_changed(root, monkeypatch, capsys):
+    import cadlib.config
+
+    _order(root)
+    _sheet_day(monkeypatch, date(2026, 12, 10))
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    real = cadlib.config.load_profile
+    monkeypatch.setattr(cadlib.config, "load_profile",
+                        lambda **kw: dataclasses.replace(real(**kw), slide_fit_mm=0.9))
+    capsys.readouterr()
+    assert main(["order", "approve", "2026-12-01-cap"]) == 2
+    assert "printer profile" in capsys.readouterr().out
+
+
+def test_fits_hash_leaves_prices_out():
+    p = load_profile()
+    assert orders.fits_hash(p) == orders.fits_hash(dataclasses.replace(p, price_per_kg=999.0))
+    assert orders.fits_hash(p) != orders.fits_hash(dataclasses.replace(p, press_fit_mm=0.77))
+
+
+def test_a_new_sheet_withdraws_the_approval(root, monkeypatch, capsys):
+    folder = _approved(root, monkeypatch)
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0
+    meta = _meta(folder)
+    assert meta["status"] == "approval" and not meta["approved_on"] and meta["approved_models"] == {}
+    assert "no longer holds" in capsys.readouterr().out
+    assert main(["order", "deliver", "2026-12-01-cap", "--verdict", "ok"]) == 2
+    assert main(["order", "approve", "2026-12-01-cap"]) == 0
+    assert main(["order", "deliver", "2026-12-01-cap", "--verdict", "ok"]) == 0
+
+
+def test_a_forced_new_price_withdraws_the_approval(root, monkeypatch):
+    folder = _approved(root, monkeypatch)
+    brief = folder / "brief.md"
+    text = orders.set_front(brief.read_text(encoding="utf-8"), "design_level", "complex")
+    brief.write_text(orders.set_front(text, "print_cost_uah", 700), encoding="utf-8")
+    assert main(["order", "quote", "2026-12-01-cap", "--force"]) == 0
+    meta = _meta(folder)
+    assert meta["quote_uah"] != 350 and meta["status"] == "approval" and not meta["approved_on"]
+    price = meta["quote_uah"]
+    assert main(["order", "sheet", "2026-12-01-cap"]) == 0 and main(["order", "approve", "2026-12-01-cap"]) == 0
+    assert main(["order", "quote", "2026-12-01-cap", "--force"]) == 0      # the same price: the yes stays
+    assert _meta(folder)["quote_uah"] == price and _meta(folder)["status"] == "printing"
+
+
+def test_list_names_a_manifest_built_for_another_plastic(root, monkeypatch, capsys):
+    _approved(root, monkeypatch)
+    out = root / "parts" / "cap" / "out"
+    out.mkdir(exist_ok=True)
+    (out / "cap.print.json").write_text('{"profile": {"material": "PLA"}}', encoding="utf-8")
+    capsys.readouterr()
+    assert main(["order", "list"]) == 0
+    assert "parts/cap: print manifest built for PLA, the order is PETG" in capsys.readouterr().out
+    (out / "cap.print.json").write_text('{"profile": {"material": "PETG"}}', encoding="utf-8")
+    assert main(["order", "list"]) == 0
+    assert "print manifest" not in capsys.readouterr().out

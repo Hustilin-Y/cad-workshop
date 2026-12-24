@@ -233,7 +233,7 @@ def test_kit_with_a_failing_part_fails_and_writes_no_manifest(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "KIT FAILED" in out and "demo: " in out and "fails its checks" in out and "Done in" not in out
     assert not stale.exists()
-    assert (first / "out" / "demo.3mf").is_file()
+    assert (first / "out" / "demo.failed.3mf").is_file() and not (first / "out" / "demo.3mf").exists()
 
 
 def test_kit_layout_error_exits_2_and_leaves_no_manifest(tmp_path):

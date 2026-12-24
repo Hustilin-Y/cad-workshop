@@ -234,7 +234,10 @@ def load_model(folder: Path) -> ModuleType:
         raise UserError(f"no {' or '.join(ENTRY_FILES)} in {folder}")
     spec = importlib.util.spec_from_file_location(f"cadmodel_{folder.name.replace('-', '_')}", entry)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except SyntaxError as e:
+        raise UserError(f"{e.filename or entry.name}, line {e.lineno}: {e.msg}") from e
     if not hasattr(module, "build"):
         raise UserError(f"{entry.name} has no build(p) function")
     return module
@@ -687,12 +690,31 @@ def cmd_order_quote(args) -> int:
               "`order quote --force` and send a new sheet (`order sheet`)")
         return 0
     breakdown = ", ".join(f"{label} {uah:.0f}" for label, uah in q.lines)
+    if approved and q.total != agreed:   # --force: the customer's yes was to the old price
+        text = _withdraw_approval(text, meta, f"the price changed from {agreed} to {q.total} UAH", args.id)
     text = orders.set_front(text, "quote_uah", q.total)
     text = orders.add_line(text, "Quote", f"{_today().isoformat()}: {q.total} UAH, "
                                           f"{'firm' if firm else 'preliminary'} ({breakdown})")
     _write_brief(folder, text)
     print(f"  quote_uah = {q.total} written to {_rel(folder / orders.BRIEF)}")
     return 0
+
+
+def _withdraw_approval(text: str, meta: dict, why: str, order_id: str) -> str:
+    """The brief without the customer's yes (it was to an earlier sheet): status approval again. An
+    order already delivered or cancelled keeps its record."""
+    from cadlib import orders
+
+    if not str(meta.get("approved_on") or "").strip() or meta.get("status") in ("delivered", "cancelled"):
+        return text
+    text = orders.set_front(text, "status", "approval")
+    text = orders.set_front(text, "approved_on", "")
+    text = orders.set_front(text, "approved_models", {})
+    text = orders.add_line(text, "Approval", f"{_today().isoformat()}: the approval of {meta['approved_on']} "
+                                             f"no longer holds: {why}")
+    print(f"  the approval of {meta['approved_on']} no longer holds ({why}): status approval, wait for the "
+          f"customer's yes (`order approve {order_id}`)")
+    return text
 
 
 SHEET_TERMS = ("quote_uah", "quantity", "material", "colour", "deadline")
@@ -733,7 +755,7 @@ def cmd_order_sheet(args) -> int:
     terms = _sheet_terms(meta)
 
     profile = load_profile(material=_order_material(meta))   # the fits the customer's plastic gets
-    hashes = orders.model_hashes(ROOT, parts)  # the models as built for this sheet
+    started = orders.entry_hashes(ROOT, parts)
     meshes, values = [], {}
     for part in parts:
         path = ROOT / part
@@ -746,6 +768,13 @@ def cmd_order_sheet(args) -> int:
     except ValueError as e:
         raise UserError(f"{orders.BRIEF}: {e}") from e
 
+    # after the builds: the first build of a load-driven part freezes its topology.npz, which counts
+    hashes = orders.model_hashes(ROOT, parts)
+    now = orders.entry_hashes(ROOT, parts)
+    edited = [p for p in started if now.get(p) != started[p]]
+    if edited:
+        raise UserError(f"{', '.join(edited)}: the model was edited while the sheet was drawn, run it again")
+
     today = _today()
     sheet = approval.Sheet(order_id=folder.name, day=today, meshes=meshes, rows=table,
                            material=terms["material"], colour=terms["colour"], quantity=terms["quantity"],
@@ -753,11 +782,12 @@ def cmd_order_sheet(args) -> int:
     png = approval.draw(sheet, orders.next_sheet(folder, today))
     bad = [r for r in table if r.mismatch]
     record = {"models": hashes, "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "mismatches": len(bad),
-              **terms}   # the terms as on the sheet: approve refuses when the brief moved on
+              "fits": orders.fits_hash(profile), **terms}   # the terms as on the sheet: approve refuses when the brief moved on
     orders.sidecar(png).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
     if meta.get("status") in ("brief", "measuring", "modelling"):
         text = orders.set_front(text, "status", "approval")
+    text = _withdraw_approval(text, meta, f"a new sheet {png.name}", args.id)
     text = orders.add_line(text, "Approval", f"{today.isoformat()}: sheet {png.name}")
     _write_brief(folder, text)
 
@@ -790,6 +820,7 @@ def _sheet_record(png: Path, order_id: str) -> dict:
 
 def cmd_order_approve(args) -> int:
     from cadlib import orders
+    from cadlib.config import load_profile
 
     folder, text = _order_brief(args.id)
     try:
@@ -803,7 +834,7 @@ def cmd_order_approve(args) -> int:
         raise UserError(f"no approval sheet in {_rel(folder)} (cad.py order sheet {args.id})")
     record = _sheet_record(png, args.id)
     parts = _order_parts(meta)
-    if orders.model_hashes(ROOT, parts) != record["models"]:
+    if set(orders.model_hashes(ROOT, parts)) != set(record["models"]) or orders.changed_models(ROOT, record["models"]):
         raise UserError(f"the model changed since {png.name}: run `cad.py order sheet {args.id}` again "
                         "and send the new sheet")
     recorded = [k for k in SHEET_TERMS if k in record]
@@ -813,6 +844,9 @@ def cmd_order_approve(args) -> int:
         if changed:
             raise UserError(f"{orders.BRIEF} changed since {png.name} ({', '.join(changed)}): "
                             f"run `cad.py order sheet {args.id}` again and send the new sheet")
+    if "fits" in record and record["fits"] != orders.fits_hash(load_profile(material=_order_material(meta))):
+        raise UserError(f"the printer profile (clearances, nozzle) changed since {png.name}, so the model builds "
+                        f"differently: run `cad.py order sheet {args.id}` again and send the new sheet")
     unchecked = [k for k in SHEET_TERMS if k not in record]
     today = _today()
     text = orders.set_front(text, "approved_on", today)
@@ -933,12 +967,48 @@ def cmd_build(args) -> int:
         return cmd_build_all(args)
     if args.path is None:
         raise UserError("build: give a model folder, or --all")
-    module = load_model(args.path)
+    try:
+        module = load_model(args.path)
+    except BaseException:   # the model no longer loads: no manifest built from it may stay
+        for old in (args.path / "out").glob("*.print.json"):
+            old.unlink()
+        raise
+    _remove_manifest(args.path.resolve() / "out", getattr(module, "NAME", args.path.resolve().name))
     restore = apply_overrides(module, getattr(args, "set", None))
     try:
         return _build(args, module)
     finally:
         restore()
+
+
+def _remove_manifest(out_dir: Path, name: str) -> None:
+    """The print manifest and the role map of an earlier build: gone before anything can fail."""
+    from cadlib.manifest import remove_stale
+
+    remove_stale(out_dir / f"{name}.print.json")
+    remove_stale(out_dir / f"{name}.roles.json")
+
+
+PRINT_SUFFIXES = (".3mf", ".stl", ".step")
+
+
+def _failed_files(out_dir: Path, name: str) -> list[Path]:
+    """`<name>.failed.3mf` and so on: where a build whose checks fail leaves its files."""
+    return [out_dir / f"{name}.failed{s}" for s in PRINT_SUFFIXES]
+
+
+def _settle_files(out_dir: Path, name: str, failed: bool) -> None:
+    """After the checks: the files of a failed build are renamed to `<name>.failed.*`, so nobody prints
+    or sends them by mistake; a good build removes the ones a failed build left."""
+    for path, aside in zip((out_dir / f"{name}{s}" for s in PRINT_SUFFIXES), _failed_files(out_dir, name)):
+        try:
+            aside.unlink(missing_ok=True)
+            if failed and path.exists():
+                path.rename(aside)
+                print(f"  not for printing: {_rel(aside)}")
+        except OSError as e:   # open in the slicer (Windows)
+            print(f"  WARN {_rel(path)} failed its checks and could not be renamed ({e.strerror}): do not print it"
+                  if failed else f"  WARN {_rel(aside)} is from an earlier failed build and could not be removed")
 
 
 def _build(args, module) -> int:
@@ -957,10 +1027,9 @@ def _build(args, module) -> int:
     out_dir = folder / "out"
     manifest_path = out_dir / f"{name}.print.json"
     roles_path = out_dir / f"{name}.roles.json"
-    from cadlib.manifest import remove_stale, validate_hints
+    from cadlib.manifest import validate_hints
 
-    remove_stale(manifest_path)  # first, so that no exit path (error, failed check) leaves an old manifest behind
-    remove_stale(roles_path)     # the role map goes with it
+    _remove_manifest(out_dir, name)   # as cmd_build does first; NAME may have come with --set
     source, source_hash = _source(module, folder)
 
     try:
@@ -1031,7 +1100,7 @@ def _build(args, module) -> int:
         colour_meshes = _colour_3mf(report, files, name, result, bodies, filaments, profile, print_down,
                                     print_ready)
     corners, raised = _part_checks(report, module, folder, mesh, profile, print_down, hints, service, declared,
-                                   source, source_hash, rules_delta)
+                                   source, source_hash, rules_delta, filaments)
     if getattr(args, "fea", False):
         _add_fea(report, declared, mesh, hints, profile, print_down, out_dir / f"{name}.fea.json", corners, raised)
     _add_layer_lock(report, locks, profile)
@@ -1057,6 +1126,7 @@ def _build(args, module) -> int:
             print("  no manifest: FORMATS has no 3mf")
     if report.failed:
         roles_path.unlink(missing_ok=True)   # no manifest points at it
+    _settle_files(out_dir, name, report.failed)
     print()
     print(report.format())
     print()
@@ -1324,6 +1394,9 @@ def _build_pieces(args, module, profile, out_dir, name, formats, expected_bodies
     print(f"== {name}: {len(pieces)} pieces, {len(plates)} plates")
     print(f"  3MF  {_rel(path)}  {path.stat().st_size / 1024:.0f} KB")
     _write_pieces_preview(path, len(plates), tuple(profile.build_volume_mm[:2]))
+    for piece, _, _ in pieces:
+        _settle_files(out_dir, f"{name}-{piece}", f"{name}-{piece}" in failed)
+    _settle_files(out_dir, name, bool(failed))
     if failed:
         print(f"BUILD FAILED ({elapsed:.1f} s): {', '.join(failed)} fail their checks (FAIL lines above).")
         return 1
@@ -1370,11 +1443,12 @@ def _add_hardware(report, module, holes: bool, where: str = ""):
 
 
 def _part_checks(report, module, folder: Path, mesh, profile, print_down, hints, service, declared,
-                 source: Path | None, source_hash: str | None, rules_delta: float = 0.0) -> tuple[list, float]:
+                 source: Path | None, source_hash: str | None, rules_delta: float = 0.0,
+                 filaments=None) -> tuple[list, float]:
     """The checks `build` and `kit` both add after the mesh checks: service environment, the beam
     estimate from LOADS, and for a remix its untouched original and the volume change against it
     (`rules_delta`: the volume the geometry rules changed, not part of the model's own edit)."""
-    _add_service(report, service, hints, profile)
+    _add_service(report, service, hints, profile, filaments)
     corners, raised = _add_loads(report, declared, mesh, hints, profile, print_down)
     if source:
         _check_source(folder, source, source_hash, mesh, module, report, rules_delta)
@@ -1391,12 +1465,17 @@ def _service(module, where: str = ""):
         raise UserError(f"{where}{e}") from e
 
 
-def _add_service(report, service, hints, profile) -> None:
-    """The environment lines: the plastic of PRINT_HINTS if the model names one, else the build's."""
+def _add_service(report, service, hints, profile, filaments=None) -> None:
+    """The environment lines: the plastic of PRINT_HINTS if the model names one, else the build's. A part
+    in colours prints in its filaments' plastics: each of them is checked."""
     if service is None:
         return
     from cadlib.service import check_service
 
+    if filaments:
+        for material in dict.fromkeys(f.material for f in filaments):
+            check_service(report, service, material, material)   # cadlib.colours.notes tells of a mix
+        return
     check_service(report, service, hints.get("material") or profile.material, profile.material)
 
 
@@ -1824,10 +1903,13 @@ def cmd_new_remix(args) -> int:
     original = args.file.resolve()
     if not original.is_file():
         raise UserError(f"no such file: {args.file}")
+    if not NAME_RE.match(args.name) or (ROOT / "remix" / args.name).exists():
+        _new_folder("remix", args.name)   # raises: a bad name or a taken folder is told before the file is read
     ext = original.suffix.lower()
     if ext not in SUPPORTED:
         raise UserError(f"format {ext} isn't supported, expected: {', '.join(SUPPORTED)}")
     _check_file_name(original.name)   # before the folder is made
+    mesh = _load_file(original)       # and so is a damaged file
     folder = _new_folder("remix", args.name)
     source_dir = folder / "source"
     source_dir.mkdir()
@@ -1844,7 +1926,8 @@ def cmd_new_remix(args) -> int:
 
     print(f"Created: {_rel(folder)}  (source/{original.name} read-only, remix.py, SOURCE.md, README.md)")
     print("Fill in the link, the author and the licence in SOURCE.md.\n")
-    return cmd_inspect(argparse.Namespace(file=copy))
+    _print_info(copy.name, mesh)
+    return 0
 
 
 def cmd_preview(args) -> int:
@@ -1881,10 +1964,13 @@ def cmd_preview(args) -> int:
 def cmd_check(args) -> int:
     from cadlib.checks import check_mesh
     from cadlib.estimate import estimate
+    from cadlib.meshio import SKIPPED
 
     mesh = _load_file(args.file)
     profile = _profile(args)
     report = check_mesh(mesh, profile, args.bodies, _print_down(args.down, "--down"))
+    for note in mesh.metadata.get(SKIPPED, []):
+        report.add("Not the part", "warn", note, id="skipped_volume")
     report.add("Weight", "info", estimate(mesh, profile).summary(profile))
     print(f"== {args.file.name}")
     print(report.format())
@@ -1954,15 +2040,18 @@ def cmd_coupon(args) -> int:
 
 
 def cmd_inspect(args) -> int:
+    _print_info(args.file.name, _load_file(args.file))
+    return 0
+
+
+def _print_info(name: str, mesh) -> None:
     from cadlib.info import describe
 
-    mesh = _load_file(args.file)
-    print(f"== {args.file.name}")
+    print(f"== {name}")
     rows = describe(mesh)
     width = max(len(k) for k, _ in rows)
     for k, v in rows:
         print(f"  {k:<{width}}  {v}")
-    return 0
 
 
 def cmd_orient(args) -> int:
@@ -2061,9 +2150,7 @@ def _orient_model(module, profile):
 def cmd_probe(args) -> int:
     """A fit probe (cadlib.probe): build the part print-ready, then cut it to the boxes of its role map's
     zones. Writes <name>-probe.3mf, its PNG and its print manifest beside the part's files."""
-    import json
-
-    import numpy as np
+    import trimesh
 
     from cadlib import probe
     from cadlib.checks import check_mesh
@@ -2094,7 +2181,12 @@ def cmd_probe(args) -> int:
         raise UserError(f"{_rel(folder)}: no mating or thread faces, nothing to probe. Fits come from the "
                         "cadlib helpers (fasteners, shafts, snaps, threads...) or roles.mark in the model")
     profile = _profile(args)
-    mesh = load_mesh(out_dir / f"{name}.3mf")
+    part = json.loads(part_manifest.read_text(encoding="utf-8")) if part_manifest.exists() else {}
+    if part.get("copies", 1) > 1:   # the zones describe one copy in its object's own coordinates
+        scene = trimesh.load(out_dir / f"{name}.3mf", process=True)
+        mesh = next(iter(scene.geometry.values()))
+    else:
+        mesh = load_mesh(out_dir / f"{name}.3mf")
     try:
         cut = probe.pieces(mesh, zones, args.margin, args.height)
     except ValueError as e:
@@ -2135,15 +2227,13 @@ def cmd_probe(args) -> int:
         m.apply_translation((x - m.bounds[0][0], -m.bounds[0][1], 0))
         x = float(m.bounds[1][0]) + 5.0
         shown.append(m)
-    import trimesh
-
     png = render_preview(trimesh.util.concatenate(shown), out_dir / f"{pname}.png", pname)
     print(f"  PNG  {_rel(png)}")
 
+    _settle_files(out_dir, pname, any(s["failed"] for s in summaries))
     if any(s["failed"] for s in summaries):   # as build: no manifest for a failed check (the stale one went above)
         print("PROBE FAILED: a piece fails its checks (FAIL lines above).")
         return 1
-    part = json.loads(part_manifest.read_text(encoding="utf-8")) if part_manifest.exists() else {}
     manifest = _build_manifest(
         kind="part", name=pname, file=path, print_ready=True, model_path=Path(module.__file__),
         overrides=_overrides(args), profile=profile,
@@ -2240,7 +2330,7 @@ def cmd_mesh_preview(args) -> int:
         raise UserError("mesh-preview: give a model folder, or --all")
     for out_dir in out_dirs:
         for model in sorted(out_dir.glob("*.3mf")):
-            if model.name.endswith(".gcode.3mf"):
+            if model.name.endswith((".gcode.3mf", ".failed.3mf")):
                 continue
             target = model.with_name(model.name[: -len(".3mf")] + ".preview.bin")
             if target.exists() and target.stat().st_mtime >= model.stat().st_mtime:
@@ -2324,7 +2414,7 @@ def _build_kit_part(path: Path, module, profile, label: str | None = None) -> di
     for line in rule_lines:
         report.add("Rules", "info", line)
     _part_checks(report, module, path, mesh, profile, down, hints, service, declared, source, source_hash,
-                 rules_delta)
+                 rules_delta, filaments)
     _add_layer_lock(report, locks, profile)
     bought = _add_hardware(report, module, holes, where)
     if filaments is not None:
@@ -2425,7 +2515,8 @@ def _split_to_fit(objects, used, profile, kit_name, before):
         except ValueError:
             return False
 
-    if not avoid:   # rows know nothing of bed regions to avoid
+    brims = any(plate.brim(info.get("hints"), plate.rules(profile)) for info in used)
+    if not avoid and not brims:   # rows know nothing of bed regions to avoid or of the room a brim takes
         if fits(objects):
             return [(objects, used, None)]
         for along in ("x", "y"):
@@ -2600,6 +2691,7 @@ def cmd_names(args) -> int:
           f"≈ {grams:.0f} g of {profile.material}")
     _plates_preview(list_name, plates, layouts, path, out_dir, bed_xy)
     elapsed = time.perf_counter() - t0
+    _settle_files(out_dir, list_name, bool(failures))
     if failures:
         print(f"NAMES FAILED ({elapsed:.1f} s): no manifest, {', '.join(failures)} "
               f"{'fails its' if len(failures) == 1 else 'fail their'} checks (cad.py build {_rel(folder)} "
@@ -2766,6 +2858,7 @@ def cmd_kit(args) -> int:
             print(f"  {line}")
         _kit_hardware(counts, by_folder, bought.get(kit_name) or {})
         failed = sorted({i["folder"] for used in plate_parts for i in used if i["report"].failed})
+        _settle_files(out_dir, kit_name, bool(failed))
         if failed:
             verb = "fails its" if len(failed) == 1 else "fail their"
             print(f"  no manifest: {', '.join(failed)} {verb} checks")

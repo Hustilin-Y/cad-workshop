@@ -6,6 +6,7 @@ import numpy as np
 import trimesh
 
 from .checks import base_area, overhang_fraction
+from .meshio import SKIPPED
 
 TOP_FACETS = 3
 
@@ -25,6 +26,7 @@ def describe(mesh: trimesh.Trimesh) -> list[tuple[str, str]]:
         ("Area on the bed", f"{base_area(mesh):.1f} mm² (faces at the lowest Z)"),
         ("Overhangs > 45°", f"{overhang_fraction(mesh) * 100:.1f}% of the area as the file lies"),
     ]
+    rows += [("Not the part", note) for note in mesh.metadata.get(SKIPPED, [])]
     rows += _largest_flats(mesh)
     if not (lo[2] == 0 or abs(lo[2]) < 1e-6):
         rows.append(("Note", f"the model doesn't stand on Z=0 (bottom at {lo[2]:.2f} mm); the slicer drops it to the bed itself"))

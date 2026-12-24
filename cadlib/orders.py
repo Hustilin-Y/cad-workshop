@@ -6,13 +6,14 @@ block between `+++` lines, which `cad.py order list` reads.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
 import re
 import shutil
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -120,8 +121,30 @@ def approval_notes(root: Path, status: str, meta: dict) -> list[str]:
         out.append("printing without approved_on")
     approved = meta.get("approved_models")
     if isinstance(approved, dict):
-        current = model_hashes(root, [str(p) for p in approved])
-        out += [f"{part}: model changed after approval" for part, h in approved.items() if current.get(part) != h]
+        out += [f"{part}: model changed after approval" for part in changed_models(root, approved)]
+    if status == "printing":
+        out += material_notes(root, meta)
+    return out
+
+
+def material_notes(root: Path, meta: dict) -> list[str]:
+    """A note per part whose print manifest was built for another plastic than the order's: its fits
+    are that plastic's."""
+    wanted = _text(meta.get("material")).strip().upper()
+    parts = meta.get("parts")
+    if not wanted or not isinstance(parts, list):
+        return []
+    out = []
+    for part in parts:
+        built = set()
+        for path in sorted((root / _text(part) / "out").glob("*.print.json")):
+            try:
+                built.add(str(json.loads(path.read_text(encoding="utf-8"))["profile"]["material"]).upper())
+            except (OSError, ValueError, KeyError, TypeError):
+                continue   # not a manifest this check can read
+        wrong = sorted(built - {wanted})
+        if wrong:
+            out.append(f"{part}: print manifest built for {', '.join(wrong)}, the order is {wanted}")
     return out
 
 
@@ -133,25 +156,139 @@ def entry_file(folder: Path) -> Path | None:
     return next((folder / name for name in ENTRY_FILES if (folder / name).is_file()), None)
 
 
+HASH_V2 = "v2:"   # a hash that also covers the part's other files (`part_files`)
+NOT_BUILD_INPUT = (".md", ".pyc")
+SKIPPED_DIRS = ("out", "__pycache__")
+
+
+def _entry_hash(entry: Path):
+    """The hash of model.py, or of remix.py and every file under source/ (a swapped original changes
+    the part too): all a record without HASH_V2 covers."""
+    h = hashlib.sha256(entry.read_bytes())
+    source = entry.parent / "source"
+    if entry.name != "model.py" and source.is_dir():
+        for f in sorted(source.rglob("*")):
+            if f.is_file():
+                h.update(f.relative_to(source).as_posix().encode() + b"|")
+                h.update(f.read_bytes())
+    return h
+
+
+def _paths_named(source: Path) -> set[Path]:
+    """The existing files a Python file names by a path built from `__file__`
+    (`Path(__file__).resolve().parent.parent / "lamp-hanger" / "hanger.py"`, also through a variable
+    such as HERE), read from its text without running it."""
+    try:
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return set()
+    names: dict[str, ast.expr] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            names.setdefault(node.targets[0].id, node.value)
+
+    def value(node, depth: int = 0) -> Path | str | None:
+        if depth > 20:   # a name defined through itself
+            return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id == "__file__":
+                return source
+            return value(names[node.id], depth + 1) if node.id in names else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            left, right = value(node.left, depth + 1), value(node.right, depth + 1)
+            return left / right if isinstance(left, Path) and isinstance(right, str) else None
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            base = value(node.value, depth + 1)
+            return base.parent if isinstance(base, Path) else None
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "parents":
+            base = value(node.value.value, depth + 1)
+            n = node.slice.value if isinstance(node.slice, ast.Constant) else None
+            return base.parents[n] if isinstance(base, Path) and isinstance(n, int) and n < len(base.parents) else None
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "Path" and len(node.args) == 1:
+                base = value(node.args[0], depth + 1)
+                return Path(base) if isinstance(base, (str, Path)) else None
+            if isinstance(node.func, ast.Attribute) and node.func.attr in ("resolve", "absolute"):
+                return value(node.func.value, depth + 1)
+        return None
+
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            path = value(node)
+            if isinstance(path, Path) and path.is_absolute() and path.is_file():
+                found.add(path.resolve())
+    return found
+
+
+def part_files(root: Path, entry: Path) -> list[Path]:
+    """What builds a part besides its entry file (and a remix's source/): the other files of its folder
+    (a frozen topology.npz, a module of its own, data), and the shared modules it names by path, with
+    the files those name in turn. READMEs and out/ are left out; so are files outside `root`."""
+    root, entry = root.resolve(), entry.resolve()
+    folder = entry.parent
+    skip = set(SKIPPED_DIRS) | ({"source"} if entry.name != "model.py" else set())
+    found = {f.resolve() for f in folder.rglob("*")
+             if f.is_file() and f.suffix not in NOT_BUILD_INPUT and not skip & set(f.relative_to(folder).parts[:-1])
+             and f.name not in ENTRY_FILES}
+    todo, seen = [entry, *(f for f in found if f.suffix == ".py")], set()
+    while todo:
+        module = todo.pop()
+        if module in seen:
+            continue
+        seen.add(module)
+        for path in _paths_named(module):
+            if path.is_relative_to(root) and not path.is_relative_to(folder):
+                found.add(path)
+                if path.suffix == ".py":
+                    todo.append(path)
+    return sorted(found - {entry})
+
+
 def model_hashes(root: Path, parts: list[str]) -> dict[str, str]:
-    """`{part: sha256}` of what builds each part: its model.py, or for a remix its remix.py and every
-    file under source/ (a swapped original changes the part too). A part with neither is left out."""
+    """`{part: hash}` of what builds each part: its model.py, or for a remix its remix.py and source/,
+    and the other files it is built from (`part_files`). A part with neither entry file is left out."""
     out = {}
     for part in parts:
         entry = entry_file(root / part)
         if entry is None:
             continue
-        if entry.name == "model.py":
-            out[part] = hashlib.sha256(entry.read_bytes()).hexdigest()
-            continue
-        h = hashlib.sha256(entry.read_bytes())
-        source = entry.parent / "source"
-        for f in sorted(source.rglob("*")) if source.is_dir() else ():
-            if f.is_file():
-                h.update(f.relative_to(source).as_posix().encode() + b"|")
-                h.update(f.read_bytes())
-        out[part] = h.hexdigest()
+        h, more = _entry_hash(entry), part_files(root, entry)
+        for f in more:
+            h.update(f.relative_to(root.resolve()).as_posix().encode() + b"|" + hashlib.sha256(f.read_bytes()).digest())
+        out[part] = (HASH_V2 if more else "") + h.hexdigest()
     return out
+
+
+def entry_hashes(root: Path, parts: list[str]) -> dict[str, str]:
+    """`{part: hash}` of the entry files alone (and a remix's source/): what no build writes itself."""
+    return {p: _entry_hash(e).hexdigest() for p in parts if (e := entry_file(root / p)) is not None}
+
+
+def changed_models(root: Path, recorded: dict) -> list[str]:
+    """The parts of a record of `model_hashes` that no longer build from the same files. A hash without
+    HASH_V2 may come from before the shared files counted: the entry file alone then settles it."""
+    current = model_hashes(root, [str(p) for p in recorded])
+    out = []
+    for part, was in recorded.items():
+        now = current.get(part)
+        if now != was and now is not None and not str(was).startswith(HASH_V2):
+            now = _entry_hash(entry_file(root / part)).hexdigest()
+        if now != was:
+            out.append(part)
+    return out
+
+
+def fits_hash(profile) -> str:
+    """The hash of the profile a sheet's models were built with (nozzle, plastic, clearances): a changed
+    clearance in printer.toml changes the part. What only prices or weighs a print is left out."""
+    values = {k: v for k, v in asdict(profile).items() if k not in NOT_GEOMETRY}
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+NOT_GEOMETRY = ("material_note", "density_g_cm3", "price_per_kg", "currency", "infill_share")
 
 
 def licence_notes(root: Path, parts: list[str]) -> list[str]:
