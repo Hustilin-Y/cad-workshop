@@ -80,6 +80,7 @@ hole_clearance_mm = 0.25     # gauge "free": .25 goes in freely with play (plast
 thread_clearance_mm = 0.25   # thread coupon M8: a real M8 bolt turns in by hand all the way at .25 (PLA .30)
 magnet_fit_mm = 0.1          # magnet coupon 2026-11-28 in PETG: 6x2 tight at .05, ideal at .10
 density_g_cm3 = 1.27
+price_per_kg = 500           # UAH per 1 kg spool, owner 2026-12-20
 hdt_c = 71                  # HDT ISO 75 at 0.45 MPa, Bambu PETG Basic TDS V3.0
 tds_edition = "Bambu PETG Basic TDS V3.0"    # checked 2026-11-29: V2.0 gave 48/39 MPa and E 1460/1120, V3.0 is the current filament
 tensile_xy_mpa = 51         # tensile strength ISO 527
