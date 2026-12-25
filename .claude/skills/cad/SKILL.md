@@ -13,6 +13,7 @@ Every command runs from the project root as `uv run cad.py ...`.
 
 1. **Ask, don't invent.** Ask for everything missing in one list:
    - What it is and where it goes. What it mates with: diameters, distances between holes, thicknesses. Ask for caliper measurements.
+   - Angles and slopes of a mating surface are fit sizes too. One read off a photo is a reading, not a measurement: name the value you read ("the slope looks like 45°, is that right?") and ask for what gives it with a caliper, the slope's height and width.
    - Load, heat, outdoors → the choice of plastic (PLA / PETG / ABS / ASA).
    - Fasteners: which screws. If it needs heat-set inserts or magnets, ask for their measured sizes: they differ between makers.
    - No need to ask about cosmetics (roundings, chamfers): choose them yourself and name them in the report.
@@ -24,6 +25,7 @@ Every command runs from the project root as `uv run cad.py ...`.
 3. **Write `model.py`.**
    - Every size is a parameter at the top, commented in mm with where the value came from ("measured", "tolerance").
    - Clearances only from the profile: `p.hole_clearance_mm`, `p.slide_fit_mm`, `p.press_fit_mm`, `p.thread_clearance_mm` (printed nuts), `p.shaft_press_mm` / `p.shaft_slide_mm` (a real metal shaft in a printed bore, through `cadlib.shafts`), and walls no thinner than `p.min_wall_mm`.
+   - A fit angle nobody confirmed: build the seat to the value you read, with the profile's clearance, keep the angle a parameter, mark the seat's planar faces with `roles.mark(faces, "mating", ...)` and make `uv run cad.py probe parts/<name>` the first print. A seat widened to take any angle comes out as play.
    - Fasteners only through `cadlib.fasteners`.
    - Add `_validate(p)` with clear errors, as in `parts/example-bracket/model.py`. Fit-critical heights (a lid, a floor under a magnet, a snap's undercut) go through `cadlib.layers.check_on_layers(p, LID_T=LID_T, ...)`: the slicer rounds anything between layers. Minimum skins: `layers.at_least(FLOOR, 6, p, "FLOOR")`.
    - `build(p)` returns a build123d solid.
@@ -32,8 +34,9 @@ Every command runs from the project root as `uv run cad.py ...`.
 5. **Look at the preview yourself.** Open `out/<name>.png` with the Read tool and check the geometry by eye: holes in place, walls not cut through, the section (`SECTION`) shows what you meant. If something is off, fix it and rebuild.
 6. **Show the user** the PNG and the check report. In the desktop app send the file with SendUserFile, otherwise give the path. Add:
    - the key sizes;
+   - the gap at each mating face in mm a side, slopes included, measured on the model; for a gap over the profile's clearance, the reason and what the owner will feel (play, rattle);
    - a suggested orientation on the bed and why (layer strength, overhangs, supports); `orient` helps when it isn't obvious;
-   - the plastic and the weight line from the report;
+   - the plastic and the weight line from the report, and what sets the weight (the load, stiffness, a size the owner gave). When the `Load` line's safety factor is more than twice the `safety_factor` in `printer.toml`, slim the loaded members and rebuild, or say what keeps them that heavy and how many grams a slimmer variant would take;
    - a reminder to open the STL in Bambu Studio and check for mesh warnings.
 7. **The part's README:** a table of key sizes with their sources, a "Printing" section, a line in "History".
 
